@@ -1,5 +1,5 @@
-/* Trubbish's page. Every value is a Sigil variable from Ditto's styles.css; color appears only for
-   what failed. */
+/* Trubbish's page. Values are Sigil variables from Ditto's styles.css, but for the disk map's three
+   fills; color is for what failed, what can go, and what a clean freed. */
 html,
 body,
 #root {
@@ -151,6 +151,108 @@ ol {
   gap: var(--s-space-8);
 }
 
+/* Free space, a thin bar of used space, then one quiet line; no box around them. */
+.t-free {
+  display: grid;
+  gap: var(--s-space-4);
+}
+
+.t-free-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s-space-12);
+}
+
+.t-freed {
+  color: var(--s-success);
+  font-variant-numeric: tabular-nums;
+}
+
+.t-bar {
+  block-size: 0.375rem;
+  background: var(--s-surface-sunken);
+  overflow: hidden;
+}
+
+.t-bar-used {
+  block-size: 100%;
+  background: var(--s-text-muted);
+  transition: inline-size var(--s-duration-slower) var(--s-ease-default);
+}
+
+/* What runs now: one line, Stop at its end, a quiet line of counts, then what it ended. */
+.t-now,
+.t-cleaning,
+.t-clean-summary {
+  display: grid;
+  gap: var(--s-space-4);
+}
+
+.t-now-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--s-space-12);
+}
+
+.t-now-what {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t-now-label {
+  margin-inline-end: var(--s-space-8);
+  color: var(--s-text-secondary);
+  font-weight: var(--s-weight-semibold);
+}
+
+.t-now-path {
+  font-family: var(--s-font-mono);
+  font-size: var(--s-size-xs);
+}
+
+.t-now-counts {
+  grid-column: 1 / -1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The last few items a clean ended, one short line each. */
+.t-done {
+  display: grid;
+  gap: 2px;
+  font-size: var(--s-size-xs);
+}
+
+.t-done li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t-done li[data-went] > span:first-child {
+  color: var(--s-success);
+}
+
+/* All items and the last 30 days: closed until opened, no box, a quiet summary line. */
+.t-more > summary {
+  cursor: pointer;
+  color: var(--s-text-secondary);
+  font-weight: var(--s-weight-medium);
+}
+
+.t-more > summary:hover {
+  color: var(--s-text);
+}
+
+.t-more-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-space-16);
+  padding-block-start: var(--s-space-12);
+}
+
 .t-heading {
   display: flex;
   align-items: center;
@@ -159,7 +261,9 @@ ol {
 }
 
 .t-heading h1 {
-  font-size: var(--s-size-lg);
+  font-size: var(--s-size-sm);
+  font-weight: var(--s-weight-semibold);
+  color: var(--s-text-secondary);
 }
 
 /* Before the first scan: why nothing shows yet, and Scan now. */
@@ -173,34 +277,6 @@ ol {
   margin: 0;
 }
 
-/* What can be deleted, large, over free space and when Trubbish scanned, with the 30-day chart
-   beside them; a border sets the panel apart, not a fill. */
-.t-verdict {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 22rem);
-  align-items: start;
-  gap: var(--s-space-16);
-  padding: var(--s-space-12) var(--s-space-16);
-  border: var(--s-border-thin) var(--s-border-style) var(--s-border-muted);
-  border-radius: var(--s-radius-md);
-}
-
-/* Stacked when the page column is narrow, so the words don't wrap beside the chart. */
-.t-summary {
-  container-type: inline-size;
-}
-
-@container (max-width: 52rem) {
-  .t-verdict {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.t-verdict-words {
-  display: grid;
-  gap: var(--s-space-4);
-}
-
 /* Try again beside why the read failed. */
 .t-load-error {
   display: flex;
@@ -212,6 +288,7 @@ ol {
 .t-big {
   font-size: var(--s-size-xl);
   font-weight: var(--s-weight-semibold);
+  font-variant-numeric: tabular-nums;
 }
 
 .t-map {
@@ -219,34 +296,78 @@ ol {
   gap: var(--s-space-4);
 }
 
-/* Red and amber apart by more than hue: in dark mode amber is light, with dark words, beside a dark
-   red; and amber tiles are dotted in both modes, as is their key. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .t-map {
-    --dt-fill-warning: var(--s-warning);
+/* The map in three calm fills: one accent for what can be deleted, a muted one for what to check
+   first, and gray for the rest, each with labels at 4.5:1 or more; a tile a clean is on is striped,
+   and one it just removed shows green, saying what it freed, as it fades and shrinks. */
+:root {
+  --t-fill-go: light-dark(#a5b4fc, #4f46e5);
+  --t-fill-check: light-dark(#dbe0fb, #35326a);
+  --t-fill-rest: light-dark(#e4e4e7, #3a3a40);
+}
+
+.t-map .dt-tile {
+  transition:
+    left var(--s-duration-slower) var(--s-ease-default),
+    top var(--s-duration-slower) var(--s-ease-default),
+    width var(--s-duration-slower) var(--s-ease-default),
+    height var(--s-duration-slower) var(--s-ease-default);
+}
+
+.t-map .dt-tile[data-tone="neutral"],
+.t-map .dt-treemap-swatch[data-tone="neutral"] {
+  --dt-tile-fill: var(--t-fill-rest);
+  background-color: var(--t-fill-rest);
+}
+
+.t-map .dt-tile[data-tone="danger"],
+.t-map .dt-treemap-swatch[data-tone="danger"] {
+  --dt-tile-fill: var(--t-fill-go);
+  background-color: var(--t-fill-go);
+}
+
+.t-map .dt-tile[data-tone="warning"],
+.t-map .dt-treemap-swatch[data-tone="warning"] {
+  --dt-tile-fill: var(--t-fill-check);
+  background-color: var(--t-fill-check);
+}
+
+.t-map .dt-tile[data-busy] {
+  background: repeating-linear-gradient(135deg, var(--dt-tile-fill) 0 8px, color-mix(in srgb, var(--dt-tile-fill) 50%, var(--s-background)) 8px 16px);
+}
+
+.t-map .dt-tile[data-tone="success"] {
+  animation: t-freed calc(var(--t-freed-ms, 1600) * 1ms) var(--s-ease-in) forwards;
+}
+
+@keyframes t-freed {
+  0%,
+  40% {
+    opacity: 1;
+    scale: 1;
+  }
+  100% {
+    opacity: 0;
+    scale: 0.6;
+  }
+}
+
+/* Less motion asked for: the map lays out again at once, and a removed tile leaves at once. */
+@media (prefers-reduced-motion: reduce) {
+  .t-map .dt-tile {
+    transition: none;
   }
 
-  :root:not([data-theme="light"]) .t-map .dt-tile[data-tone="warning"] {
-    color: var(--s-text-inverse);
+  .t-map .dt-tile[data-tone="success"] {
+    animation: none;
+  }
+
+  .t-bar-used {
+    transition: none;
   }
 }
 
-:root[data-theme="dark"] .t-map {
-  --dt-fill-warning: var(--s-warning);
-}
-
-:root[data-theme="dark"] .t-map .dt-tile[data-tone="warning"] {
-  color: var(--s-text-inverse);
-}
-
-.t-map .dt-tile[data-tone="warning"]:not([data-busy]),
-.t-map .dt-treemap-swatch[data-tone="warning"] {
-  background-image: radial-gradient(circle, color-mix(in oklab, currentColor 45%, transparent) 1px, transparent 1.5px);
-  background-size: 5px 5px;
-}
-
-.t-map .dt-treemap-swatch[data-tone="warning"] {
-  color: var(--s-text);
+.t-map .dt-treemap-legend {
+  color: var(--s-text-secondary);
 }
 
 /* A tile too narrow for about 8 characters shows no label, rather than "whoop…"; its name, value,
@@ -327,11 +448,11 @@ ol {
 }
 
 .t-chip[data-verdict="can_be_deleted"]::before {
-  background: var(--s-error);
+  background: var(--t-fill-go);
 }
 
 .t-chip[data-verdict="check_first"]::before {
-  background: var(--s-warning);
+  background: var(--t-fill-check);
 }
 
 /* The Show filter alone, in a view that offers nothing to clean. */

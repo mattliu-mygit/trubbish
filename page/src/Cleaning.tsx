@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import { BulkProgress } from "solid-ditto";
+import { Button } from "solid-ditto";
 import type { Cleaning, CleaningItem } from "./api.gen";
 import { size } from "./format";
 import { fromHome, middleTruncate } from "./paths";
@@ -8,11 +8,22 @@ import type { PageStore } from "./store";
 /** The item the remover is on, if any. */
 export const working = (cleaning: Cleaning | null): CleaningItem | undefined => cleaning?.items.find((item) => item.state === "working");
 
-/** How far the item is, such as "Cleaning 41%", for its disk map tile; "Cleaning…" when the work
- * can't say. */
+/** What the remover does to the item: deleting it, moving it to the Trash, or holding it. */
+export const verb = (item: CleaningItem) => (item.to_trash ? "moving to the Trash" : item.to_hold ? "holding" : "deleting");
+
+/** How far the item is, such as "41%"; null when the work can't say. */
+const percent = (item: CleaningItem) => (item.done !== null && item.total ? `${Math.floor((100 * item.done) / item.total)}%` : null);
+
+/** What the remover does to the item and how far it is, such as "Deleting… 41%", for its disk map
+ * tile; "Deleting…" when the work can't say. */
 export function busyWords(item: CleaningItem): string {
-  return item.done !== null && item.total ? `Cleaning ${Math.floor((100 * item.done) / item.total)}%` : "Cleaning…";
+  const doing = verb(item);
+  return [`${doing[0].toUpperCase()}${doing.slice(1)}…`, percent(item)].filter(Boolean).join(" ");
 }
+
+/** The states of an item that went from where it was. */
+const WENT: CleaningItem["state"][] = ["deleted", "trashed", "held"];
+const went = (item: CleaningItem) => WENT.includes(item.state);
 
 /** Docker's items, by their IDs, such as `docker:volume:app_db`: they live in Docker's own disk
  * image, so removing one frees nothing on the volume until that image compacts. */
@@ -20,6 +31,23 @@ const inDocker = (item: CleaningItem) => item.id.startsWith("docker:");
 
 const bytesOf = (cleaning: Cleaning, state: CleaningItem["state"], docker = false) =>
   cleaning.items.filter((item) => item.state === state && inDocker(item) === docker).reduce((sum, item) => sum + item.private, 0);
+
+/** The volume's free bytes as the clean goes: before it, plus what each item it deleted frees,
+ * until it ends and says what the volume has; `scanned` without a clean, or with no reading. What
+ * goes to the Trash or is held, and Docker's items, free nothing yet. */
+export function liveFree(scanned: number, cleaning: Cleaning | null): number {
+  if (cleaning === null) return scanned;
+  if (cleaning.finished_at !== null) return cleaning.free_after ?? scanned;
+  if (cleaning.free_before === null) return scanned;
+  return cleaning.free_before + bytesOf(cleaning, "deleted");
+}
+
+/** What the clean shown freed, if it started on `now`'s day: what the volume gained once it ends,
+ * or what its deletions free so far; 0 otherwise. */
+export function freedToday(cleaning: Cleaning | null, now: Date = new Date()): number {
+  if (cleaning === null || cleaning.free_before === null || new Date(cleaning.started_at).toDateString() !== now.toDateString()) return 0;
+  return Math.max(0, liveFree(cleaning.free_before, cleaning) - cleaning.free_before);
+}
 
 /** What a finished clean removed, by how, and the change in free space: such as
  * "Deleted 18.0 GiB · Removed from Docker 140 GiB (stays inside Docker's disk image until it
@@ -47,7 +75,7 @@ export function freeWords(cleaning: Cleaning): string | null {
 /** What a finished clean removed, each item with its size, largest first: deleted, moved to the
  * Trash, or held by Prompting Time. */
 export function removedItems(cleaning: Cleaning): CleaningItem[] {
-  return cleaning.items.filter((item) => item.state === "deleted" || item.state === "trashed" || item.state === "held").sort((a, b) => b.private - a.private);
+  return cleaning.items.filter(went).sort((a, b) => b.private - a.private);
 }
 
 /** A failure's or a skip's reason in a few words, its command's path cut to its name, such as
@@ -87,76 +115,128 @@ export function outcome(cleaning: Cleaning): { counts: string; problems: { id: s
   return { counts: [...counts, cleaning.problem].filter(Boolean).join(" · "), problems };
 }
 
-/** The clean under way, saying so when the chat's agent ran it: the item it's on, from the home folder `home`, with its real progress and
- * Stop, then the summary, which stays until dismissed: what went by how, free space before → after,
- * the counts, each item that went with its size, and what was kept and why. */
+/** The last few items the clean ended, newest first: what went, with a check and its size; while
+ * it runs, what was skipped or failed too, in a few words; at most `max`. A finished clean says
+ * what it skipped or failed apart, with the whole of each reason. */
+export function doneLines(cleaning: Cleaning, max = 5): { id: string; name: string; went: boolean; words: string }[] {
+  const ended = cleaning.items.filter((item) => went(item) || ((item.state === "skipped" || item.state === "failed") && cleaning.finished_at === null));
+  return ended
+    .reverse()
+    .slice(0, max)
+    .map((item) => ({ id: item.id, name: item.name, went: went(item), words: went(item) ? size(item.private) : `${item.state}: ${shortReason(item.says ?? (item.state === "skipped" ? "it changed" : "no reason given"))}` }));
+}
+
+/** The last few items the clean ended (`doneLines`), and how many more. */
+function DoneList(props: { cleaning: Cleaning; shown: (name: string) => string }) {
+  const lines = () => doneLines(props.cleaning);
+  const all = () => props.cleaning.items.filter((item) => went(item) || ((item.state === "skipped" || item.state === "failed") && props.cleaning.finished_at === null)).length;
+  return (
+    <Show when={lines().length > 0}>
+      <ul class="t-done" aria-label="Done">
+        <For each={lines()} keyed={(line: { id: string }) => line.id}>
+          {(line) => (
+            <li data-went={line().went ? "" : undefined} title={line().name}>
+              <span aria-hidden="true">{line().went ? "✓" : "–"}</span> {props.shown(line().name)} <span class="t-quiet">{line().words}</span>
+            </li>
+          )}
+        </For>
+        <Show when={all() > lines().length}>
+          <li class="t-quiet">and {all() - lines().length} more</li>
+        </Show>
+      </ul>
+    </Show>
+  );
+}
+
+/** The clean under way, or the last one until dismissed, saying so when the chat's agent ran it.
+ * While it runs: Now, the item it's on, from the home folder `home`, and how far it is, what it has
+ * removed of the whole and how many items have ended, with Stop; then the last few it ended. Once
+ * it ends: what it removed and freed, free space before → after, what became of the items, each
+ * item that went with its size behind What went, what was kept and why with each whole reason
+ * behind Details, and Dismiss. */
 export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?: string }) {
   const shown = (name: string) => middleTruncate(fromHome(name, props.home), 50);
   const current = () => working(props.cleaning);
   const ended = () => props.cleaning.items.filter((item) => item.state !== "waiting" && item.state !== "working").length;
-  const removed = () => props.cleaning.items.filter((item) => item.state === "deleted" || item.state === "trashed" || item.state === "held").reduce((sum, item) => sum + item.private, 0);
+  const removed = () => props.cleaning.items.filter(went).reduce((sum, item) => sum + item.private, 0);
   const all = () => props.cleaning.items.reduce((sum, item) => sum + item.private, 0);
   const finished = () => props.cleaning.finished_at !== null;
+  const by = () => (props.cleaning.by_agent ? "The agent is cleaning" : "Cleaning");
   return (
-    <BulkProgress
-      class="t-cleaning"
-      title={finished() ? "Cleaned" : `${props.cleaning.by_agent ? "The agent is cleaning" : "Cleaning"} ${Math.min(ended() + 1, props.cleaning.items.length)} of ${props.cleaning.items.length} · ${size(removed())} of ${size(all())} done`}
-      item={current() && shown(current()!.name)}
-      value={current()?.total ? (current()?.done ?? undefined) : undefined}
-      max={current()?.total ?? undefined}
-      detail={current() && (current()!.total ? `${current()!.step} · ${busyWords(current()!).replace("Cleaning ", "")}` : (current()!.step ?? undefined))}
-      onStop={finished() ? undefined : () => props.store.stopClean()}
-      stopping={props.cleaning.stopping}
-      summary={
-        finished() ? (
-          <span class="t-clean-summary">
-            <strong>{removedWords(props.cleaning)}</strong>
-            <Show when={props.cleaning.by_agent}>
-              <span>Cleaned by the agent</span>
-            </Show>
-            <Show when={freeWords(props.cleaning)}>{(words) => <span>{words()}</span>}</Show>
-            <span>{outcome(props.cleaning).counts}</span>
-            <Show when={removedItems(props.cleaning).length > 0}>
-              <details class="t-clean-removed">
-                <summary>What went</summary>
-                <ul aria-label="What went">
-                  <For each={removedItems(props.cleaning)}>
-                    {(item) => (
-                      <li title={item.name}>
-                        {shown(item.name)} — {item.state === "trashed" ? "moved to the Trash" : item.state === "held" ? "held" : inDocker(item) ? "removed from Docker" : "deleted"}, {size(item.private)}
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </details>
-            </Show>
-            <Show when={props.cleaning.items.some((item) => item.state === "deleted" || item.state === "trashed" || item.state === "held")}>
-              <span class="t-quiet">What went has left the lists; other sizes are from the last scan, until Scan now.</span>
-            </Show>
-            <Show when={outcome(props.cleaning).problems.length > 0}>
-              <p class="t-clean-kept">Kept and why</p>
-              <ul class="t-clean-problems" aria-label="Kept and why">
-                <For each={outcome(props.cleaning).problems}>
-                  {(problem) => (
-                    <li title={problem.name}>
-                      {shown(problem.name)} — {problem.words}
-                      <Show when={problem.whole}>
-                        {(whole) => (
-                          <details>
-                            <summary>Details</summary>
-                            <pre>{whole()}</pre>
-                          </details>
-                        )}
-                      </Show>
+    <div class="t-cleaning" data-finished={finished() ? "" : undefined}>
+      <Show
+        when={finished()}
+        fallback={
+          <div class="t-now-line">
+            <p class="t-now-what">
+              <span class="t-now-label">Now</span>
+              <Show when={current()} fallback={<span>{props.cleaning.stopping ? "Stopping…" : "Starting the next item…"}</span>}>
+                {(item) => (
+                  <span title={item().name}>
+                    {verb(item())} <span class="t-now-path">{shown(item().name)}</span>
+                    <Show when={percent(item())}>{(done) => <span class="t-quiet"> · {done()}</span>}</Show>
+                  </span>
+                )}
+              </Show>
+            </p>
+            <Button onClick={() => props.store.stopClean()} disabled={props.cleaning.stopping}>
+              {props.cleaning.stopping ? "Stopping…" : "Stop"}
+            </Button>
+            <p class="t-quiet t-now-counts">
+              {[`${by()}: ${size(removed())} of ${size(all())}`, `${ended()} of ${props.cleaning.items.length} items`, props.cleaning.stopping && "stops after this item"].filter(Boolean).join(" · ")}
+            </p>
+          </div>
+        }
+      >
+        <div class="t-clean-summary">
+          <div class="t-now-line">
+            <p>
+              <strong>{removedWords(props.cleaning)}</strong>
+            </p>
+            <Button onClick={() => props.store.dismissClean()}>
+              Dismiss
+            </Button>
+          </div>
+          <p class="t-quiet">
+            {[props.cleaning.by_agent && "Cleaned by the agent", freeWords(props.cleaning), outcome(props.cleaning).counts, props.cleaning.items.some(went) && "other sizes are from the last scan, until Scan now"].filter(Boolean).join(" · ")}
+          </p>
+          <Show when={removedItems(props.cleaning).length > 0}>
+            <details class="t-clean-removed">
+              <summary>What went</summary>
+              <ul aria-label="What went">
+                <For each={removedItems(props.cleaning)}>
+                  {(item) => (
+                    <li title={item.name}>
+                      {shown(item.name)} — {item.state === "trashed" ? "moved to the Trash" : item.state === "held" ? "held" : inDocker(item) ? "removed from Docker" : "deleted"}, {size(item.private)}
                     </li>
                   )}
                 </For>
               </ul>
-            </Show>
-          </span>
-        ) : undefined
-      }
-      onDismiss={() => props.store.dismissClean()}
-    />
+            </details>
+          </Show>
+          <Show when={outcome(props.cleaning).problems.length > 0}>
+            <p class="t-clean-kept">Kept and why</p>
+            <ul class="t-clean-problems" aria-label="Kept and why">
+              <For each={outcome(props.cleaning).problems}>
+                {(problem) => (
+                  <li title={problem.name}>
+                    {shown(problem.name)} — {problem.words}
+                    <Show when={problem.whole}>
+                      {(whole) => (
+                        <details>
+                          <summary>Details</summary>
+                          <pre>{whole()}</pre>
+                        </details>
+                      )}
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+        </div>
+      </Show>
+      <DoneList cleaning={props.cleaning} shown={shown} />
+    </div>
   );
 }

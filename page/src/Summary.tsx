@@ -1,9 +1,8 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { BulkProgress, Button } from "solid-ditto";
-import type { ScanProgress, ViewResponse } from "./api.gen";
-import { CleaningRow } from "./Cleaning";
+import type { Cleaning, ScanProgress, ViewResponse } from "./api.gen";
+import { CleaningRow, freedToday, liveFree } from "./Cleaning";
 import { count, formatElapsed, shortTime, size } from "./format";
-import { History } from "./History";
 import { Scanning } from "./Scanning";
 import type { PageStore } from "./store";
 
@@ -47,46 +46,71 @@ function ScanRow(props: { store: PageStore; again: boolean }) {
   return <BulkProgress class="t-scanning" title={scanTitle(progress(), props.again)} detail={detail()} />;
 }
 
-/** What the scan found: free space first, which a full disk is about; then what can be deleted
- * and what to check first; used space and when it scanned; and the chart of free space. While a
- * scan runs again, it says the view is the last scan's; while a clean runs, its progress above
- * stands for what can be deleted, which the clean is changing. */
-export function Verdict(props: { view: ViewResponse; cleaning: boolean }) {
+/** Free space, large, live as a clean goes, with what the clean shown freed today; a bar of used
+ * space; then what can be deleted and what to check first, and when Trubbish scanned. While a scan
+ * runs again, it says the view is the last scan's; while a clean runs, what can be deleted isn't
+ * said, since the clean is changing it. */
+export function FreeSpace(props: { view: ViewResponse; cleaning: Cleaning | null }) {
   const scan = () => props.view.scan!;
   const again = () => props.view.scanning_since !== null;
+  const total = () => scan().space.total;
+  const free = () => Math.min(total(), liveFree(scan().space.free, props.cleaning));
+  const used = () => total() - free();
+  const freed = () => freedToday(props.cleaning);
+  const cleaningRuns = () => props.cleaning !== null && props.cleaning.finished_at === null;
   return (
-    <div class="t-verdict">
-      <div class="t-verdict-words">
-        <p class="t-big">
-          {size(scan().space.free)} free of {size(scan().space.total)}
-        </p>
-        <Show when={!props.cleaning && props.view.totals}>
-          {(totals) => (
-            <p class="t-offer">
-              <strong>{size(totals().can_be_deleted)} can be deleted</strong> · {size(totals().check_first)} to check first
-            </p>
-          )}
+    <div class="t-free">
+      <p class="t-free-line">
+        <span class="t-big">
+          {size(free())} free of {size(total())}
+        </span>
+        <Show when={freed() > 0}>
+          <span class="t-freed">
+            <span aria-hidden="true">▲</span> {size(freed())} freed today
+          </span>
         </Show>
-        <p class="t-quiet">
-          {size(scan().space.total - scan().space.free)} used · {again() ? `last scan ${shortTime(scan().finished_at)}; this view updates when the new one ends` : `scanned ${shortTime(scan().finished_at)}`}
-        </p>
+      </p>
+      <div class="t-bar" role="meter" aria-label="Disk space used" aria-valuemin={0} aria-valuemax={total()} aria-valuenow={used()} aria-valuetext={`${size(used())} used, ${size(free())} free`}>
+        <div class="t-bar-used" style={{ "inline-size": `${total() > 0 ? (100 * used()) / total() : 0}%` }} />
       </div>
-      <History history={props.view.history} />
+      <p class="t-quiet">
+        {[
+          !cleaningRuns() && props.view.totals && `${size(props.view.totals.can_be_deleted)} can be deleted · ${size(props.view.totals.check_first)} to check first`,
+          again() ? `last scan ${shortTime(scan().finished_at)}; this view updates when the new one ends` : `scanned ${shortTime(scan().finished_at)}`,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
     </div>
   );
 }
 
-/** Free and used space when Trubbish last scanned, when that was, Scan now, and what keeps a scan
- * from running or from seeing everything. Before the first scan, Scan now is the page's one call
- * to action, since Trubbish scans only when asked. A clean under way, or the last one until dismissed,
- * shows first. A scan under way is one line over the last scan's verdict, its map so far and its
- * log behind Details; the first scan, with nothing else to show, shows them open. */
+/** What runs now: a scan, as one line with its map so far and its log behind Details (open for
+ * the first scan, which has nothing else to show); or a clean, the item it's on and the last few it
+ * ended, or once it ends what it did. Nothing when nothing runs. */
+export function Now(props: { store: PageStore; view: ViewResponse }) {
+  const scan = () => props.view.scan;
+  const scanning = () => props.view.scanning_since !== null;
+  return (
+    <Show when={scanning() || props.store.state.cleaning}>
+      <section class="t-now" aria-label="Now">
+        <Show when={props.store.state.cleaning}>{(cleaning) => <CleaningRow store={props.store} cleaning={cleaning()} home={scan()?.roots[0]?.name} />}</Show>
+        <Show when={scanning()}>
+          <ScanRow store={props.store} again={scan() !== null} />
+          <Show when={props.store.state.scanProgress}>{(progress) => <Scanning store={props.store} progress={progress()} open={scan() === null} />}</Show>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
+/** Free space and when Trubbish last scanned, Scan now, and what keeps a scan from running or
+ * from seeing everything. Before the first scan, Scan now is the page's one call to action, since
+ * Trubbish scans only when asked. */
 export function Summary(props: { store: PageStore; view: ViewResponse }) {
   const scan = () => props.view.scan;
   const action = () => props.store.state.action;
   const scanning = () => props.view.scanning_since !== null;
-  const cleaning = () => props.store.state.cleaning;
-  const cleaningRuns = () => cleaning() !== null && cleaning()!.finished_at === null;
   /** Running with no scan yet and none under way: Trubbish scans only when asked, so the page
    * asks for the first one. */
   const firstRun = () => props.view.running && scan() === null && !scanning();
@@ -113,12 +137,9 @@ export function Summary(props: { store: PageStore; view: ViewResponse }) {
           </Button>
         </Show>
       </div>
-      <Show when={cleaning()}>{(cleaning) => <CleaningRow store={props.store} cleaning={cleaning()} home={scan()?.roots[0]?.name} />}</Show>
-      <Show when={scanning()}>
-        <ScanRow store={props.store} again={scan() !== null} />
-        <Show when={props.store.state.scanProgress}>{(progress) => <Scanning store={props.store} progress={progress()} open={scan() === null} />}</Show>
-      </Show>
-      <Show when={scan()} fallback={
+      <Show
+        when={scan()}
+        fallback={
           <Show when={!scanning()}>
             <Show when={firstRun()} fallback={<p class="t-quiet">No scan yet.</p>}>
               <div class="t-first-scan">
@@ -130,8 +151,9 @@ export function Summary(props: { store: PageStore; view: ViewResponse }) {
               </div>
             </Show>
           </Show>
-        }>
-        <Verdict view={props.view} cleaning={cleaningRuns()} />
+        }
+      >
+        <FreeSpace view={props.view} cleaning={props.store.state.cleaning} />
       </Show>
       <Show when={!props.view.running}>
         <p class="t-quiet">Trubbish isn't running, so it can't scan. Start runs it in Prompting Time.</p>

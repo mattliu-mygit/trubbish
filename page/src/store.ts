@@ -11,6 +11,20 @@ export type View = ItemView;
 /** How long rows Add to selection checked stay highlighted. */
 export const HIGHLIGHT_MS = 4000;
 
+/** How long an item a clean just removed stays on the disk map, saying what it freed, before the
+ * map lays out without it. */
+export const FREED_MS = 1600;
+
+/** How often the page reads a running clean's progress again, in milliseconds. */
+export const CLEANING_POLL_MS = 1000;
+
+/** Whether the reader asked for less motion: then the map drops a removed item at once. */
+export const reducedMotion = () => typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** The states of an item that left the disk, or went to the Trash or Prompting Time's holding
+ * folder. */
+const WENT = ["deleted", "trashed", "held"];
+
 /** The arguments of chat-send for a new chat with `text`, running `choice`. */
 export function newChatArgs(text: string, choice: ChatChoice): string[] {
   return ["--new", `--ai=${choice.ai}`, ...(choice.model ? [`--model=${choice.model}`] : []), ...(choice.effort ? [`--effort=${choice.effort}`] : []), text];
@@ -82,14 +96,21 @@ export interface PageState {
   scanProgressAt: number;
   /** Each opened item's folders (`item-tree`), by the item's ID, read again with each view. */
   trees: Record<string, ItemTreeResponse>;
+  /** Whether All items, the list with its tree and Clean, shows open; closed at first. */
+  listOpen: boolean;
+  /** What the clean shown removed a moment ago, by ID: the map shows each as freed for
+   * `FREED_MS`, then lays out without it. */
+  justFreed: string[];
 }
 
 /** The most items one clean takes: Prompting Time passes a page's call at most 64 arguments. */
 export const MAX_CLEAN = 64;
 
 /** Whether the item left the disk in this clean, so its row leaves the list. */
-export const gone = (cleaning: Cleaning | null, id: string) =>
-  cleaning?.items.some((item) => item.id === id && (item.state === "deleted" || item.state === "trashed" || item.state === "held")) ?? false;
+export const gone = (cleaning: Cleaning | null, id: string) => cleaning?.items.some((item) => item.id === id && WENT.includes(item.state)) ?? false;
+
+/** The IDs of what `cleaning` removed, or moved to the Trash or to be held. */
+export const wentIds = (cleaning: Cleaning | null): string[] => cleaning?.items.filter((item) => WENT.includes(item.state)).map((item) => item.id) ?? [];
 
 export type PageStore = ReturnType<typeof createPageStore>;
 
@@ -102,7 +123,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {} });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {}, listOpen: false, justFreed: [] });
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   let started = 0;
@@ -119,6 +140,9 @@ export function createPageStore(link: HostLink) {
    * the first read finds is from before the page opened. */
   let agentViewSeen: string | null | undefined = undefined;
   let unhighlight: ReturnType<typeof setTimeout> | undefined;
+  /** The next read of a running clean's progress: the page reads it about once a second while a
+   * clean runs, so the map and free space keep up even when a change notice is missed. */
+  let cleaningPoll: ReturnType<typeof setTimeout> | undefined;
 
   /** Reads what changed: the clean's progress, the scan's, and the chat each on their own, so
    * their frequent changes don't read the whole scan again each time. A scan starting or ending
@@ -202,9 +226,25 @@ export function createPageStore(link: HostLink) {
       ({ cleaning }) => {
         if (number < cleaningShown) return;
         cleaningShown = number;
+        // What this clean removed since the last read, which the map shows as freed for a
+        // moment; nothing on the first read, nor with less motion asked for.
+        const before = state.cleaning;
+        const fresh =
+          before !== null && cleaning !== null && before.started_at === cleaning.started_at && !reducedMotion() ? wentIds(cleaning).filter((id) => !wentIds(before).includes(id)) : [];
         setState((s) => {
           s.cleaning = cleaning;
+          s.justFreed = [...s.justFreed.filter((id) => cleaning?.items.some((item) => item.id === id)), ...fresh];
         });
+        if (fresh.length > 0)
+          setTimeout(
+            () =>
+              setState((s) => {
+                s.justFreed = s.justFreed.filter((id) => !fresh.includes(id));
+              }),
+            FREED_MS,
+          );
+        clearTimeout(cleaningPoll);
+        cleaningPoll = cleaning !== null && cleaning.finished_at === null ? setTimeout(readCleaning, CLEANING_POLL_MS) : undefined;
         // A finished clean may have held items.
         if (cleaning?.finished_at) readHeld();
         // An item this clean removed leaves the selection; the rest stay selected.
@@ -318,6 +358,11 @@ export function createPageStore(link: HostLink) {
         s.open[path] = next;
       });
     },
+    /** Opens or closes All items. */
+    showList: (open: boolean) =>
+      setState((s) => {
+        s.listOpen = open;
+      }),
     setItemView: (view: View) =>
       setState((s) => {
         s.itemView = view;
@@ -344,6 +389,7 @@ export function createPageStore(link: HostLink) {
     point: (id: string, item: Item | undefined) =>
       setState((s) => {
         s.current = id;
+        s.listOpen = true;
         if (item) {
           if (!VIEWS.find((view) => view.value === s.itemView)?.shows(item)) s.itemView = item.written_recently ? "written_recently" : item.verdict.is === "kept" ? "in_use" : item.verdict.is;
           return;
@@ -400,6 +446,7 @@ export function createPageStore(link: HostLink) {
       setSelected(new Set([...selected(), ...offeredNow.map((item) => item.id)]));
       clearTimeout(unhighlight);
       setState((s) => {
+        s.listOpen = true;
         s.highlighted = offeredNow.map((item) => item.id);
         const shownNow = VIEWS.find((view) => view.value === s.itemView)?.shows;
         if (!offeredNow.every((item) => shownNow?.(item))) {
@@ -457,6 +504,7 @@ export function createPageStore(link: HostLink) {
     },
     dispose: () => {
       clearTimeout(unhighlight);
+      clearTimeout(cleaningPoll);
       host.close();
     },
   };

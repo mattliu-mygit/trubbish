@@ -4,14 +4,28 @@ import { SplitPane } from "solid-ditto/chat";
 import { Chat } from "./Chat";
 import { DiskMap } from "./DiskMap";
 import { Held } from "./Held";
+import { History } from "./History";
 import { Items } from "./Items";
 import { Sizes } from "./Sizes";
-import type { PageStore } from "./store";
-import { Summary } from "./Summary";
+import { gone, type PageStore } from "./store";
+import { Now, Summary } from "./Summary";
 
-/** Trubbish's page: the summary (with a scan or a clean under way), the disk map, the items Trubbish recognized by view, what Prompting Time
- * holds on its cloud instance, then what uses the disk folder by folder; and beside them the chat with Trubbish's agent. While a scan runs again,
- * the last scan's map and list stay, so its items can still be picked and cleaned. */
+/** The chat's share of the page's width before Matt resizes it: the chat is the main view. */
+export const CHAT_SHARE = 0.6;
+/** The narrowest the chat and the page beside it get, in pixels. */
+export const NARROWEST = 360;
+
+/** The chat's width before Matt resizes it, for a page `width` pixels wide: `CHAT_SHARE` of it,
+ * leaving the page beside it at least `NARROWEST`. */
+export function chatWidth(width: number): number {
+  return Math.max(NARROWEST, Math.min(Math.round(width * CHAT_SHARE), width - NARROWEST));
+}
+
+/** Trubbish's page: the chat with Trubbish's agent as the main view, and beside it what happens on
+ * the disk, calm: free space, the disk map, what runs now and the last few things a clean did; then
+ * All items, the list Trubbish recognized with what Prompting Time holds and what uses the disk
+ * folder by folder, and the last 30 days, each closed until opened. While a scan runs again, the
+ * last scan's map and list stay, so its items can still be picked and cleaned. */
 
 export function App(props: { store: PageStore }) {
   let page: HTMLElement | undefined;
@@ -30,7 +44,17 @@ export function App(props: { store: PageStore }) {
   return (
     // The chat beside the page, in view while the page scrolls; Matt drags its border to widen
     // it, and the width stays for the next visit.
-    <SplitPane class="t-layout" side="end" pane={<Chat store={props.store} />} storageKey="trubbish.chat.width" defaultSize={384} minSize={288} maxSize={720} mainMinSize={480} label="Resize the chat">
+    <SplitPane
+      class="t-layout"
+      side="end"
+      pane={<Chat store={props.store} />}
+      storageKey="trubbish.chat.width.v2"
+      defaultSize={chatWidth(globalThis.innerWidth || 1024)}
+      minSize={NARROWEST}
+      maxSize={2400}
+      mainMinSize={NARROWEST}
+      label="Resize the chat"
+    >
       <main class="t-page" ref={(element: HTMLElement) => (page = element)}>
         <Show when={props.store.state.loadError}>
           {(error) => (
@@ -54,14 +78,28 @@ export function App(props: { store: PageStore }) {
             <>
               <Summary store={props.store} view={view()} />
               <Show when={view().scan}>
+                {(scan) => <DiskMap scan={scan()} current={props.store.state.current} cleaning={props.store.state.cleaning} justFreed={props.store.state.justFreed} onSelect={find} />}
+              </Show>
+              <Now store={props.store} view={view()} />
+              <Show when={view().scan}>
                 {(scan) => (
-                  <>
-                    <DiskMap scan={scan()} current={props.store.state.current} cleaning={props.store.state.cleaning} onSelect={find} />
-                    <Items store={props.store} items={scan().items} home={scan().roots[0]?.name} />
-                    <Held store={props.store} />
-                    <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
-                  </>
+                  <details class="t-more" open={props.store.state.listOpen} onToggle={(event) => props.store.showList(event.currentTarget.open)}>
+                    <summary>All items ({scan().items.filter((item) => !gone(props.store.state.cleaning, item.id)).length})</summary>
+                    <div class="t-more-body">
+                      <Items store={props.store} items={scan().items} home={scan().roots[0]?.name} />
+                      <Held store={props.store} />
+                      <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
+                    </div>
+                  </details>
                 )}
+              </Show>
+              <Show when={view().history.length >= 2}>
+                <details class="t-more">
+                  <summary>Last 30 days</summary>
+                  <div class="t-more-body">
+                    <History history={view().history} />
+                  </div>
+                </details>
               </Show>
             </>
           )}

@@ -4,6 +4,7 @@ import type { Cleaning, Item, Node, Scan } from "./api.gen";
 import { busyWords, working } from "./Cleaning";
 import { size } from "./format";
 import { fromHome } from "./paths";
+import { wentIds } from "./store";
 import { distinctLabels, type PathTile, pathsByName, showPath } from "./tileNames";
 
 /** A group smaller than this share of the map, holding nothing offered, joins Everything else. */
@@ -13,6 +14,9 @@ const SMALL = 0.01;
 const SMALL_ITEM = 0.005;
 /** A gray tile smaller than this share of the map joins its folder's "other". */
 const SMALL_GRAY = 0.003;
+/** The most tiles the map draws: the largest; the rest join Everything else, or leave their
+ * group's rest plain. */
+export const MAX_TILES = 30;
 
 const VERDICT: Record<Item["verdict"]["is"], [TreemapTile["tone"], string]> = {
   can_be_deleted: ["danger", "Can be deleted"],
@@ -149,25 +153,101 @@ export function mapTiles(scan: Scan): MapTile[] {
   return distinctLabels(tiles) as MapTile[];
 }
 
-/** `tiles` with the tile of the item a clean is on, or the tile that joins it with others,
- * striped with how far it is, such as "Cleaning 41%". */
+/** `tiles` with the tile of the item a clean is on, or the tile that joins it with others, or the
+ * item a folder it cleans is in, striped with how far it is, such as "Deleting… 41%". */
 export function markCleaning(tiles: MapTile[], cleaning: Cleaning | null): MapTile[] {
   const item = working(cleaning);
   if (!item) return tiles;
-  const mark = (tile: MapTile): MapTile =>
-    tile.id === item.id || tile.members?.includes(item.id) ? { ...tile, busy: busyWords(item) } : tile.children ? { ...tile, children: tile.children.map(mark) } : tile;
+  const holds = (tile: MapTile) => tile.id === item.id || tile.members?.includes(item.id) || (!tile.children && tile.path !== undefined && item.id.startsWith(`${tile.path}/`));
+  const mark = (tile: MapTile): MapTile => (holds(tile) ? { ...tile, busy: busyWords(item) } : tile.children ? { ...tile, children: tile.children.map(mark) } : tile);
   return tiles.map(mark);
+}
+
+/** `tiles` with the tile of each item in `freed`, which a clean just removed, green and saying
+ * what it freed, such as "freed 150 GiB", until the map drops it. */
+export function markFreed(tiles: MapTile[], freed: readonly string[], cleaning: Cleaning | null): MapTile[] {
+  if (freed.length === 0) return tiles;
+  const mark = (tile: MapTile): MapTile => {
+    if (tile.children) return { ...tile, children: tile.children.map(mark) };
+    const item = freed.includes(tile.id) ? cleaning?.items.find((one) => one.id === tile.id) : undefined;
+    return item ? { ...tile, tone: "success", detail: `freed ${size(item.private)}`, busy: undefined } : tile;
+  };
+  return tiles.map(mark);
+}
+
+/** The scan without what `ids` names, items or folders a clean removed: their items leave the
+ * list, and their sizes leave every folder above them, as Trubbish's own update of the newest scan
+ * does once the clean ends. An ID the tree doesn't hold, such as a Docker item's, only leaves the
+ * items. */
+export function withoutRemoved(scan: Scan, ids: readonly string[]): Scan {
+  if (ids.length === 0) return scan;
+  const removed = new Set(ids);
+  const holds = (path: string) => ids.some((id) => id.startsWith(`${path}/`));
+  const prune = (node: Node, path: string): Node => {
+    let less = 0;
+    let lessBlocks = 0;
+    const children: Node[] = [];
+    for (const child of node.children) {
+      const at = `${path}/${child.name}`;
+      if (removed.has(at)) {
+        less += child.private;
+        lessBlocks += child.blocks;
+        continue;
+      }
+      const kept = holds(at) ? prune(child, at) : child;
+      less += child.private - kept.private;
+      lessBlocks += child.blocks - kept.blocks;
+      children.push(kept);
+    }
+    if (children.length === node.children.length && less === 0) return node;
+    return { ...node, private: Math.max(0, node.private - less), blocks: Math.max(0, node.blocks - lessBlocks), children };
+  };
+  return {
+    ...scan,
+    roots: scan.roots.filter((root) => !removed.has(root.name)).map((root) => (holds(root.name) ? prune(root, root.name) : root)),
+    items: scan.items.filter((item) => !removed.has(item.id)),
+  };
+}
+
+/**
+ * The largest `max` tiles of `tiles`, and any striped or green one, which a clean is on or just
+ * did: a top-level tile left out joins Everything else; a group keeps the tiles of its that stay,
+ * the rest of it plain, or joins Everything else when none does.
+ */
+export function largest(tiles: MapTile[], max = MAX_TILES): MapTile[] {
+  const leaves = tiles.flatMap((tile) => tile.children ?? [tile]).filter((tile) => tile.id !== "everything-else");
+  if (leaves.length <= max) return tiles;
+  const kept = new Set([...leaves].sort((a, b) => b.value - a.value).slice(0, max).map((tile) => tile.id));
+  for (const tile of leaves) if (tile.busy || tile.tone === "success") kept.add(tile.id);
+  const shown: MapTile[] = [];
+  let rest = 0;
+  for (const tile of tiles) {
+    if (tile.id === "everything-else") rest += tile.value;
+    else if (!tile.children) kept.has(tile.id) ? shown.push(tile) : (rest += tile.value);
+    else {
+      const children = tile.children.filter((child) => kept.has(child.id));
+      if (children.length > 0) shown.push({ ...tile, children });
+      else rest += tile.value;
+    }
+  }
+  if (rest > 0) shown.push({ id: "everything-else", label: "Everything else", value: rest });
+  return shown;
 }
 
 /** Every tile, groups' children included. */
 const allTiles = (tiles: MapTile[]) => tiles.flatMap((tile) => [tile, ...(tile.children ?? [])]);
 
-/** The disk map: area is what deleting frees, color the verdict. A tile picked calls `onSelect`
- * with its ID, an item's or a folder's path; a tile of small items with the largest of them.
- * Hovering or focusing a tile names its whole path, or the items it joins, and says a click finds
- * it in the list. Under the key, how many folders Trubbish couldn't read. */
-export function DiskMap(props: { scan: Scan; current: string | null; cleaning: Cleaning | null; onSelect: (id: string) => void }) {
-  const tiles = () => markCleaning(mapTiles(props.scan), props.cleaning);
+/** The disk map: area is what deleting frees, color the verdict, its largest `MAX_TILES` tiles.
+ * While a clean runs, the item it's on is striped, and each item it removes shows green with what
+ * it freed for a moment (`justFreed`), then leaves the map, which lays out again. A tile picked
+ * calls `onSelect` with its ID, an item's or a folder's path; a tile of small items with the
+ * largest of them. Hovering or focusing a tile names its whole path, or the items it joins, and
+ * says a click finds it in the list. Under the key, how many folders Trubbish couldn't read. */
+export function DiskMap(props: { scan: Scan; current: string | null; cleaning: Cleaning | null; justFreed: readonly string[]; onSelect: (id: string) => void }) {
+  const tiles = () => {
+    const removed = wentIds(props.cleaning).filter((id) => !props.justFreed.includes(id));
+    return largest(markFreed(markCleaning(mapTiles(withoutRemoved(props.scan, removed)), props.cleaning), props.justFreed, props.cleaning));
+  };
   const home = () => props.scan.roots[0]?.name;
   const tips = () => {
     const find = "Click to find it in the list.";
@@ -193,6 +273,7 @@ export function DiskMap(props: { scan: Scan; current: string | null; cleaning: C
       <Treemap
         label="Disk map: area is what deleting frees"
         tiles={tiles()}
+        height={220}
         format={size}
         selected={current()}
         onSelect={select}
