@@ -8,9 +8,14 @@ use std::time::{Duration, Instant};
 
 use crate::Result;
 
-/// What `command` prints on stdout when it exits 0. Fails with its stderr when it exits otherwise,
-/// and kills it after `limit`.
-pub fn stdout(mut command: Command, limit: Duration) -> Result<String> {
+/// What `command` prints on stdout when it exits 0, as text. Fails with its stderr when it exits
+/// otherwise, and kills it after `limit`.
+pub fn stdout(command: Command, limit: Duration) -> Result<String> {
+    stdout_bytes(command, limit).map(|out| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// `stdout`, as the bytes printed, for names that may not be UTF-8.
+pub fn stdout_bytes(mut command: Command, limit: Duration) -> Result<Vec<u8>> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdin(Stdio::null())
@@ -47,7 +52,7 @@ pub fn stdout(mut command: Command, limit: Duration) -> Result<String> {
     let out = reading.join().unwrap_or_default();
     let err = reading_err.join().unwrap_or_default();
     if status.success() {
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(out)
     } else {
         let err = String::from_utf8_lossy(&err);
         Err(format!("{program} failed ({status}): {}", err.trim()))

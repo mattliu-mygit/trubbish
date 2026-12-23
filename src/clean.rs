@@ -393,7 +393,11 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
                         uncommitted: git.uncommitted,
                         unheld: git.unheld,
                         ignored: u32::try_from(ignored.len()).unwrap_or(u32::MAX),
-                        ignored_examples: ignored.into_iter().take(3).collect(),
+                        ignored_examples: ignored
+                            .iter()
+                            .take(3)
+                            .map(|file| file.to_string_lossy().into_owned())
+                            .collect(),
                     }
                 }
                 Remove::Docker(argv) => {

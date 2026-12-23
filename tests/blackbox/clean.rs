@@ -870,3 +870,65 @@ fn on_the_helper_a_request_prompting_time_did_not_confirm_removes_nothing() {
     assert!(says.contains("only until it restarts"), "{says}");
     assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
 }
+
+/// Ignored folders named like git pathspecs, `:secrets/` and `:(glob)keys/`, are saved and
+/// counted like any other: each file once in the confirmation's count and in the tarball.
+#[test]
+fn ignored_folders_named_like_pathspecs_are_saved_once() {
+    let trubbish = Trubbish::new();
+    let home = &trubbish.home;
+    let main = home.join("repos/main");
+    fs::create_dir_all(&main).unwrap();
+    git(home, &main, &["init", "-q", "-b", "main"]);
+    fs::write(main.join(".gitignore"), ".env\n:secrets/\n:(glob)keys/\n").unwrap();
+    git(home, &main, &["add", ".gitignore"]);
+    git(home, &main, &["commit", "-q", "-m", "one"]);
+    let wt = home.join("repos/wt");
+    git(
+        home,
+        &main,
+        &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+    );
+    for file in [".env", ":secrets/key.pem", ":(glob)keys/id.pem"] {
+        let file = wt.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "only copy\n").unwrap();
+    }
+    trubbish.machine(
+        400 * GIB,
+        json!([
+            {"path": "~/repos", "kind": "folder"},
+            {"path": "~/repos/wt", "kind": "folder"},
+            {"path": "~/repos/wt/.git", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/repos/wt/data", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
+        ]),
+        json!({"git": {"~/repos/wt": {}}}),
+    );
+    let _running = scanned(&trubbish, false);
+    let id = wt.display().to_string();
+    let text = confirm(&trubbish, &[&id]);
+    assert!(text.contains("a tarball of 3 ignored files"), "{text}");
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    let day = fs::read_dir(home.join("archive/trubbish"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let listed = Command::new("tar")
+        .arg("-tzf")
+        .arg(day.join("wt/ignored.tar.gz"))
+        .output()
+        .unwrap();
+    let mut listed: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    listed.sort();
+    assert_eq!(listed, [".env", ":(glob)keys/id.pem", ":secrets/key.pem"]);
+}

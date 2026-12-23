@@ -1,6 +1,9 @@
 //! `Disk::git` for `Direct`: asks `git` what deleting a checkout would lose. It only reads: git
 //! runs with optional locks off, so `git status` doesn't rewrite the index, and never prompts.
 
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -64,59 +67,80 @@ fn count(folder: &Path, args: &[&str]) -> Result<u32> {
 
 /// The files git ignores in the checkout at `folder`, such as `.env`, which deleting it loses with
 /// no copy anywhere, less those in the build output folders the kinds table names (`target/`,
-/// `node_modules/`), which a build makes again. Git first names each ignored folder once without
-/// looking inside it, so a large `target/` costs nothing; any other ignored folder is listed file
-/// by file, leaving out build output inside it.
-pub fn ignored(folder: &Path) -> Result<Vec<String>> {
+/// `node_modules/`), which a build makes again; each once, as git names it, relative to `folder`
+/// and not necessarily UTF-8. Git first names each ignored folder once without looking inside it,
+/// so a large `target/` costs nothing; any other ignored folder is listed file by file, leaving out
+/// build output inside it. Each folder goes back to git as a literal path (`:(literal)`), so a
+/// name such as `:secrets` or `*` is that folder, not pathspec magic or a pattern.
+pub fn ignored(folder: &Path) -> Result<Vec<OsString>> {
     let build = crate::kinds::build_folders();
-    let list = |more: &[&str]| -> Result<Vec<String>> {
-        let mut args = vec![
+    let list = |more: &[OsString]| -> Result<Vec<OsString>> {
+        let mut git = command(folder);
+        git.args([
             "ls-files",
             "--others",
             "--ignored",
             "--exclude-standard",
             "-z",
-        ];
-        args.extend(more);
-        Ok(git(folder, &args)?
-            .split('\0')
+        ])
+        .args(more);
+        Ok(command::stdout_bytes(git, LIMIT)?
+            .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
-            .map(str::to_owned)
+            .map(|entry| OsString::from_vec(entry.to_vec()))
             .collect())
     };
-    let leave_out: Vec<String> = build
+    let leave_out: Vec<OsString> = build
         .iter()
-        .map(|name| format!(":(exclude,glob)**/{name}/**"))
+        .map(|name| format!(":(exclude,glob)**/{name}/**").into())
         .collect();
-    let mut files = Vec::new();
-    for entry in list(&["--directory"])? {
-        let Some(inner) = entry.strip_suffix('/') else {
-            files.push(entry);
+    let mut files: Vec<OsString> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |file: OsString| {
+        if seen.insert(file.clone()) {
+            files.push(file);
+        }
+    };
+    for entry in list(&["--directory".into()])? {
+        let Some(inner) = entry.as_bytes().strip_suffix(b"/") else {
+            add(entry);
             continue;
         };
-        if build.contains(&inner.rsplit('/').next().unwrap_or(inner)) {
+        let name = inner.rsplit(|byte| *byte == b'/').next().unwrap_or(inner);
+        if build.iter().any(|build| build.as_bytes() == name) {
             continue;
         }
-        let mut more = vec!["--", entry.as_str()];
-        more.extend(leave_out.iter().map(String::as_str));
-        files.extend(list(&more)?);
+        let mut literal = OsString::from(":(literal)");
+        literal.push(&entry);
+        let mut more = vec![OsString::from("--"), literal];
+        more.extend(leave_out.iter().cloned());
+        for file in list(&more)? {
+            add(file);
+        }
     }
     Ok(files)
 }
 
-fn git(folder: &Path, args: &[&str]) -> Result<String> {
+/// `git -C <folder>` that only reads: optional locks off, never prompting, in the C locale.
+fn command(folder: &Path) -> Command {
     let mut git = Command::new("git");
     git.arg("-C")
         .arg(folder)
-        .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
+    git
+}
+
+fn git(folder: &Path, args: &[&str]) -> Result<String> {
+    let mut git = command(folder);
+    git.args(args);
     command::stdout(git, LIMIT)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::fs;
 
     use super::*;
@@ -154,7 +178,54 @@ mod tests {
         }
         let mut ignored = ignored(&root).unwrap();
         ignored.sort();
-        assert_eq!(ignored, [".env", "data/db.sqlite"]);
+        assert_eq!(ignored, [OsString::from(".env"), "data/db.sqlite".into()]);
+    }
+
+    /// A repository ignoring everything at its top but `.gitignore`, holding `files`.
+    fn ignoring_all(files: &[&OsStr]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        run(&root, &["init", "--quiet", "-b", "main"]);
+        fs::write(root.join(".gitignore"), "/*\n!.gitignore\n").unwrap();
+        for file in files {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "SECRET=1").unwrap();
+        }
+        (folder, root)
+    }
+
+    /// A folder whose name git would read as pathspec magic or a pattern, each in a repository of
+    /// its own beside a plain `a/`: its `.env` is listed exactly once, so it is saved and counted
+    /// once, and nothing else is listed twice.
+    #[test]
+    fn ignored_lists_a_folder_named_like_a_pathspec_as_that_folder() {
+        for name in [
+            ":secrets",
+            ":(glob)data",
+            ":(icase)Keys",
+            "*",
+            "[ab]",
+            ":!x",
+        ] {
+            let mut files = vec![format!("{name}/.env"), ".env".into(), "a/.env".into()];
+            let paths: Vec<&OsStr> = files.iter().map(OsStr::new).collect();
+            let (_folder, root) = ignoring_all(&paths);
+            let mut listed = ignored(&root).unwrap();
+            listed.sort();
+            files.sort();
+            let files: Vec<OsString> = files.into_iter().map(OsString::from).collect();
+            assert_eq!(listed, files, "{name}");
+        }
+    }
+
+    /// A name that isn't UTF-8 comes back as git wrote it, which only Linux's file systems allow.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ignored_keeps_a_name_that_isn_t_utf8() {
+        let name = OsStr::from_bytes(b"dat\xff/db.sqlite");
+        let (_folder, root) = ignoring_all(&[name]);
+        assert_eq!(ignored(&root).unwrap(), [name.to_owned()]);
     }
 
     /// A repository with one pushed commit and one more on `main`, and a worktree beside it.

@@ -594,13 +594,17 @@ fn worktree(
         step("Saving the untracked files");
         let untracked = git(path, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         if !untracked.is_empty() {
-            tarball(path, archive, "untracked", &untracked)?;
+            tarball(path, archive, "untracked", untracked.as_bytes())?;
             saved.push("untracked.tar.gz");
         }
     }
     if !ignored.is_empty() {
         step("Saving the files git ignores");
-        tarball(path, archive, "ignored", &(ignored.join("\0") + "\0"))?;
+        let list: Vec<u8> = ignored
+            .iter()
+            .flat_map(|file| file.as_bytes().iter().copied().chain([0]))
+            .collect();
+        tarball(path, archive, "ignored", &list)?;
         saved.push("ignored.tar.gz");
     }
     if unheld > 0 {
@@ -689,7 +693,7 @@ fn worktree(
 
 /// Saves the entries `list` names (NUL-separated, relative to `folder`) into
 /// `<archive>/<name>.tar.gz`, beside the list as `<name>-files.txt`.
-fn tarball(folder: &Path, archive: &Path, name: &str, list: &str) -> Result<()> {
+fn tarball(folder: &Path, archive: &Path, name: &str, list: &[u8]) -> Result<()> {
     let names = archive.join(format!("{name}-files.txt"));
     fs::write(&names, list).map_err(|error| format!("can't write {}: {error}", names.display()))?;
     let mut tar = Command::new("tar");
