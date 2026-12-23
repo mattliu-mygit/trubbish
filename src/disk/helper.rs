@@ -719,27 +719,51 @@ impl Ask for Asker {
 /// The running programs' names, every user's: a tool's check asks whether one runs.
 #[cfg(target_os = "linux")]
 fn names() -> Result<Holders> {
-    // /proc mounted with hidepid hides other users' processes, whose names the checks need.
-    if !Path::new("/proc/1").exists() {
-        return Err(
-            "Trubbish's user can't see other users' processes in /proc, so it can't tell whether a tool runs"
-                .into(),
-        );
+    names_in(Path::new("/proc"))
+}
+
+/// The names in the process folder `proc`, such as `/proc`, failing rather than leaving out a
+/// process whose name it can't read: with `hidepid=2` other users' processes don't show, and with
+/// `hidepid=1` they show but their `comm` can't be read, and either way a tool's check would find
+/// nothing running. A process that ends meanwhile is left out.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn names_in(proc: &Path) -> Result<Holders> {
+    let hidden = || {
+        format!(
+            "Trubbish's user can't see other users' processes in {}, so it can't tell whether a tool runs",
+            proc.display()
+        )
+    };
+    if !proc.join("1").exists() {
+        return Err(hidden());
     }
-    let entries = fs::read_dir("/proc").map_err(|error| format!("can't read /proc: {error}"))?;
-    let processes = entries
-        .flatten()
-        .filter_map(|entry| {
-            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-            let name = fs::read_to_string(entry.path().join("comm")).ok()?;
-            Some(super::Process {
-                pid,
-                name: name.trim().to_owned(),
-                cwd: None,
-                files: Vec::new(),
-            })
-        })
-        .collect();
+    let entries =
+        fs::read_dir(proc).map_err(|error| format!("can't read {}: {error}", proc.display()))?;
+    let mut processes = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse().ok()) else {
+            continue;
+        };
+        let name = match fs::read_to_string(entry.path().join("comm")) {
+            Ok(name) => name,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(hidden());
+            }
+            Err(error) => {
+                return Err(format!(
+                    "can't read {}: {error}",
+                    entry.path().join("comm").display()
+                ));
+            }
+        };
+        processes.push(super::Process {
+            pid,
+            name: name.trim().to_owned(),
+            cwd: None,
+            files: Vec::new(),
+        });
+    }
     Ok(Holders::new(processes))
 }
 
@@ -925,6 +949,38 @@ mod tests {
         assert!(error.contains("a link now"), "{error}");
         let error = helper.identify(Path::new("/tmp/none")).unwrap_err();
         assert!(error.contains("nothing is there"), "{error}");
+    }
+
+    /// A process folder as `/proc` with `hidepid=1` shows another user's: listed, its name
+    /// unreadable.
+    #[test]
+    fn a_process_name_it_cannot_read_fails_the_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let proc = folder.path();
+        for (pid, name) in [("1", "init"), ("40", "cargo")] {
+            fs::create_dir(proc.join(pid)).unwrap();
+            fs::write(proc.join(pid).join("comm"), format!("{name}\n")).unwrap();
+        }
+        // A process that ended between the listing and the read.
+        fs::create_dir(proc.join("41")).unwrap();
+        let names = names_in(proc).unwrap();
+        assert_eq!(names.named("cargo").len(), 1);
+        assert_eq!(names.named("init").len(), 1);
+
+        let other = proc.join("50/comm");
+        fs::create_dir(proc.join("50")).unwrap();
+        fs::write(&other, "uv\n").unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_to_string(&other).is_ok() {
+            eprintln!("skipped: this user reads any file, as root does");
+            return;
+        }
+        let error = names_in(proc).expect_err("an unreadable name fails");
+        assert!(
+            error.contains("can't see other users' processes"),
+            "{error}"
+        );
     }
 
     #[test]
