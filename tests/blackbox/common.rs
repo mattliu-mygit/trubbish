@@ -2,6 +2,10 @@
 //! writes the real state folder, and a fake disk (`TRUBBISH_TEST_DISK`, which a debug build
 //! reads), so no test walks a real folder. The fake disk's home is `<root>/home` and its temporary
 //! folder the real one's path, `/private/tmp` on macOS, which only the fixture holds.
+//!
+//! `<root>` is in cargo's `target/tmp`, never the system's temporary folder: on Linux that is
+//! `/tmp`, and a home inside it is one the scan leaves out (`scan::roots`), so the fake disk's home
+//! would never be scanned.
 
 use std::fs;
 use std::path::PathBuf;
@@ -32,8 +36,13 @@ impl Trubbish {
     /// A Trubbish whose disk holds only the home folder and the temporary folder, empty, with
     /// 400 GiB free of 1000.
     pub fn new() -> Trubbish {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let root = fs::canonicalize(folder.path()).unwrap();
+        assert!(
+            !root.starts_with(TEMPORARY) && !root.starts_with("/tmp"),
+            "the fake home {} is in the temporary folder, which a scan leaves out",
+            root.display()
+        );
         let trubbish = Trubbish {
             _folder: folder,
             state: root.join("trubbish"),
