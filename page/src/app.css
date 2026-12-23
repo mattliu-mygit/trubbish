@@ -682,3 +682,13 @@ ol {
 .t-tree .pt-list-row-meta {
   color: var(--s-text-secondary);
 }
+
+/* Clean old files: a checkbox under a row only a recent write holds back. */
+.t-old-files {
+  display: flex;
+  align-items: center;
+  gap: var(--s-space-4);
+  padding-inline-start: var(--s-space-4);
+  color: var(--s-text-secondary);
+  font-size: 0.875em;
+}

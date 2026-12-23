@@ -187,7 +187,13 @@ checks: Array<CheckResult>,
  * Its size in the scan nearest 24 hours before this one; None when no scan 12 to 36 hours
  * before this one is kept.
  */
-change: Change | null, };
+change: Change | null, 
+/**
+ * For a kind whose old files may go alone (`kinds::Kind::old_files`), the files in it last
+ * written before the recent-write window as the scan began, when it holds any. `view` keeps it
+ * only where a clean offers to take them (`clean::old_files_offered`).
+ */
+old_files?: OldFiles | null, };
 
 export type Verdict = { "is": "can_be_deleted" } | { "is": "check_first" } | { "is": "in_use", reasons: Array<string>, } | { "is": "kept", why: string, };
 
@@ -439,6 +445,13 @@ path: string, name: string, kind: NodeKind, private: number, blocks: number, fil
  */
 verdict: Verdict | null, written_recently: WrittenRecently | null, 
 /**
+ * Its files not written within the recent-write window, when a clean offers to take them
+ * while newer ones stay (`clean::old_files_offered`); None otherwise.
+ */
+old_files: OldFiles | null, 
+/**
  * What's in it at or above the scan's `smallest`, largest first.
  */
 children: Array<TreeNode>, };
+
+export type OldFiles = { private: number, files: number, };

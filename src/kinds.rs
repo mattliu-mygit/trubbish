@@ -41,6 +41,13 @@ pub struct Kind {
     /// `node_modules`, where a package manager that finds its own record in it can count a
     /// missing package as installed.
     pub parts: bool,
+    /// Its files not written within the recent-write window may go while newer ones stay, as
+    /// `cargo sweep` cleans a `target/`: offered for it, or a part of it, that only a recent write
+    /// holds back (`clean::old_files_offered`), and done by the remover file by file
+    /// (`clean::How::OldFiles`). Only for a kind whose tool makes a missing file again and never
+    /// counts one as there, such as cargo, which builds again an output that's gone, and Go, whose
+    /// build cache counts a missing entry as a miss.
+    pub old_files: bool,
 }
 
 pub enum Match {
@@ -198,6 +205,7 @@ pub const KINDS: &[Kind] = &[
         why: "uv downloads packages again when a project needs them",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "go-build-cache",
@@ -214,6 +222,7 @@ pub const KINDS: &[Kind] = &[
         why: "the next Go build compiles again what it held",
         owns_checkouts: false,
         parts: false,
+        old_files: true,
     },
     Kind {
         id: "go-module-cache",
@@ -230,6 +239,7 @@ pub const KINDS: &[Kind] = &[
         why: "Go downloads modules again when a build needs them",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "gopls-cache",
@@ -245,6 +255,7 @@ pub const KINDS: &[Kind] = &[
         why: "gopls indexes a project again when an editor opens it",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "npm-cache",
@@ -256,6 +267,7 @@ pub const KINDS: &[Kind] = &[
         why: "npm downloads packages again when an install needs them",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "pnpm-store",
@@ -267,6 +279,7 @@ pub const KINDS: &[Kind] = &[
         why: "pnpm downloads packages again; installed node_modules keep their own copies",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "yarn-cache",
@@ -278,6 +291,7 @@ pub const KINDS: &[Kind] = &[
         why: "Yarn downloads packages again when an install needs them",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "pip-cache",
@@ -289,6 +303,7 @@ pub const KINDS: &[Kind] = &[
         why: "pip downloads packages again when an install needs them",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "homebrew-cache",
@@ -302,6 +317,7 @@ pub const KINDS: &[Kind] = &[
         why: "Homebrew downloads a package, or clones a formula's source, again to install it",
         owns_checkouts: true,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "whooper-cache",
@@ -317,6 +333,7 @@ pub const KINDS: &[Kind] = &[
         why: "Whooper clones and builds it again for its next review",
         owns_checkouts: true,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "codex-transcripts",
@@ -332,6 +349,7 @@ pub const KINDS: &[Kind] = &[
         why: "your past Codex chats, which nothing can make again",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "claude-transcripts",
@@ -343,6 +361,7 @@ pub const KINDS: &[Kind] = &[
         why: "your past Claude Code chats, which nothing can make again",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "cargo-target",
@@ -362,6 +381,7 @@ pub const KINDS: &[Kind] = &[
         why: "cargo build makes it again",
         owns_checkouts: false,
         parts: true,
+        old_files: true,
     },
     Kind {
         id: "node-modules",
@@ -376,6 +396,7 @@ pub const KINDS: &[Kind] = &[
         why: "the project's package manager installs it again",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "git-worktree",
@@ -387,6 +408,7 @@ pub const KINDS: &[Kind] = &[
         why: "a checkout holds notes and files git doesn't track",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "git-clone",
@@ -398,6 +420,7 @@ pub const KINDS: &[Kind] = &[
         why: "a repository holds notes and files git doesn't track, and its branches",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "docker-volume-unnamed",
@@ -409,6 +432,7 @@ pub const KINDS: &[Kind] = &[
         why: "a container left it behind, and nothing can name it to use it again",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "docker-volume-named",
@@ -420,6 +444,7 @@ pub const KINDS: &[Kind] = &[
         why: "a named volume may hold data such as a local database",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "docker-image",
@@ -431,6 +456,7 @@ pub const KINDS: &[Kind] = &[
         why: "Docker pulls or builds it again",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
     Kind {
         id: "docker-build-cache",
@@ -442,6 +468,7 @@ pub const KINDS: &[Kind] = &[
         why: "the next docker build builds its steps again",
         owns_checkouts: false,
         parts: false,
+        old_files: false,
     },
 ];
 
@@ -899,6 +926,46 @@ mod tests {
             volume.removal("docker:volume:app_db", home),
             "`docker volume rm app_db`"
         );
+    }
+
+    /// Cleaning old files leaves the tool's folder with some of its files gone, so only a kind
+    /// whose tool makes a missing file again may: build output or a cache, Can be deleted when
+    /// unused, with no lock or git state to keep, whose only check a clean of old files sets aside
+    /// is the recent-write check, so a process or a container still holds it back whole.
+    #[test]
+    fn a_kind_that_cleans_old_files_is_made_again_by_its_tool() {
+        let opted: Vec<&str> = KINDS
+            .iter()
+            .filter(|kind| kind.old_files)
+            .map(|kind| kind.id)
+            .collect();
+        assert_eq!(opted, ["go-build-cache", "cargo-target"]);
+        for kind in KINDS.iter().filter(|kind| kind.old_files) {
+            assert_eq!(kind.if_unused, Verdict::CanBeDeleted, "{}", kind.id);
+            assert!(
+                matches!(kind.matches, Match::Dir { .. } | Match::Home(_)),
+                "{}",
+                kind.id
+            );
+            assert!(
+                kind.checks
+                    .iter()
+                    .any(|check| matches!(check, Check::RecentWrites)),
+                "{}",
+                kind.id
+            );
+            assert!(
+                kind.checks.iter().all(|check| matches!(
+                    check,
+                    Check::Processes
+                        | Check::ProjectProcesses
+                        | Check::ContainerUses
+                        | Check::RecentWrites
+                )),
+                "{}",
+                kind.id
+            );
+        }
     }
 
     /// A part is judged by its item's checks run on it alone, so only a kind whose checks all

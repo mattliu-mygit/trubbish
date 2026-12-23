@@ -386,6 +386,17 @@ fn view() -> Result<()> {
         .flatten()
         .map(|since| since.trim().to_owned());
     let mut scan = scan::newest_judged(&state, &run::home()?)?;
+    if let Some(scan) = &mut scan {
+        // Old files show where a clean offers to take them.
+        let offered: Vec<bool> = (scan.items.iter())
+            .map(|item| clean::old_files_offered(scan, &item.id).is_some())
+            .collect();
+        for (item, offered) in scan.items.iter_mut().zip(offered) {
+            if !offered {
+                item.old_files = None;
+            }
+        }
+    }
     // Each item's parts are `item-tree`'s, which the page reads as a row opens.
     for item in scan.iter_mut().flat_map(|scan| &mut scan.items) {
         item.parts.clear();
@@ -413,6 +424,22 @@ fn verdict_words(verdict: &page_types::Verdict) -> String {
         page_types::Verdict::CheckFirst => "Check first".to_string(),
         page_types::Verdict::InUse { reasons } => format!("In use: {}", reasons.join("; ")),
         page_types::Verdict::Kept { why } => format!("Kept: {why}"),
+    }
+}
+
+/// `explain`'s line for what cleaning the old files of `id` would take, when a clean offers it.
+fn old_files_words(out: &mut String, scan: &page_types::Scan, id: &str) {
+    use std::fmt::Write;
+    if let Ok(offer) = clean::old_files_offer(scan, id) {
+        let _ = writeln!(
+            out,
+            "Clean old files ({}{id}): frees {} in {} files not written in the last {} h, keeps {} written since",
+            clean::OLD_FILES,
+            status::gib(offer.old.private),
+            offer.old.files,
+            offer.hours,
+            status::gib(offer.kept)
+        );
     }
 }
 
@@ -474,6 +501,7 @@ fn explain(item: &str) -> Result<String> {
             status::local_seconds(part.modified)
         );
         let _ = writeln!(out, "Verdict: {}", verdict_words(&part.verdict));
+        old_files_words(&mut out, &scan, &wanted);
         let _ = writeln!(
             out,
             "Removed by: deleted file by file on its own, the rest of {} staying, only in a clean you confirm in Prompting Time",
@@ -500,6 +528,9 @@ fn explain(item: &str) -> Result<String> {
         }
     );
     let _ = writeln!(out, "Verdict: {}", verdict_words(&found.verdict));
+    if found.id == wanted {
+        old_files_words(&mut out, &scan, &wanted);
+    }
     let _ = writeln!(
         out,
         "Temporary: {}, {}",

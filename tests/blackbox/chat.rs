@@ -789,3 +789,93 @@ fn the_models_come_from_the_cli_and_a_choice_is_the_chats_and_the_next_chats() {
     ];
     assert!(trubbish.refused(&devin_effort).contains("effort"));
 }
+
+/// The agent cleans only the old files of a folder a recent write holds back: `item_tree` and
+/// `list_items` give what that frees and keeps, and the `clean` tool takes it as `{"id": …, "how":
+/// "old_files"}`, deleting the 60-day-old file and keeping the one written an hour ago.
+#[test]
+fn the_agent_cleans_the_old_files_of_a_folder_a_recent_write_holds_back() {
+    let trubbish = Trubbish::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let old = now - 60 * 86_400;
+    let app = trubbish.home.join("app");
+    let deps = app.join("target/debug/deps");
+    std::fs::create_dir_all(deps.join("sub")).unwrap();
+    std::fs::write(app.join("Cargo.toml"), "[package]\n").unwrap();
+    for (name, mtime) in [("sub/old.rlib", old), ("new.rlib", now - 3600)] {
+        let path = deps.join(name);
+        std::fs::write(&path, "x").unwrap();
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(mtime as u64);
+        (std::fs::File::options().write(true).open(&path))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+    let file = |path: &str, bytes: u64, mtime: i64| json!({"path": path, "kind": "file", "private": bytes, "blocks": bytes, "mtime": mtime});
+    let folder = |path: &str| json!({"path": path, "kind": "folder"});
+    trubbish.disk(
+        54 * GIB,
+        json!([
+            folder("~/app"),
+            file("~/app/Cargo.toml", 1, old),
+            folder("~/app/target"),
+            folder("~/app/target/debug"),
+            folder("~/app/target/debug/deps"),
+            folder("~/app/target/debug/deps/sub"),
+            file("~/app/target/debug/deps/sub/old.rlib", 3 * GIB, old),
+            file("~/app/target/debug/deps/new.rlib", GIB, now - 3600),
+        ]),
+    );
+    let _running = start_scanned(&trubbish);
+    let target = trubbish.path("~/app/target");
+    let in_deps = trubbish.path("~/app/target/debug/deps");
+    let offer = json!({"frees": "3.0 GiB", "frees_bytes": 3 * GIB, "files": 1,
+                       "keeps": "1.0 GiB", "written_within_hours": 24, "may": "clean"});
+
+    let sent = trubbish.json(&[
+        "chat-send",
+        "--new",
+        "--ai",
+        "claude",
+        "mcp trubbish list_items {}",
+    ]);
+    let chat = sent["chat_id"].as_str().unwrap().to_owned();
+    ended(&trubbish, 1);
+    let listed = answered(&trubbish, &chat, 0);
+    let item = (listed["items"].as_array().unwrap().iter())
+        .find(|item| item["id"] == target.as_str())
+        .unwrap_or_else(|| panic!("{listed:#}"));
+    assert_eq!(item["may"], Value::Null, "{item:#}");
+    assert_eq!(item["old_files"], offer, "{item:#}");
+
+    let tree = agent_calls(&trubbish, &chat, 1, "item_tree", json!({"item": target}));
+    assert_eq!(tree["old_files"], offer, "{tree:#}");
+    let node = (tree["inside"].as_array().unwrap().iter())
+        .find(|node| node["path"] == in_deps.as_str())
+        .unwrap_or_else(|| panic!("{tree:#}"));
+    assert_eq!(node["may"], Value::Null, "{node:#}");
+    assert_eq!(node["old_files"], offer, "{node:#}");
+
+    let cleaned = agent_calls(
+        &trubbish,
+        &chat,
+        2,
+        "clean",
+        json!({"items": [{"id": in_deps, "how": "old_files"}]}),
+    );
+    let id = format!("old-files:{in_deps}");
+    assert_eq!(
+        cleaned["removed"],
+        json!([{"id": id, "frees": "3.0 GiB"}]),
+        "{cleaned:#}"
+    );
+    assert!(!deps.join("sub").exists());
+    assert!(deps.join("new.rlib").exists());
+    assert_eq!(
+        trubbish.json(&["clean-progress"])["cleaning"]["by_agent"],
+        true
+    );
+}

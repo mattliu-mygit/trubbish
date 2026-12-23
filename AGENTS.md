@@ -53,7 +53,11 @@ rewrites it, and `cargo test` fails while it is stale.
   the item as in use. `judge_parts` judges each folder in a kind whose folders go on their own
   (`Kind::parts`, Rust's `target/`), from the checks `scan.rs` ran on it alone (`Item::parts`, which
   `view` leaves out and `item-tree` prints with the tree); `clean.rs`'s `offered_as` is the one rule
-  for whether a clean takes an item or such a folder. `src/keep.rs`: the Keep list (`keep.json` and the shared
+  for whether a clean takes an item or such a folder. A kind with `Kind::old_files` (Rust's
+  `target/`, Go's build cache) may lose only its files older than the recent-write window
+  (`old-files:<path>`, `clean::How::OldFiles`) when only a recent write holds it or a part back:
+  the scan records `old_files` (bytes and count) per item and part, and `clean::old_files_offer`
+  is the one rule the page, `view`, the agent's tools, `plan`, and `Confirmed::reread` use. `src/keep.rs`: the Keep list (`keep.json` and the shared
   `~/.config/trubbish/keep`, whose line format README.md gives).
 - `src/scan.rs`: walks the home folder and the temporary folder, counts hard links once, folds items
   under the size floor into their folder, recognizes and checks items, and saves
@@ -96,7 +100,8 @@ rewrites it, and `cargo test` fails while it is stale.
     (`eevee_chat::started_by_agent`);
   - the agent's `clean` tool (`src/agent_clean.rs`), which `trubbish run` carries out: only items
     the newest scan offers (`clean::offered`), or folders in one that go on their own
-    (`clean::plan`'s parts), whose verdict is Can be deleted, of a kind a command
+    (`clean::plan`'s parts), or the old files `clean::old_files_offer` offers, whose verdict is Can
+    be deleted, of a kind a command
     makes again, going by their tool's command or file by file (`agent_clean::may`, which the
     remover reads again for the agent's request). Never Check first, In use, Kept, protected,
     Docker's, or anything on the cloud instance. The progress records it as the agent's.

@@ -906,6 +906,7 @@ mod tests {
             checks: Vec::new(),
             change: None,
             parts: Vec::new(),
+            old_files: None,
         }
     }
 

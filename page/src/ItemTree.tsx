@@ -2,6 +2,7 @@ import { For, onSettled, Show } from "solid-js";
 import { FolderIcon, FolderOpenIcon, ListRow } from "solid-ditto";
 import type { Item, TreeNode, Verdict } from "./api.gen";
 import { ago, size } from "./format";
+import { OldFilesOption } from "./OldFiles";
 import type { PageStore } from "./store";
 
 /** Whether a clean takes `node` on its own: it has a verdict, and nothing uses it. */
@@ -10,6 +11,11 @@ const offeredNode = (node: TreeNode) => node.verdict?.is === "can_be_deleted" ||
 /** The folders in `tree` a clean takes on its own, at any depth. */
 export function offeredNodes(tree: TreeNode): TreeNode[] {
   return tree.children.flatMap((child) => [...(offeredNode(child) ? [child] : []), ...offeredNodes(child)]);
+}
+
+/** The folders in `tree` whose old files a clean offers to take, at any depth. */
+export function oldFilesNodes(tree: TreeNode): TreeNode[] {
+  return tree.children.flatMap((child) => [...(child.old_files ? [child] : []), ...oldFilesNodes(child)]);
 }
 
 const CHIP: Record<Verdict["is"], string> = { can_be_deleted: "Can be deleted", check_first: "Check first", in_use: "In use", kept: "Kept" };
@@ -114,6 +120,9 @@ function TreeRow(props: { store: PageStore; node: TreeNode; item: string }) {
           }}
         />
       </div>
+      <Show when={props.node.old_files}>
+        {(old) => <OldFilesOption store={props.store} id={props.node.path} old={old()} whole={props.node.private} hours={props.node.written_recently?.hours ?? 24} />}
+      </Show>
       <Show when={open()}>
         <ul>
           <For each={props.node.children} keyed={(node: TreeNode) => node.path}>

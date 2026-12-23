@@ -19,7 +19,7 @@ use crate::disk::{Disk, Entry, EntryKind, Space};
 use crate::keep::Keep;
 use crate::kinds::{self, Kind, Markers};
 use crate::page_types::{
-    CheckResult, Item, ItemTreeResponse, Node, NodeKind, Part, Scan, TreeNode, Verdict,
+    CheckResult, Item, ItemTreeResponse, Node, NodeKind, OldFiles, Part, Scan, TreeNode, Verdict,
 };
 use crate::scan_progress::{self, Progress};
 use crate::settings::Settings;
@@ -85,19 +85,20 @@ pub fn scan(
     let started_at = Timestamp::now();
     let started = Instant::now();
     let mut linked = HashSet::new();
-    let mut markers = HashMap::new();
+    let mut seen = Seen::default();
     let mut problems = Vec::new();
     let mut trees = Vec::new();
-    let mut unoffered = Vec::new();
+    // Files last written before this are old: what cleaning old files would take.
+    let cutoff = started_at.as_second() - i64::from(settings.recent_hours) * 3600;
     for root in roots {
         progress.root(root);
         let found = tree(
             disk,
             root,
             settings.smallest,
+            cutoff,
             &mut linked,
-            &mut markers,
-            &mut unoffered,
+            &mut seen,
             progress,
         );
         match found {
@@ -108,6 +109,11 @@ pub fn scan(
         scan_progress::test_gate();
     }
     progress.checking();
+    let Seen {
+        markers,
+        unoffered,
+        old,
+    } = seen;
     let walked = started.elapsed();
     let machine = Machine {
         disk,
@@ -125,7 +131,7 @@ pub fn scan(
         problems.push(error.clone());
     }
     problems.extend(keep.problems.iter().cloned());
-    let candidates = candidates(&trees, home, &markers, settings.smallest, &machine);
+    let candidates = candidates(&trees, home, &markers, &old, settings.smallest, &machine);
     let items = items(&candidates, home, &machine, keep, &unoffered, progress);
     println!(
         "{} walked in {:.1} s; read the processes and Docker and checked {} items in {:.1} s",
@@ -163,6 +169,8 @@ struct Candidate {
     /// For a kind whose folders may go on their own (`Kind::parts`), each folder the tree lists in
     /// it.
     parts: Vec<PartFound>,
+    /// For a kind whose old files may go alone (`Kind::old_files`), its old files.
+    old_files: Option<OldFiles>,
 }
 
 /// A folder in an item, to judge alone (`Kind::parts`).
@@ -172,6 +180,7 @@ struct PartFound {
     modified: i64,
     /// The first checkout it holds, which only the whole item takes with it.
     checkout: Option<PathBuf>,
+    old_files: Option<OldFiles>,
 }
 
 /// The items to check in `trees` and Docker: those at or above `smallest`, and every checkout.
@@ -179,6 +188,7 @@ fn candidates(
     trees: &[Node],
     home: &Path,
     markers: &HashMap<PathBuf, Markers>,
+    old: &HashMap<PathBuf, OldFiles>,
     smallest: u64,
     machine: &Machine,
 ) -> Vec<Candidate> {
@@ -192,10 +202,16 @@ fn candidates(
             blocks: found.node.blocks,
             modified: found.node.modified,
             parts: if found.kind.parts {
-                parts_of(found.node, &found.path, markers)
+                let old = found.kind.old_files.then_some(old);
+                parts_of(found.node, &found.path, markers, old)
             } else {
                 Vec::new()
             },
+            old_files: found
+                .kind
+                .old_files
+                .then(|| old.get(&found.path).copied())
+                .flatten(),
             target: Target::Path {
                 main_checkout: matches!(found.kind.matches, kinds::Match::GitClone),
                 path: found.path,
@@ -216,8 +232,14 @@ fn candidates(
 
 /// The folders the tree lists in `node`, the item at `path`, at any depth, but for a checkout and
 /// what's in it, each with the first checkout it holds, by `markers`. The tree lists only folders at or above the scan's size
-/// floor, so an item has at most its size over the floor folders at each depth.
-fn parts_of(node: &Node, path: &Path, markers: &HashMap<PathBuf, Markers>) -> Vec<PartFound> {
+/// floor, so an item has at most its size over the floor folders at each depth. With `old`, for a
+/// kind whose old files may go alone, each with its old files.
+fn parts_of(
+    node: &Node,
+    path: &Path,
+    markers: &HashMap<PathBuf, Markers>,
+    old: Option<&HashMap<PathBuf, OldFiles>>,
+) -> Vec<PartFound> {
     let checkouts: Vec<&PathBuf> = markers
         .iter()
         .filter(|(at, own)| {
@@ -247,6 +269,7 @@ fn parts_of(node: &Node, path: &Path, markers: &HashMap<PathBuf, Markers>) -> Ve
                 .iter()
                 .find(|checkout| checkout.starts_with(&at))
                 .map(|checkout| (*checkout).clone()),
+            old_files: old.and_then(|old| old.get(&at).copied()),
         });
         folders.extend(
             node.children
@@ -338,6 +361,7 @@ fn check(
         checks,
         change: None,
         parts,
+        old_files: candidate.old_files,
     };
     let kept = keep.why(&candidate.id);
     checks::judge_item(&mut item, &kind.if_unused, kept, machine.recent_hours);
@@ -393,6 +417,7 @@ fn check_part(
         in_use,
         verdict: Verdict::CanBeDeleted,
         written_recently: None,
+        old_files: part.old_files,
     }
 }
 
@@ -419,6 +444,7 @@ fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
             modified: 0,
             target: Target::Volume(volume.name.clone()),
             parts: Vec::new(),
+            old_files: None,
         });
     }
     for image in &docker.images {
@@ -433,6 +459,7 @@ fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
                 containers: image.containers,
             },
             parts: Vec::new(),
+            old_files: None,
         });
     }
     if let Some(cache) = &docker.build_cache {
@@ -447,6 +474,7 @@ fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
                 in_use: cache.in_use,
             },
             parts: Vec::new(),
+            old_files: None,
         });
     }
     found
@@ -525,6 +553,8 @@ struct Sizes {
     walked: bool,
     /// It, or a folder beneath it, was measured short: too deep, and not walked.
     short: bool,
+    /// Its files last written before the cutoff `tree` takes.
+    old: OldFiles,
 }
 
 impl Sizes {
@@ -544,8 +574,20 @@ struct Open {
     markers: Markers,
 }
 
+/// What `tree` finds beyond the tree itself, across the roots.
+#[derive(Default)]
+struct Seen {
+    /// The markers of each folder listed in the tree that has any.
+    markers: HashMap<PathBuf, Markers>,
+    /// What a clean never takes, nor an item holding it.
+    unoffered: Vec<(PathBuf, Unoffered)>,
+    /// The old files, last written before the cutoff, of each folder listed that holds any.
+    old: HashMap<PathBuf, OldFiles>,
+}
+
 /// `root`'s tree. `linked` holds the hard-linked files counted so far, by device and inode;
-/// `markers` gets the markers of each folder listed in the tree that has any.
+/// `seen` gets each listed folder's markers and old files, files before `cutoff`, and what a
+/// clean never takes.
 ///
 /// It holds only the folders the walk is in, since `Disk::walk` gives each folder after everything
 /// beneath it: then the folder is complete, so it is listed in its parent or added into its
@@ -554,9 +596,9 @@ fn tree(
     disk: &dyn Disk,
     root: &Path,
     smallest: u64,
+    cutoff: i64,
     linked: &mut HashSet<(u64, u64)>,
-    markers: &mut HashMap<PathBuf, Markers>,
-    unoffered: &mut Vec<(PathBuf, Unoffered)>,
+    seen: &mut Seen,
     progress: &mut Progress,
 ) -> Result<Node> {
     let mut open: HashMap<PathBuf, Open> = HashMap::new();
@@ -575,10 +617,10 @@ fn tree(
         }
         EntryKind::TooDeep => {
             open_at(&mut open, &entry.path).sizes.too_deep = true;
-            unoffered.push((entry.path, Unoffered::TooDeep));
+            seen.unoffered.push((entry.path, Unoffered::TooDeep));
         }
-        EntryKind::Unnamed => unoffered.push((entry.path, Unoffered::Unnamed)),
-        EntryKind::Kept => unoffered.push((entry.path, Unoffered::Kept)),
+        EntryKind::Unnamed => seen.unoffered.push((entry.path, Unoffered::Unnamed)),
+        EntryKind::Kept => seen.unoffered.push((entry.path, Unoffered::Kept)),
         EntryKind::File | EntryKind::Link | EntryKind::Other => {
             let Some(folder) = entry.path.parent() else {
                 return;
@@ -594,6 +636,11 @@ fn tree(
             progress.file(&entry.path, entry.private, entry.blocks);
             folder.sizes.add(&entry);
             folder.sizes.files += 1;
+            // Only a file goes when old files are cleaned; a link or anything else stays.
+            if entry.kind == EntryKind::File && entry.mtime < cutoff {
+                folder.sizes.old.private += entry.private;
+                folder.sizes.old.files += 1;
+            }
             if entry.private.max(entry.blocks) >= smallest && depth(&entry.path) <= LISTED_DEPTH {
                 folder.children.push(Node {
                     name: name_of(&entry.path),
@@ -649,10 +696,14 @@ fn tree(
             // Prompting Time keeps, and what's too deep or unnamed for its storage helper, is
             // marked whatever its depth (`EntryKind::Kept`, `TooDeep`, `Unnamed`).
             if telling && depth(&entry.path) == LISTED_DEPTH + 1 {
-                unoffered.push((entry.path.clone(), Unoffered::Unlisted));
+                seen.unoffered
+                    .push((entry.path.clone(), Unoffered::Unlisted));
             }
             if listed && !own.is_empty() {
-                markers.insert(entry.path.clone(), own);
+                seen.markers.insert(entry.path.clone(), own);
+            }
+            if listed && sizes.old.files > 0 {
+                seen.old.insert(entry.path.clone(), sizes.old);
             }
             let node = listed.then(|| {
                 children.sort_by(|a, b| {
@@ -695,6 +746,8 @@ fn tree(
             parent.sizes.holds_checkout |= checkout || sizes.holds_checkout;
             parent.sizes.walked = true;
             parent.sizes.short |= sizes.short;
+            parent.sizes.old.private += sizes.old.private;
+            parent.sizes.old.files += sizes.old.files;
             parent.children.extend(node);
         }
     })?;
@@ -783,13 +836,15 @@ pub fn newest_file(state: &Path) -> Result<Option<(PathBuf, Scan)>> {
 pub fn drop_removed(scan: &mut Scan, removed: &[&str]) {
     for &id in removed {
         // An item, or else a part of one (`Item::parts`), which the tree always lists.
-        let sizes = match scan.items.iter().position(|item| item.id == id) {
+        let (sizes, old) = match scan.items.iter().position(|item| item.id == id) {
             Some(at) => {
                 let item = scan.items.remove(at);
-                (item.private, item.blocks, 0)
+                ((item.private, item.blocks, 0), item.old_files)
             }
-            None if scan.items.iter().any(|item| part_of(item, id).is_some()) => (0, 0, 0),
-            None => continue,
+            None => match scan.items.iter().find_map(|item| part_of(item, id)) {
+                Some(part) => ((0, 0, 0), part.old_files),
+                None => continue,
+            },
         };
         if !id.starts_with('/') {
             // Docker's items hold no path, and nothing holds them.
@@ -807,6 +862,7 @@ pub fn drop_removed(scan: &mut Scan, removed: &[&str]) {
             if outer.id.starts_with('/') && path.starts_with(&outer.id) {
                 outer.private = outer.private.saturating_sub(private);
                 outer.blocks = outer.blocks.saturating_sub(blocks);
+                outer.old_files = less_old(outer.old_files, old);
                 let item = Path::new(&outer.id);
                 outer
                     .parts
@@ -826,6 +882,53 @@ pub fn drop_removed(scan: &mut Scan, removed: &[&str]) {
             .cmp(&(a.private, a.blocks))
             .then_with(|| a.id.cmp(&b.id))
     });
+}
+
+/// Takes the old files a clean removed from the folder at `path` (`clean::How::OldFiles`), `freed`
+/// by the scan, out of `scan`: off each listed folder on the way to it, and off each item and part
+/// holding it, whose old files went with them, as `drop_removed` does for what went whole.
+pub fn drop_old_files(scan: &mut Scan, path: &Path, freed: OldFiles) {
+    for root in &mut scan.roots {
+        if let Ok(rest) = path.strip_prefix(&root.name) {
+            shrink(root, rest, (freed.private, freed.private, freed.files));
+        }
+    }
+    for item in scan
+        .items
+        .iter_mut()
+        .filter(|item| item.id.starts_with('/'))
+    {
+        let at = PathBuf::from(&item.id);
+        if !path.starts_with(&at) {
+            continue;
+        }
+        item.private = item.private.saturating_sub(freed.private);
+        item.blocks = item.blocks.saturating_sub(freed.private);
+        item.old_files = less_old(item.old_files, Some(freed));
+        for part in &mut item.parts {
+            let part_at = at.join(&part.path);
+            if part_at.starts_with(path) {
+                part.old_files = None;
+            } else if path.starts_with(&part_at) {
+                part.old_files = less_old(part.old_files, Some(freed));
+            }
+        }
+    }
+    scan.items.sort_by(|a, b| {
+        (b.private, b.blocks)
+            .cmp(&(a.private, a.blocks))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// `old` less `gone`, None once no old file is left.
+fn less_old(old: Option<OldFiles>, gone: Option<OldFiles>) -> Option<OldFiles> {
+    let (old, gone) = (old?, gone.unwrap_or_default());
+    let files = old.files.saturating_sub(gone.files);
+    (files > 0).then(|| OldFiles {
+        private: old.private.saturating_sub(gone.private),
+        files,
+    })
 }
 
 /// The part of `item` whose path is `id`, if any.
@@ -901,7 +1004,7 @@ pub fn item_tree(scan: &Scan, id: &str) -> Result<ItemTreeResponse> {
         .starts_with('/')
         .then(|| node_at(&scan.roots, Path::new(id)))
         .flatten()
-        .map(|node| tree_node(node, Path::new(id), item, &scan.items));
+        .map(|node| tree_node(node, Path::new(id), item, scan));
     Ok(ItemTreeResponse {
         format: 1,
         id: id.to_owned(),
@@ -911,14 +1014,18 @@ pub fn item_tree(scan: &Scan, id: &str) -> Result<ItemTreeResponse> {
 }
 
 /// `node`, at `path` in `item`, as `item_tree` prints it.
-fn tree_node(node: &Node, path: &Path, item: &Item, items: &[Item]) -> TreeNode {
+fn tree_node(node: &Node, path: &Path, item: &Item, scan: &Scan) -> TreeNode {
     let id = path.display().to_string();
+    let mut old_files = None;
     let judged = if node.kind != NodeKind::Folder || id == item.id {
         None
     } else if let Some(part) = part_of(item, &id) {
+        old_files = crate::clean::old_files_offer(scan, &id)
+            .ok()
+            .map(|offer| offer.old);
         Some((part.verdict.clone(), part.written_recently.clone()))
     } else {
-        items
+        scan.items
             .iter()
             .find(|inner| inner.id == id)
             .map(|inner| (inner.verdict.clone(), inner.written_recently.clone()))
@@ -933,10 +1040,11 @@ fn tree_node(node: &Node, path: &Path, item: &Item, items: &[Item]) -> TreeNode 
         modified: node.modified,
         verdict,
         written_recently: written_recently.flatten(),
+        old_files,
         children: node
             .children
             .iter()
-            .map(|child| tree_node(child, &path.join(&child.name), item, items))
+            .map(|child| tree_node(child, &path.join(&child.name), item, scan))
             .collect(),
         path: id,
     }
@@ -1151,6 +1259,15 @@ mod tests {
     /// A Rust project whose `target/debug` was written an hour ago and `target/release` 9 days
     /// ago, each 300 MiB, with `machine`'s processes, and `prefix` its folder in `/home`.
     fn build_output(prefix: &str, processes: serde_json::Value) -> Fake {
+        build_output_and(prefix, processes, Vec::new())
+    }
+
+    /// `build_output`, with `extra` entries too.
+    fn build_output_and(
+        prefix: &str,
+        processes: serde_json::Value,
+        extra: Vec<serde_json::Value>,
+    ) -> Fake {
         let now = Timestamp::now().as_second();
         let file = |path: &str, mtime: i64| json!({"path": format!("/home/{prefix}/{path}"), "kind": "file", "private": 300 * MIB, "blocks": 300 * MIB, "mtime": mtime});
         let folder =
@@ -1174,6 +1291,7 @@ mod tests {
             folder("target/release"),
             file("target/release/b", now - 9 * 86_400),
         ]);
+        entries.extend(extra);
         Fake::from_json(&json!({"entries": entries, "processes": processes}).to_string()).unwrap()
     }
 
@@ -1222,6 +1340,50 @@ mod tests {
         assert!(target.parts[0].written_recently.is_some());
         // Only folders are parts, and only in a kind whose folders go on their own.
         assert!(scan.items.iter().skip(1).all(|item| item.parts.is_empty()));
+    }
+
+    /// The scan counts the files written before the recent-write window in build output and each
+    /// folder in it, and a clean offers to take them from what only a recent write holds back:
+    /// the whole `target/` and `debug`, written to an hour ago, but not `release`, which goes
+    /// whole, nor `debug/deps`, which holds no old file.
+    #[test]
+    fn old_files_are_counted_and_offered_where_only_a_recent_write_holds_it_back() {
+        let old = Timestamp::now().as_second() - 9 * 86_400;
+        let disk = build_output_and(
+            "app",
+            json!([]),
+            vec![
+                json!({"path": "/home/app/target/debug/old", "kind": "file", "private": 200 * MIB, "blocks": 200 * MIB, "mtime": old}),
+            ],
+        );
+        let scan = scan(&disk, &[PathBuf::from("/home")], 100 * MIB);
+        let target = &scan.items[0];
+        let old = |mib: u64, files: u64| {
+            Some(OldFiles {
+                private: mib * MIB,
+                files,
+            })
+        };
+        assert_eq!(target.old_files, old(500, 2));
+        let part = |path: &str| target.parts.iter().find(|part| part.path == path).unwrap();
+        assert_eq!(part("debug").old_files, old(200, 1));
+        assert_eq!(part("debug/deps").old_files, None);
+        assert_eq!(part("release").old_files, old(300, 1));
+        let offered = |id: &str| crate::clean::old_files_offered(&scan, id);
+        assert_eq!(offered("/home/app/target"), Some((500 * MIB, 300 * MIB)));
+        assert_eq!(
+            offered("/home/app/target/debug"),
+            Some((200 * MIB, 300 * MIB))
+        );
+        assert_eq!(offered("/home/app/target/debug/deps"), None);
+        assert_eq!(offered("/home/app/target/release"), None);
+        // Only a kind whose old files may go alone counts them.
+        assert!(
+            scan.items
+                .iter()
+                .skip(1)
+                .all(|item| item.old_files.is_none())
+        );
     }
 
     /// A checkout in build output, such as one a build script cloned, keeps the folder holding it

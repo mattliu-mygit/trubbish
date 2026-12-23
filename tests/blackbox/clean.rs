@@ -1552,3 +1552,174 @@ fn of_a_folder_and_one_in_it_the_outer_goes() {
     );
     assert!(!text.contains(&deps), "{text}");
 }
+
+/// A Rust project `~/app` whose real `target/debug` holds old files, written 60 days ago, and one
+/// written an hour ago, each real file's last write set to match, and an empty folder no clean
+/// made empty: `deps/old.rlib` and `deps/sub/old.o`, 2 GiB each by the fake disk;
+/// `build/x/old.out`, 2 GiB; `deps/new.rlib`, 1 GiB, new; and `incremental`, empty.
+fn old_and_new_build_output(trubbish: &Trubbish) -> Vec<Value> {
+    let app = trubbish.home.join("app");
+    let debug = app.join("target/debug");
+    for folder in ["deps/sub", "build/x", "incremental"] {
+        fs::create_dir_all(debug.join(folder)).unwrap();
+    }
+    fs::write(app.join("Cargo.toml"), "[package]\n").unwrap();
+    let mut entries = vec![
+        json!({"path": "~/app", "kind": "folder"}),
+        json!({"path": "~/app/Cargo.toml", "kind": "file", "private": 1, "blocks": 1, "mtime": old()}),
+    ];
+    for folder in [
+        "target",
+        "target/debug",
+        "target/debug/deps",
+        "target/debug/deps/sub",
+        "target/debug/build",
+        "target/debug/build/x",
+        "target/debug/incremental",
+    ] {
+        entries.push(json!({"path": format!("~/app/{folder}"), "kind": "folder"}));
+    }
+    for (file, gib, mtime) in [
+        ("deps/old.rlib", 2, old()),
+        ("deps/sub/old.o", 2, old()),
+        ("build/x/old.out", 2, old()),
+        ("deps/new.rlib", 1, now() - 3600),
+    ] {
+        written(&debug.join(file), mtime);
+        entries.push(json!({"path": format!("~/app/target/debug/{file}"), "kind": "file", "private": gib * GIB, "blocks": gib * GIB, "mtime": mtime}));
+    }
+    entries
+}
+
+/// Writes a file at `path` last written at `mtime`, seconds since 1970.
+fn written(path: &Path, mtime: i64) {
+    fs::write(path, "x").unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime as u64);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// A `target/` an hour-old write holds back offers its old files: the clean deletes only the files
+/// not written in the last 24 h, then the folders that leaves empty, and keeps the rest, a folder
+/// it didn't empty, and the `target/` itself; the newest scan drops what it freed.
+#[test]
+fn old_files_in_build_output_go_and_new_ones_stay() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(old_and_new_build_output(&trubbish)));
+    let _running = scanned(&trubbish, false);
+    let target = trubbish.path("~/app/target");
+    let debug = trubbish.home.join("app/target/debug");
+    let item = Trubbish::item(&trubbish.json(&["view"])["scan"], &target);
+    assert_eq!(item["verdict"]["is"], "in_use", "{item:#}");
+    assert_eq!(
+        item["old_files"],
+        json!({"private": 6 * GIB, "files": 3}),
+        "{item:#}"
+    );
+    let error = trubbish.refused(&["clean", &target, "--print"]);
+    assert!(error.contains("was written recently"), "{error}");
+
+    let id = format!("old-files:{target}");
+    let text = confirm(&trubbish, &[&id]);
+    assert!(
+        text.contains(&format!(
+            "- {target} — clean old files: deletes files not written in the last 24 h (~6.0 GiB), \
+             keeps 1.0 GiB written since\n"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("cargo"), "{text}");
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(
+        says.contains("deleted 3 files not written in the last 24 h; kept 1 file"),
+        "{says}"
+    );
+    assert!(debug.join("deps/new.rlib").exists());
+    assert!(!debug.join("deps/old.rlib").exists());
+    assert!(!debug.join("deps/sub").exists());
+    assert!(!debug.join("build").exists());
+    assert!(debug.join("incremental").is_dir());
+    assert!(trubbish.home.join("app/Cargo.toml").exists());
+    let after = Trubbish::item(&trubbish.json(&["view"])["scan"], &target);
+    assert_eq!(after["private"].as_u64(), Some(GIB), "{after:#}");
+    assert_eq!(after.get("old_files"), None, "{after:#}");
+}
+
+/// The cutoff is counted back from when the remover reaches the folder, not from the scan: a file
+/// written between the confirmation and the clean stays.
+#[test]
+fn a_file_written_after_the_confirmation_stays() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(old_and_new_build_output(&trubbish)));
+    let _running = scanned(&trubbish, true);
+    let debug = trubbish.home.join("app/target/debug");
+    let deps = trubbish.path("~/app/target/debug/deps");
+    let id = format!("old-files:{deps}");
+    let text = confirm(&trubbish, &[&id]);
+    assert!(
+        text.contains("(~4.0 GiB), keeps 1.0 GiB written since"),
+        "{text}"
+    );
+    written(&debug.join("deps/old.rlib"), now());
+    open_gate(&trubbish, 0);
+    let cleaning = finished(&trubbish);
+    assert_eq!(states(&cleaning), [(id, "deleted".into())], "{cleaning:#}");
+    assert!(debug.join("deps/old.rlib").exists());
+    assert!(debug.join("deps/new.rlib").exists());
+    assert!(!debug.join("deps/sub").exists());
+    assert!(debug.join("build/x/old.out").exists());
+}
+
+/// A process holding a file in a `target/` holds back its old files too: a clean that saw none
+/// skips it when one holds a file by its turn, and a scan that sees one offers nothing.
+#[test]
+fn a_process_holding_a_file_holds_back_its_old_files() {
+    let trubbish = Trubbish::new();
+    let entries = old_and_new_build_output(&trubbish);
+    trubbish.disk(400 * GIB, json!(entries.clone()));
+    let _running = scanned(&trubbish, false);
+    let target = trubbish.path("~/app/target");
+    let debug = trubbish.home.join("app/target/debug");
+    let id = format!("old-files:{target}");
+    let (text, fingerprint) = print(&trubbish, &[&id]);
+    trubbish.prompting_time_confirms(&text, &fingerprint);
+    let held = debug.join("deps/old.rlib").display().to_string();
+    trubbish.machine(
+        400 * GIB,
+        json!(entries),
+        json!({"processes": [{"pid": 41, "name": "rust-analyzer", "cwd": "/", "files": [held]}]}),
+    );
+    trubbish.ok(&expect_args(&[&id], &fingerprint));
+    let cleaning = finished(&trubbish);
+    assert_eq!(states(&cleaning), [(id.clone(), "skipped".into())]);
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(says.contains("rust-analyzer (process 41)"), "{says}");
+    assert!(debug.join("deps/old.rlib").exists());
+    assert!(debug.join("deps/sub/old.o").exists());
+
+    trubbish.ok(&["clean-dismiss"]);
+    trubbish.ok(&["scan-now"]);
+    // A scan file's name is its second, so the second scan may replace the first: wait for what
+    // it found.
+    wait_for("the scan to find the process", || {
+        !trubbish.state.join("scanning").exists()
+            && Trubbish::item(&trubbish.json(&["view"])["scan"], &target)["verdict"]
+                .to_string()
+                .contains("rust-analyzer")
+    });
+    let item = Trubbish::item(&trubbish.json(&["view"])["scan"], &target);
+    assert_eq!(item.get("old_files"), None, "{item:#}");
+    let error = trubbish.refused(&["clean", &id, "--print"]);
+    assert!(error.contains("is in use"), "{error}");
+    assert!(error.contains("rust-analyzer (process 41)"), "{error}");
+}

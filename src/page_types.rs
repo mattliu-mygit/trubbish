@@ -197,6 +197,22 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(skip)]
     pub parts: Vec<Part>,
+    /// For a kind whose old files may go alone (`kinds::Kind::old_files`), the files in it last
+    /// written before the recent-write window as the scan began, when it holds any. `view` keeps it
+    /// only where a clean offers to take them (`clean::old_files_offered`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub old_files: Option<OldFiles>,
+}
+
+/// The files in a folder last written before the scan's recent-write window: what cleaning its
+/// old files (`clean::How::OldFiles`) frees by the scan, and how many files that is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct OldFiles {
+    #[ts(type = "number")]
+    pub private: u64,
+    #[ts(type = "number")]
+    pub files: u64,
 }
 
 /// A folder in an item that a clean may take on its own, judged by the item's kind's checks run
@@ -214,6 +230,9 @@ pub struct Part {
     pub verdict: Verdict,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_recently: Option<WrittenRecently>,
+    /// Its old files, as `Item::old_files`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_files: Option<OldFiles>,
 }
 
 /// `item-tree <id>`: what the scan's tree lists in one item, at any depth, each folder a clean
@@ -252,6 +271,9 @@ pub struct TreeNode {
     /// the whole item takes.
     pub verdict: Option<Verdict>,
     pub written_recently: Option<WrittenRecently>,
+    /// Its files not written within the recent-write window, when a clean offers to take them
+    /// while newer ones stay (`clean::old_files_offered`); None otherwise.
+    pub old_files: Option<OldFiles>,
     /// What's in it at or above the scan's `smallest`, largest first.
     pub children: Vec<TreeNode>,
 }
@@ -616,6 +638,7 @@ fn render() -> String {
         Held::decl(&config),
         ItemTreeResponse::decl(&config),
         TreeNode::decl(&config),
+        OldFiles::decl(&config),
     ];
     let mut out = HEADER.to_string();
     for declaration in declarations {

@@ -29,7 +29,11 @@ pub fn writable(request: &Request, home: &Path) -> Vec<PathBuf> {
                 paths.extend(archive.parent().map(Path::to_owned));
             }
             How::Docker { .. } => paths.push(home.join(".docker/buildx")),
-            How::Command { .. } | How::Rm | How::Helper { .. } | How::Hold { .. } => {}
+            How::Command { .. }
+            | How::Rm
+            | How::OldFiles { .. }
+            | How::Helper { .. }
+            | How::Hold { .. } => {}
         }
     }
     let mut paths: Vec<PathBuf> = paths.iter().map(|path| resolved(path)).collect();

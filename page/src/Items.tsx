@@ -4,7 +4,8 @@ import type { Item, Verdict } from "./api.gen";
 import { shortTime, signedSize, size } from "./format";
 import { fromHome, middleTruncate } from "./paths";
 import { ItemTree } from "./ItemTree";
-import { gone, MAX_CLEAN, type PageStore, type View } from "./store";
+import { OldFilesOption } from "./OldFiles";
+import { gone, MAX_CLEAN, OLD_FILES, type PageStore, type View } from "./store";
 
 /** The views: filters over the one list of items, so an item can be in several. Written recently
  * and In use or kept show what the other views leave out, such as a worktree with unpushed
@@ -39,13 +40,20 @@ export function verdictWords(item: Item): string {
 }
 
 /** What deleting all of `items` would free: an item or folder inside another of them, such as a
- * worktree's `target/`, is already in that one's size, so it isn't added again. */
+ * worktree's `target/`, is already in that one's size, so it isn't added again. Old files
+ * (`OLD_FILES`) count as their folder: those of a folder chosen whole, or inside one whose old
+ * files or whole are chosen, are already counted, as is a folder offered whole inside one whose old
+ * files are chosen, since nothing in it was written recently. */
 export function freesTogether(items: { id?: string; path?: string; private: number }[]): number {
   const idOf = (item: { id?: string; path?: string }) => item.id ?? item.path ?? "";
-  const paths = new Set(items.map(idOf));
+  const pathOf = (id: string) => (id.startsWith(OLD_FILES) ? id.slice(OLD_FILES.length) : id);
+  const paths = new Set(items.map((item) => pathOf(idOf(item))));
+  const whole = new Set(items.map(idOf).filter((id) => !id.startsWith(OLD_FILES)));
   const inAnother = (id: string) => {
-    for (let at = id.lastIndexOf("/"); at > 0; at = id.lastIndexOf("/", at - 1)) {
-      if (paths.has(id.slice(0, at))) return true;
+    if (id.startsWith(OLD_FILES) && whole.has(pathOf(id))) return true;
+    const path = pathOf(id);
+    for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+      if (paths.has(path.slice(0, at))) return true;
     }
     return false;
   };
@@ -98,8 +106,9 @@ export function Items(props: { store: PageStore; items: Item[]; home?: string })
   const busy = () => shown().filter((item) => !offered(item));
   const options = () => VIEWS.map((view) => ({ value: view.value, label: `${view.label} · ${props.items.filter((item) => view.shows(item) && here(item)).length}` }));
   const chosenItems = () => props.items.filter((item) => props.store.selected().has(item.id));
-  /** The checked items, then the folders checked in items' trees that aren't items themselves. */
-  const chosen = () => [...chosenItems(), ...props.store.selectedFolders().filter((node) => !props.items.some((item) => item.id === node.path))];
+  /** The checked items, then the folders checked in items' trees that aren't items themselves,
+   * then the old files checked, each counted by what cleaning them frees. */
+  const chosen = () => [...chosenItems(), ...props.store.selectedFolders().filter((node) => !props.items.some((item) => item.id === node.path)), ...props.store.selectedOldFiles()];
   /** The checked items in the list's order, largest first, then the checked folders. */
   const clean = () => props.store.clean(chosen().map((one) => ("id" in one ? one.id : one.path)));
   const count = () => props.store.selected().size;
@@ -215,6 +224,9 @@ function Row(props: { store: PageStore; item: Item; home?: string; chip?: boolea
         aria-expanded={open() ? "true" : "false"}
         onClick={() => props.store.openItem(open() ? null : props.item.id)}
       />
+      <Show when={props.item.old_files}>
+        {(old) => <OldFilesOption store={props.store} id={props.item.id} old={old()} whole={props.item.private} hours={props.item.written_recently?.hours ?? 24} />}
+      </Show>
       <Show when={open()}>
         <div class="t-detail">
           <ul aria-label="Checks">

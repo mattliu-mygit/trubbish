@@ -392,9 +392,12 @@ pub(super) fn recheck(
         now: jiff::Timestamp::now().as_second(),
         recent_hours,
     };
+    // Cleaning old files keeps what was written recently, so a recent write doesn't hold it back.
+    let old_files = matches!(planned.how, How::OldFiles { .. });
     let reasons: Vec<String> = checks::run(kind, &target, modified, &machine)
         .into_iter()
         .filter(|check| check.in_use)
+        .filter(|check| !(old_files && check.check == checks::RECENT_WRITES))
         .map(|check| check.says)
         .collect();
     Ok((!reasons.is_empty()).then(|| reasons.join("; ")))
@@ -466,6 +469,10 @@ fn remove_one(
         How::Rm => {
             rm(at, &parent, &name, &found, path)?;
             Ok((CleaningState::Deleted, None))
+        }
+        How::OldFiles { hours, .. } => {
+            let kept = old_files(at, &parent, &name, &found, path, *hours)?;
+            Ok((CleaningState::Deleted, Some(kept)))
         }
         How::Command { argv, cwd, env } => {
             emit(&Event::Working {
@@ -922,6 +929,166 @@ fn rm(at: usize, parent: &Fd, name: &CStr, found: &libc::stat, path: &Path) -> R
     drop(folder);
     unlink_checked(parent, name, found, true)
         .map_err(|error| format!("can't delete {}: {error}", path.display()))
+}
+
+/// Deletes each file in the folder `name` in `parent` (at `path`, with stat `found`) last written
+/// more than `hours` ago, counted back from now, then each folder that leaves empty, reporting the
+/// bytes deleted of the bytes it found old first; the folder itself stays. It deletes only regular
+/// files, never a link, reads each file's last write again just before unlinking it, and refuses
+/// a folder holding a checkout's `.git` anywhere in it, and anything on another volume, before
+/// deleting anything. Says how many files it deleted and kept.
+fn old_files(
+    at: usize,
+    parent: &Fd,
+    name: &CStr,
+    found: &libc::stat,
+    path: &Path,
+    hours: u32,
+) -> Result<String> {
+    let folder = open_dir_at(parent, name).map_err(|error| format!("can't open it: {error}"))?;
+    if identity(&fstat(&folder).map_err(|error| format!("can't read it: {error}"))?)
+        != identity(found)
+    {
+        return Err("it changed as Trubbish opened it, so Trubbish leaves it".into());
+    }
+    let cutoff = jiff::Timestamp::now().as_second() - i64::from(hours) * 3600;
+    let old = |found: &libc::stat| is_file(found) && modified(found) < cutoff;
+    emit(&Event::Working {
+        at,
+        step: "Measuring its old files".into(),
+        done: None,
+        total: None,
+    });
+    let mut total = 0;
+    walk(&folder, found, path, &mut |entry| {
+        let (name, found, path) = match entry {
+            Entry::File {
+                name, found, path, ..
+            }
+            | Entry::Emptied {
+                name, found, path, ..
+            } => (name, found, path),
+        };
+        if name.to_bytes() == b".git" {
+            return Err(format!(
+                "it holds a checkout, {}, which Trubbish never cleans old files from; nothing \
+                 was removed",
+                path.parent().unwrap_or(path).display()
+            ));
+        }
+        if old(found) {
+            total += found.st_blocks as u64 * 512;
+        }
+        Ok(())
+    })?;
+    let mut done = 0;
+    let (mut deleted, mut kept) = (0u64, 0u64);
+    // The folders something was deleted in, which may be left empty.
+    let mut emptied: Vec<PathBuf> = Vec::new();
+    let mut reported = Instant::now();
+    let mut report = |done: u64, last: bool| {
+        if last || reported.elapsed() >= REPORT_EVERY {
+            emit(&Event::Working {
+                at,
+                step: "Deleting its old files".into(),
+                done: Some(done.min(total)),
+                total: Some(total),
+            });
+            reported = Instant::now();
+        }
+    };
+    report(0, true);
+    walk(&folder, found, path, &mut |entry| {
+        match entry {
+            Entry::File {
+                folder,
+                name,
+                found,
+                path,
+            } => {
+                if !is_file(found) {
+                    return Ok(());
+                }
+                if !old(found)
+                    || !unlink_old(folder, name, found, cutoff)
+                        .map_err(|error| format!("can't delete {}: {error}", path.display()))?
+                {
+                    kept += 1;
+                    return Ok(());
+                }
+                deleted += 1;
+                done += found.st_blocks as u64 * 512;
+                report(done, false);
+                if let Some(holder) = path.parent()
+                    && !emptied.iter().any(|folder| folder == holder)
+                {
+                    emptied.push(holder.to_owned());
+                }
+            }
+            Entry::Emptied {
+                folder,
+                name,
+                found,
+                path,
+            } => {
+                if !emptied.iter().any(|folder| folder == path) {
+                    return Ok(());
+                }
+                emptied.retain(|folder| folder != path);
+                match unlink_checked(folder, name, found, true) {
+                    Ok(()) => {
+                        if let Some(holder) = path.parent() {
+                            emptied.push(holder.to_owned());
+                        }
+                    }
+                    // It holds what was written since, or a link.
+                    Err(error)
+                        if matches!(error.raw_os_error(), Some(libc::ENOTEMPTY | libc::EEXIST)) => {
+                    }
+                    Err(error) => {
+                        return Err(format!("can't delete {}: {error}", path.display()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    report(done, true);
+    let files = |n: u64| format!("{n} {}", if n == 1 { "file" } else { "files" });
+    Ok(format!(
+        "deleted {} not written in the last {hours} h; kept {} written since",
+        files(deleted),
+        files(kept)
+    ))
+}
+
+/// Unlinks the file `name` in `folder` if it still has `found`'s device and inode and is still a
+/// file last written before `cutoff`: true when it did, false when it was written since.
+fn unlink_old(folder: &Fd, name: &CStr, found: &libc::stat, cutoff: i64) -> io::Result<bool> {
+    let now = stat_at(folder, name)?;
+    if identity(&now) != identity(found) || !is_file(&now) {
+        return Err(io::Error::other(
+            "it was replaced just before deleting it, so Trubbish left it",
+        ));
+    }
+    if modified(&now) >= cutoff {
+        return Ok(false);
+    }
+    // SAFETY: `folder` is an open folder and `name` a NUL-terminated name.
+    if unsafe { libc::unlinkat(folder.0, name.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+fn is_file(found: &libc::stat) -> bool {
+    found.st_mode & libc::S_IFMT == libc::S_IFREG
+}
+
+/// When the file was last written, seconds since 1970.
+#[allow(clippy::unnecessary_cast)]
+fn modified(found: &libc::stat) -> i64 {
+    found.st_mtime as i64
 }
 
 /// What `walk` meets: a file, link, or other entry that isn't a folder, in the open `folder`; or a

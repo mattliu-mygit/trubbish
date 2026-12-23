@@ -966,6 +966,7 @@ mod tests {
             checks,
             change: None,
             parts: Vec::new(),
+            old_files: None,
         }
     }
 

@@ -65,7 +65,12 @@ pub fn may(planned: &Planned) -> Result<()> {
     }
     let regenerable =
         kinds::by_id(&planned.kind).is_some_and(|kind| kind.if_unused == Verdict::CanBeDeleted);
-    if !regenerable || !matches!(planned.how, How::Command { .. } | How::Rm) {
+    if !regenerable
+        || !matches!(
+            planned.how,
+            How::Command { .. } | How::Rm | How::OldFiles { .. }
+        )
+    {
         return Err(format!(
             "{id} isn't build output or a cache this machine deletes itself, so only a clean Matt \
              confirms removes it"
@@ -235,13 +240,21 @@ pub fn work(state: &Path, home: &Path, ids: Vec<String>) {
         }
         Ok(())
     });
-    // Of a folder and one in it, the outer goes, which takes the inner with it.
-    let ids_allowed: Vec<String> = allowed.iter().map(|planned| planned.id.clone()).collect();
+    // Of a folder and one in it, the outer goes, which takes the inner with it; but cleaning only
+    // the outer's old files takes only the inner's old files.
+    let ids_allowed: Vec<(String, bool)> = (allowed.iter())
+        .map(|planned| {
+            let old = matches!(planned.how, How::OldFiles { .. });
+            (planned.id.clone(), old)
+        })
+        .collect();
     allowed.retain(|planned| {
-        !(ids_allowed.iter()).any(|outer| {
+        let old = matches!(planned.how, How::OldFiles { .. });
+        !(ids_allowed.iter()).any(|(outer, outer_old)| {
             outer != &planned.id
                 && outer.starts_with('/')
                 && Path::new(&planned.id).starts_with(outer)
+                && (!outer_old || old)
         })
     });
     let problem = match (planned, date) {
@@ -284,6 +297,15 @@ pub fn work(state: &Path, home: &Path, ids: Vec<String>) {
 
 /// The request for `id` alone, if the agent may clean it itself; else why not.
 fn one(state: &Path, home: &Path, disk: &dyn Disk, scan: &Scan, id: &str) -> Result<Request> {
+    // Only the old files of an item or a folder in one (`clean::OLD_FILES`), as the scan offers.
+    if let Some(path) = id.strip_prefix(clean::OLD_FILES) {
+        clean::old_files_offer(scan, path)?;
+        let request = clean::plan(state, home, disk, &[id.to_owned()])?;
+        for planned in &request.items {
+            may(planned)?;
+        }
+        return Ok(request);
+    }
     if !id.starts_with('/') {
         return Err(format!(
             "{} is Docker's; only a clean the user confirms removes Docker's items",

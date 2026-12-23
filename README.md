@@ -59,6 +59,17 @@ since cargo builds again whatever part is gone; a package manager can miss a pac
 `node_modules`, and a cache's tool its own records, so those go only whole. A folder that is or
 holds a checkout, or is in a place Trubbish never deletes from, is never offered on its own.
 
+**Clean old files.** A `target/`, or a folder in one, that only a recent write holds back can still
+lose its old files, as `cargo sweep --time` cleans: the scan counts, for it and each folder in it,
+the files last written before the recent-write window, and a clean of its old files deletes only
+those, keeping what was written since. So a 128 GiB `target/debug/deps` that 1,174 files written
+today hold back offers **Clean old files (frees ~120 GiB, keeps 8.0 GiB written in the last 24 h)**.
+Go's build cache (`go-build-cache`) is cleaned so too, since Go counts a missing entry as a miss.
+Only kinds whose tool makes a missing file again offer it (`Kind::old_files`); a process working in
+it or its project, or holding a file in it, a container mounting it, the Keep list, and the places
+Trubbish never deletes from still hold it back whole. An item holding another item offers it only
+once that's gone.
+
 ## The Keep list
 
 Anything on the Keep list is never offered, nor anything inside it or holding it. The page's
@@ -109,7 +120,10 @@ list, opened to it.
 Opening a row shows what's in its item, folder by folder at any depth (`item-tree`): each folder
 and file's size, file count, and last write, such as **written 3 weeks ago**, and each folder
 judged on its own with its verdict and why. One that can go has a checkbox; checking it checks
-the folders in it too, and the selection's total counts each byte once.
+the folders in it too, and the selection's total counts each byte once. A row or folder whose old
+files a clean offers (see Clean old files) has a second checkbox, **Clean old files (frees ~X, keeps
+Y written in the last 24 h)**, which selects `old-files:<path>` and adds only the old files to the
+total, once with what holds them or is chosen whole around them.
 
 The list below shows one view at a time. What it offers for cleaning has a checkbox; what's in use
 or kept follows, without one. Checked rows stay checked in every view, and the header reads such as
@@ -192,6 +206,14 @@ items first, through a remover that can write only in them:
   same command and folder, the Trash, the worktree's own folder in its `.git`, and an archive
   folder for the day. A folder in a `target/` goes on its own only as such: deleted file by file,
   never by `cargo clean`, which would take the whole `target/`, and only inside the item it names.
+  Old files (`old-files:<path>`, shown as **…/target — clean old files: deletes files not written
+  in the last 24 h (~120 GiB), keeps 8.0 GiB written since**) go only for a kind that opts in, and
+  only file by file: the remover counts the cutoff back from when it reaches the folder, so a file
+  written since the confirmation stays; it deletes only regular files, reads each one's last write
+  again just before unlinking it, never follows a link or crosses onto another volume, refuses a
+  folder holding a checkout, then removes the folders that leaves empty. Its sandbox lets it write
+  only in that folder, and its checks run again without the recent-write check, so a process or
+  container still skips it.
   The fingerprint is the text's own hash, so this, not the file, decides what runs and what the
   sandbox lets the remover write.
 - **The outer one.** Checking a folder and one in it, such as `target/release` and
@@ -235,7 +257,9 @@ items first, through a remover that can write only in them:
 
 **The agent's clean.** Matt decided on 2026-12-23 that the chat's agent may clean by itself. Its
 `clean` tool takes item IDs, and paths of folders inside an item that go on their own (an old
-`target/release`, as `item_tree` shows them; of a folder and one in it, the outer goes), and
+`target/release`, as `item_tree` shows them; of a folder and one in it, the outer goes), or
+`{"id": …, "how": "old_files"}` for the old files of an item or folder that `list_items` and
+`item_tree` show with `old_files`, and
 removes only those the newest scan offers whose verdict is Can be deleted, of a kind a command
 makes again (a `target/`, a `node_modules`, a tool's cache), going by the tool's own command or
 file by file. It skips, saying why, anything

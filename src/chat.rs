@@ -79,7 +79,12 @@ When the user asks for a cleanup, an audit, or space (\"Clean up\", \"What can I
 1. Call `free_space` and `list_items`. If there is no scan, or it is more than a day old, call \
 `scan_now`, then `scan_progress` until it ends, saying in a line what it is doing.
 2. Look inside the largest items with `item_tree`: an item in use as a whole often holds old \
-folders that can go, such as an old target/release while target/debug is being built.
+folders that can go, such as an old target/release while target/debug is being built. A \
+target/, or a folder in one, held back only by a recent write, such as a target/debug built in \
+the last day, can still have its old files cleaned: its `old_files` says what cleaning only the \
+files not written within the recent-write window frees and keeps, and `clean` takes it as \
+`{\"id\": <its path>, \"how\": \"old_files\"}`, keeping what was written since. Put it in the \
+Safe group when its `old_files` `may` is clean, as \"old files of …\".
 3. Answer with one plan message, deleting nothing yet, in two groups, each a table of what, size, \
 and how it goes, largest first:
    - **Safe: rebuilt automatically, so the only cost is a slower next build**: everything whose \
@@ -813,6 +818,9 @@ mod tests {
             "`free_space` and `list_items`",
             "more than a day old, call `scan_now`, then `scan_progress`",
             "`item_tree`",
+            // A target a recent write holds back still has its old files cleaned.
+            "have its old files cleaned",
+            "\"how\": \"old_files\"",
             // One plan, two groups, nothing deleted, one card.
             "one plan message, deleting nothing yet",
             "**Safe: rebuilt automatically, so the only cost is a slower next build**",

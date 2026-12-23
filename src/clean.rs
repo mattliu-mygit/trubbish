@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::disk::{self, Disk, RemoveEvent};
 use crate::kinds::{self, Remove};
 use crate::page_types::{
-    CleanProgressResponse, Cleaning, CleaningItem, CleaningState, Item, Scan, Verdict,
+    CleanProgressResponse, Cleaning, CleaningItem, CleaningState, Item, OldFiles, Scan, Verdict,
 };
 use crate::scan_progress::size;
 use crate::{Result, run, scan, state};
@@ -50,6 +50,10 @@ pub const STOP: &str = "stop";
 const SHOWN: &str = "requests/clean.txt";
 /// How long `clean --expect` waits for `trubbish run` to take the request.
 const TAKE_WAIT: Duration = Duration::from_secs(10);
+/// The start of an ID that names only the old files of an item or a folder in one, such as
+/// `old-files:/home/me/app/target`: `clean` takes it, a selection holds it, and the clean's
+/// progress names it so.
+pub const OLD_FILES: &str = "old-files:";
 /// How often `work` rewrites the progress file while an item reports bytes, so the page's reads
 /// stay few.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -91,6 +95,17 @@ pub struct Planned {
     pub part_of: Option<String>,
 }
 
+impl Planned {
+    /// Its ID as `clean` takes it and the clean's progress names it: `old-files:<path>` when only
+    /// its old files go (`OLD_FILES`), else its ID.
+    pub fn clean_id(&self) -> String {
+        match self.how {
+            How::OldFiles { .. } => format!("{OLD_FILES}{}", self.id),
+            _ => self.id.clone(),
+        }
+    }
+}
+
 /// How one item goes (`kinds::Remove`, with the paths filled in).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
@@ -103,6 +118,11 @@ pub enum How {
     },
     /// Deleted by the remover itself, file by file.
     Rm,
+    /// Only its files not written in the last `hours`, counted back from when the remover reaches
+    /// it, deleted by the remover file by file, then the folders that leaves empty: for a kind whose
+    /// old files may go alone (`kinds::Kind::old_files`), as `cargo sweep --time` cleans a
+    /// `target/`. `keeps` is what the scan found written since.
+    OldFiles { hours: u32, keeps: u64 },
     /// Moved into the Trash folder.
     Trash { trash: PathBuf },
     /// What can't be made again saved into `archive`, then `git worktree remove`.
@@ -320,6 +340,97 @@ pub fn offered<'a>(scan: &'a Scan, id: &str) -> Result<(&'a Item, &'static str)>
     Ok((item, verdict))
 }
 
+/// What cleaning old files would take from an item or a folder in one (`old_files_offer`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OldFilesOffer {
+    /// Its files last written before the scan's recent-write window, by the scan.
+    pub old: OldFiles,
+    /// What stays: the rest of what deleting it whole would free.
+    pub kept: u64,
+    /// The recent-write window, in hours.
+    pub hours: u32,
+}
+
+/// For the page and the agent's tools: what cleaning the old files of `id`, an item or a folder
+/// in one, would free and keep, `(old bytes, kept bytes)`, when `scan` offers it
+/// (`old_files_offer`); else None.
+pub fn old_files_offered(scan: &Scan, id: &str) -> Option<(u64, u64)> {
+    old_files_offer(scan, id)
+        .ok()
+        .map(|offer| (offer.old.private, offer.kept))
+}
+
+/// What cleaning the old files of `id`, an item in `scan` or a folder judged alone in one
+/// (`Item::parts`), would take; else why a clean doesn't offer it. The one rule for the page,
+/// the agent, and `plan`: of a kind whose old files may go alone (`Kind::old_files`), held back
+/// only by a recent write, so no process, project process, or container uses it, nor is it kept or
+/// in a place a clean refuses; holding no item of its own, and some file older than the scan's
+/// window. Never on Prompting Time's storage helper, which removes only whole folders.
+pub fn old_files_offer(scan: &Scan, id: &str) -> Result<OldFilesOffer> {
+    let found = match scan.items.iter().find(|item| item.id == id) {
+        Some(item) => Some((item, None)),
+        None => scan
+            .items
+            .iter()
+            .find_map(|item| scan::part_of(item, id).map(|part| (item, Some(part)))),
+    };
+    let Some((item, part)) = found else {
+        return Err(format!(
+            "{id} isn't an item in Trubbish's newest scan, nor a folder judged in one; scan again \
+             and choose again"
+        ));
+    };
+    if !kinds::by_id(&item.kind).is_some_and(|kind| kind.old_files) {
+        return Err(format!(
+            "{id}: Trubbish cleans old files only from build output and caches whose tool makes \
+             a missing file again, not from {}",
+            item.label
+        ));
+    }
+    if disk::on_helper() {
+        return Err(format!(
+            "{id}: on Prompting Time's cloud instance its storage helper removes only whole folders"
+        ));
+    }
+    let (verdict, recently, old, private) = match part {
+        Some(part) => (
+            &part.verdict,
+            part.written_recently.is_some(),
+            part.old_files,
+            scan::node_at(&scan.roots, Path::new(id)).map_or(0, |node| node.private),
+        ),
+        None => (
+            &item.verdict,
+            item.written_recently.is_some(),
+            item.old_files,
+            item.private,
+        ),
+    };
+    if !recently {
+        return Err(match offered_as(id, verdict, false) {
+            Ok(_) => format!("{id} isn't held back by a recent write; select it to clean it whole"),
+            Err(why) => why,
+        });
+    }
+    if part.is_none()
+        && let Some(inner) =
+            (scan.items.iter()).find(|inner| inner.id != id && Path::new(&inner.id).starts_with(id))
+    {
+        return Err(format!(
+            "{id} holds {}, an item of its own, so its old files go only once that's gone",
+            inner.id
+        ));
+    }
+    let old = old
+        .filter(|old| old.files > 0)
+        .ok_or_else(|| format!("{id} holds no file older than {} h", scan.recent_hours))?;
+    Ok(OldFilesOffer {
+        old,
+        kept: private.saturating_sub(old.private),
+        hours: scan.recent_hours,
+    })
+}
+
 /// The request for `ids`, from the newest scan with the Keep list as it is now: each must be an
 /// item the scan offers (Can be deleted or Check first), outside the places Trubbish never
 /// deletes from, and, for a folder, a folder still, not a link. On Prompting Time's storage
@@ -339,6 +450,18 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
     let mut items: Vec<Planned> = Vec::new();
     let mut archives: Vec<PathBuf> = Vec::new();
     for id in ids {
+        if let Some(path) = id.strip_prefix(OLD_FILES) {
+            // A whole item or folder chosen at or above it takes its old files with it, as do the
+            // old files of one above it.
+            let whole = ids.iter().any(|other| match other.strip_prefix(OLD_FILES) {
+                None => Path::new(path).starts_with(other),
+                Some(outer) => outer != path && Path::new(path).starts_with(outer),
+            });
+            if !whole && items.iter().all(|planned| planned.clean_id() != *id) {
+                items.push(plan_old_files(&scan, path, ids, home, disk)?);
+            }
+            continue;
+        }
         if items.iter().any(|planned| planned.id == *id) {
             continue;
         }
@@ -572,6 +695,68 @@ fn plan_part(
     })
 }
 
+/// The plan for the old files of `id`, an item or a folder in one, as `old_files_offer` offers
+/// them, outside the protected places and a folder still. A folder in it chosen too goes whole
+/// first, so its old files come off what this frees.
+fn plan_old_files(
+    scan: &Scan,
+    id: &str,
+    ids: &[String],
+    home: &Path,
+    disk: &dyn Disk,
+) -> Result<Planned> {
+    let offer = old_files_offer(scan, id)?;
+    let item = (scan.items.iter())
+        .find(|item| item.id == id || scan::part_of(item, id).is_some())
+        .expect("old_files_offer found it");
+    let path = Path::new(id);
+    if let Some(why) = disk::protected(path, home, &item.kind) {
+        return Err(format!("{id}: {why}"));
+    }
+    let found = disk.identify(path)?;
+    if found.helper.is_some() {
+        return Err(format!(
+            "{id}: on Prompting Time's cloud instance its storage helper removes only whole folders"
+        ));
+    }
+    let inside: Vec<&Path> = ids
+        .iter()
+        .filter(|other| !other.starts_with(OLD_FILES) && other.as_str() != id)
+        .map(|other| Path::new(other.as_str()))
+        .filter(|other| other.starts_with(path))
+        .collect();
+    let gone: u64 = (inside.iter())
+        .filter(|other| {
+            !inside
+                .iter()
+                .any(|outer| outer != *other && other.starts_with(outer))
+        })
+        .filter_map(|other| {
+            let other = other.to_str()?;
+            scan::part_of(item, other)?.old_files
+        })
+        .map(|old| old.private)
+        .sum();
+    Ok(Planned {
+        id: id.to_owned(),
+        name: if item.id == id {
+            item.name.clone()
+        } else {
+            id.to_owned()
+        },
+        kind: item.kind.clone(),
+        label: item.label.clone(),
+        verdict: "Can be deleted".into(),
+        private: offer.old.private.saturating_sub(gone),
+        how: How::OldFiles {
+            hours: offer.hours,
+            keeps: offer.kept,
+        },
+        identity: Some((found.dev, found.ino)),
+        part_of: (item.id != id).then(|| item.id.clone()),
+    })
+}
+
 /// Whether `planned` is what `plan` makes for its ID: its kind recognizes it (`Kind::fits`), a
 /// folder is outside the protected places and has its identity, and its `How` is its kind's, with
 /// the same command (its program one `disk::programs` could have found), folder, Trash, worktree
@@ -591,10 +776,19 @@ fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<
         return Err(format!("{} isn't {}", shown(item), kind.label));
     }
     let path = Path::new(id);
+    if let How::OldFiles { hours, .. } = planned.how
+        && !(kind.old_files && hours > 0 && id.starts_with('/'))
+    {
+        return Err(format!(
+            "{} doesn't go as a {} goes: only its old files",
+            shown(id),
+            kind.label
+        ));
+    }
     if let Some(item) = &planned.part_of {
         let inside = path.starts_with(item) && path != Path::new(item);
         let deleted = match &planned.how {
-            How::Rm => true,
+            How::Rm | How::OldFiles { .. } => true,
             How::Helper { id } => !id.is_empty(),
             _ => false,
         };
@@ -633,8 +827,8 @@ fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<
     if on_helper != matches!(planned.how, How::Helper { .. } | How::Hold { .. }) {
         return Err(format!("{} doesn't go as a {} goes", shown(id), kind.label));
     }
-    // A part goes file by file, checked above, never by its kind's own way.
-    if planned.part_of.is_some() {
+    // A part, and old files, go file by file, checked above, never by its kind's own way.
+    if planned.part_of.is_some() || matches!(planned.how, How::OldFiles { .. }) {
         return Ok(());
     }
     let fits = match (&kind.remove, &planned.how) {
@@ -727,6 +921,7 @@ pub fn render(request: &Request) -> String {
         How::Trash { .. } => "Move to the Trash",
         How::Hold { .. } => "Hold",
         How::Worktree { .. } => "Remove the worktree",
+        How::OldFiles { .. } => "Clean old files in",
         _ => "Delete",
     };
     let mut text = format!(
@@ -735,6 +930,16 @@ pub fn render(request: &Request) -> String {
         size(total)
     );
     for planned in &request.items {
+        if let How::OldFiles { hours, keeps } = planned.how {
+            text.push_str(&format!(
+                "- {} — clean old files: deletes files not written in the last {hours} h (~{}), \
+                 keeps {} written since\n",
+                shown(&planned.name),
+                size(planned.private),
+                size(keeps)
+            ));
+            continue;
+        }
         text.push_str(&format!(
             "- {} {} ({})\n",
             what(planned),
@@ -759,8 +964,13 @@ pub fn render(request: &Request) -> String {
         ));
         if let Some(item) = &planned.part_of {
             text.push_str(&format!(
-                "  a folder in {}, which goes on its own; the rest of it stays\n",
-                shown(item)
+                "  a folder in {}, {}; the rest of it stays\n",
+                shown(item),
+                if matches!(planned.how, How::OldFiles { .. }) {
+                    "cleaned on its own"
+                } else {
+                    "which goes on its own"
+                }
             ));
         }
         match &planned.how {
@@ -771,6 +981,12 @@ pub fn render(request: &Request) -> String {
                 shown(env)
             )),
             How::Rm => text.push_str("  deleted file by file\n"),
+            How::OldFiles { hours, keeps } => text.push_str(&format!(
+                "  deleted file by file: each file not written in the last {hours} h as the clean \
+                 reaches it, then the folders that leaves empty; keeps the {} written since, \
+                 and every link\n",
+                size(*keeps)
+            )),
             How::Trash { trash } => text.push_str(&format!("  moved into {}\n", shown_path(trash))),
             How::Worktree {
                 admin,
@@ -1023,7 +1239,7 @@ pub fn work_with(state: &Path, home: &Path, by_agent: bool, skipped: Vec<Cleanin
             .items
             .iter()
             .map(|planned| CleaningItem {
-                id: planned.id.clone(),
+                id: planned.clean_id(),
                 name: planned.name.clone(),
                 private: planned.private,
                 to_trash: planned.how.to_trash(),
@@ -1084,24 +1300,38 @@ pub fn work_with(state: &Path, home: &Path, by_agent: bool, skipped: Vec<Cleanin
 /// their sizes out of its tree and totals, rewriting that scan's file rather than scanning again
 /// (`scan::drop_removed`). The free space becomes the volume's after the clean.
 fn drop_from_newest_scan(state: &Path, cleaning: &Cleaning) -> Result<()> {
-    let removed: Vec<&str> = cleaning
-        .items
-        .iter()
-        .filter(|item| {
-            matches!(
-                item.state,
-                CleaningState::Deleted | CleaningState::Trashed | CleaningState::Held
-            )
-        })
+    let gone = cleaning.items.iter().filter(|item| {
+        matches!(
+            item.state,
+            CleaningState::Deleted | CleaningState::Trashed | CleaningState::Held
+        )
+    });
+    let (old_files, removed): (Vec<&str>, Vec<&str>) = gone
         .map(|item| item.id.as_str())
-        .collect();
-    if removed.is_empty() {
+        .partition(|id| id.starts_with(OLD_FILES));
+    if removed.is_empty() && old_files.is_empty() {
         return Ok(());
     }
     let Some((file, mut newest)) = scan::newest_file(state)? else {
         return Ok(());
     };
     scan::drop_removed(&mut newest, &removed);
+    // What went of each folder's old files is what the scan counted old in it.
+    for id in old_files {
+        let path = &id[OLD_FILES.len()..];
+        let old = (newest.items.iter())
+            .find_map(|item| {
+                if item.id == path {
+                    Some(item.old_files)
+                } else {
+                    scan::part_of(item, path).map(|part| part.old_files)
+                }
+            })
+            .flatten();
+        if let Some(old) = old {
+            scan::drop_old_files(&mut newest, Path::new(path), old);
+        }
+    }
     if let Some(free) = cleaning.free_after {
         newest.space.free = free;
     }
@@ -1442,6 +1672,43 @@ mod tests {
                         item.display()
                     )
                 });
+            assert!(error.contains("isn't a request Trubbish makes"), "{error}");
+        }
+    }
+
+    /// Cleaning old files is read back only for a kind whose old files may go alone, of the item
+    /// or a folder in it: a `node_modules` goes whole or not at all.
+    #[test]
+    fn a_request_file_can_t_clean_old_files_of_a_kind_that_goes_whole() {
+        let (_folder, home, modules) = project();
+        let target = home.join("app/target");
+        let debug = target.join("debug");
+        fs::create_dir_all(&debug).unwrap();
+        fs::write(home.join("app/Cargo.toml"), "[package]\n").unwrap();
+        let disk = disk::Direct::new(&home);
+        let old = |hours| How::OldFiles { hours, keeps: 1 };
+        assert!(
+            Confirmed::reread(
+                &saved(&home, &target, "cargo-target", old(24)),
+                &home,
+                &disk
+            )
+            .is_ok()
+        );
+        let part = saved_part(&home, &debug, "cargo-target", old(24), Some(&target));
+        assert!(Confirmed::reread(&part, &home, &disk).is_ok());
+        fs::create_dir_all(modules.join("pkg")).unwrap();
+        let pkg = modules.join("pkg");
+        let forged = [
+            (&modules, "node-modules", old(24), None),
+            (&pkg, "node-modules", old(24), Some(&modules)),
+            (&target, "cargo-target", old(0), None),
+        ];
+        for (at, kind, how, item) in forged {
+            let file = saved_part(&home, at, kind, how.clone(), item.map(PathBuf::as_path));
+            let error = Confirmed::reread(&file, &home, &disk)
+                .err()
+                .unwrap_or_else(|| panic!("{} by {how:?} was read", at.display()));
             assert!(error.contains("isn't a request Trubbish makes"), "{error}");
         }
     }

@@ -23,9 +23,9 @@ use serde_json::{Value, json};
 
 use prompting_time_plugin::run_lock;
 
-use crate::page_types::{AgentView, Item, ItemView, NodeKind, TreeNode, Verdict};
+use crate::page_types::{AgentView, Item, ItemView, NodeKind, Scan, TreeNode, Verdict};
 use crate::{
-    Result, agent_clean, disk, history, keep, kinds, run, scan, scan_progress, state, status,
+    Result, agent_clean, clean, disk, history, keep, kinds, run, scan, scan_progress, state, status,
 };
 
 /// The tool server's name, which names its tools to the agent, such as Claude's
@@ -211,6 +211,7 @@ fn list_items(input: &Value) -> std::result::Result<Value, String> {
                 "temporary": item.temporary,
                 "why": item.why,
                 "size_a_day_before": item.change.as_ref().and_then(|change| change.was).map(status::gib),
+                "old_files": old_files(&scan, &item.id, &item.kind),
             })
         })
         .collect();
@@ -230,7 +231,29 @@ fn list_items(input: &Value) -> std::result::Result<Value, String> {
 /// What `may` says in `list_items` and `item_tree`.
 const MAY_MEANS: &str = "clean: your clean tool takes it; propose: only the user's confirmed \
     clean takes it, so put it on a card; null: nothing cleans it now (in use or kept, or a file \
-    or folder that goes only with its whole item)";
+    or folder that goes only with its whole item). old_files, on build output held back only by \
+    a recent write: cleaning only its files not written within the recent-write window frees \
+    frees and keeps keeps; its may says who may, and your clean tool takes it as \
+    {\"id\": <its ID or path>, \"how\": \"old_files\"}";
+
+/// What cleaning only the old files of `id`, an item of `kind` or a folder in one, would free and
+/// keep, when the scan offers it (`clean::old_files_offer`), and who may: the agent's own clean
+/// for a kind a command makes again (`agent_clean::may`); else null.
+fn old_files(scan: &Scan, id: &str, kind: &str) -> Value {
+    let Ok(offer) = clean::old_files_offer(scan, id) else {
+        return Value::Null;
+    };
+    let regenerable =
+        kinds::by_id(kind).is_some_and(|kind| kind.if_unused == Verdict::CanBeDeleted);
+    json!({
+        "frees": status::gib(offer.old.private),
+        "frees_bytes": offer.old.private,
+        "files": offer.old.files,
+        "keeps": status::gib(offer.kept),
+        "written_within_hours": offer.hours,
+        "may": if regenerable { "clean" } else { "propose" },
+    })
+}
 
 /// What a clean may do with the item or folder `id` of `kind` whose verdict is `verdict`: `clean` (the agent's
 /// own tool takes it), `propose` (the user confirms it on a card), or nothing.
@@ -265,15 +288,7 @@ fn item_tree(input: &Value) -> std::result::Result<Value, String> {
     let mut not_listed = 0;
     if let Some(root) = &tree.tree {
         for child in &root.children {
-            listed(
-                child,
-                1,
-                depth,
-                item,
-                &scan.items,
-                &mut nodes,
-                &mut not_listed,
-            );
+            listed(child, 1, depth, item, &scan, &mut nodes, &mut not_listed);
         }
     }
     Ok(json!({
@@ -282,6 +297,7 @@ fn item_tree(input: &Value) -> std::result::Result<Value, String> {
         "frees": status::gib(item.private),
         "verdict": verdict_words(item),
         "may": may_clean(&item.id, &item.verdict, Some(&item.kind)),
+        "old_files": old_files(&scan, &item.id, &item.kind),
         "whole_only": tree.whole_only,
         "inside": nodes,
         "not_listed": not_listed,
@@ -296,7 +312,7 @@ fn listed(
     depth: usize,
     most: usize,
     item: &Item,
-    items: &[Item],
+    scan: &Scan,
     out: &mut Vec<Value>,
     not_listed: &mut usize,
 ) {
@@ -307,7 +323,7 @@ fn listed(
     let kind = if scan::part_of(item, &node.path).is_some() {
         Some(item.kind.as_str())
     } else {
-        (items.iter())
+        (scan.items.iter())
             .find(|inner| inner.id == node.path)
             .map(|inner| inner.kind.as_str())
     };
@@ -323,13 +339,18 @@ fn listed(
         entry["verdict"] = words(verdict).into();
         entry["may"] = json!(may_clean(&node.path, verdict, kind));
     }
+    if node.old_files.is_some()
+        && let Some(kind) = kind
+    {
+        entry["old_files"] = old_files(scan, &node.path, kind);
+    }
     out.push(entry);
     if depth >= most {
         *not_listed += node.children.len();
         return;
     }
     for child in &node.children {
-        listed(child, depth + 1, most, item, items, out, not_listed);
+        listed(child, depth + 1, most, item, scan, out, not_listed);
     }
 }
 
@@ -405,9 +426,31 @@ fn keep_tool(input: &Value) -> std::result::Result<Value, String> {
 }
 
 fn clean_tool(input: &Value) -> std::result::Result<Value, String> {
-    let ids: Vec<String> = serde_json::from_value(input["items"].clone())
-        .map_err(|error| format!("items must be a list of item IDs: {error}"))?;
+    let ids = clean_ids(&input["items"])?;
     agent_clean::ask(&ids)
+}
+
+/// The IDs `clean` takes for the tool's `items`: each an ID or path, whole; or `{"id": …, "how":
+/// "old_files"}`, only its old files (`clean::OLD_FILES`), or `"how": "whole"`.
+fn clean_ids(items: &Value) -> std::result::Result<Vec<String>, String> {
+    let Some(items) = items.as_array() else {
+        return Err("items must be a list of item IDs".into());
+    };
+    (items.iter())
+        .map(|one| match one {
+            Value::String(id) => Ok(id.clone()),
+            Value::Object(fields) => {
+                let id = fields.get("id").and_then(Value::as_str).unwrap_or_default();
+                match fields.get("how").and_then(Value::as_str) {
+                    _ if id.is_empty() => Err("each item needs its id".to_owned()),
+                    Some("old_files") => Ok(format!("{}{id}", clean::OLD_FILES)),
+                    Some("whole") | None => Ok(id.to_owned()),
+                    Some(other) => Err(format!("{id}: how is whole or old_files, not {other}")),
+                }
+            }
+            _ => Err("each item is an ID, or {\"id\": …, \"how\": \"old_files\"}".into()),
+        })
+        .collect()
 }
 
 fn clean_progress(_: &Value) -> std::result::Result<Value, String> {
@@ -460,9 +503,11 @@ pub fn served() -> Vec<Tool> {
                 as list_items gives it, largest first, down to depth levels (3 by default): each \
                 one's path, size, last write, and for a folder judged on its own its verdict and \
                 may: clean (your clean tool takes that folder by its path), propose (the user \
-                confirms it on a card), or null. Use it to clean the unused parts of an item \
-                that is in use as a whole, such as an old target/release while target/debug \
-                is being built. Deletes nothing.",
+                confirms it on a card), or null; and old_files, for the item or a folder held \
+                back only by a recent write, what cleaning only its old files frees and keeps. \
+                Use it to clean the unused parts of an item that is in use as a whole, such as \
+                an old target/release while target/debug is being built, or the old files of a \
+                target/debug written in the last day. Deletes nothing.",
             input_schema: json!({"type": "object",
                 "properties": {"item": {"type": "string", "minLength": 1},
                                "depth": {"type": "integer", "minimum": 1, "maximum": 20}},
@@ -515,7 +560,10 @@ pub fn served() -> Vec<Tool> {
             description: "Cleans items yourself, given their IDs as list_items gives them, or \
                 folders inside an item by their paths as item_tree gives them (its may: clean): \
                 only build output and caches whose verdict is Can be deleted, which a command \
-                makes again, such as a target/ or a node_modules. Trubbish checks each again just \
+                makes again, such as a target/ or a node_modules. An item or folder whose \
+                old_files list_items or item_tree gives, held back only by a recent write, goes \
+                as {\"id\": its ID or path, \"how\": \"old_files\"}: only its files not written \
+                within the recent-write window, newer ones staying. Trubbish checks each again just \
                 before it goes, through the same sandboxed remover as the page's Clean, and \
                 skips one something uses by then. It skips, saying why, anything Check first, In \
                 use, or Kept, Docker's items, and anything the newest scan doesn't offer: propose \
@@ -526,7 +574,14 @@ pub fn served() -> Vec<Tool> {
             input_schema: json!({"type": "object",
                 "properties": {"items": {"type": "array", "minItems": 1,
                                          "maxItems": agent_clean::MOST,
-                                         "items": {"type": "string", "minLength": 1}}},
+                                         "items": {"anyOf": [
+                                             {"type": "string", "minLength": 1},
+                                             {"type": "object",
+                                              "properties": {
+                                                  "id": {"type": "string", "minLength": 1},
+                                                  "how": {"enum": ["whole", "old_files"]}},
+                                              "required": ["id"],
+                                              "additionalProperties": false}]}}},
                 "required": ["items"], "additionalProperties": false}),
             run: clean_tool,
         },

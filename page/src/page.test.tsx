@@ -1,7 +1,7 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
-import type { ChatResponse, Cleaning, CleaningItem, Held, ItemTreeResponse, Node, ScanProgress, ScanTile, TreeNode, ViewResponse } from "./api.gen";
+import type { ChatResponse, Cleaning, CleaningItem, Held, Item, ItemTreeResponse, Node, ScanProgress, ScanTile, TreeNode, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, node, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime, shortTime } from "./format";
 import { chatWidth } from "./App";
@@ -10,6 +10,7 @@ import { historyView } from "./History";
 import { CLEANING_POLL_MS, FREED_MS } from "./store";
 import { renderWithFakeHost } from "./test/host";
 import { STARTER } from "./Chat";
+import { freesTogether } from "./Items";
 import appCss from "./app.css?raw";
 
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
@@ -672,6 +673,7 @@ describe("an item's folders", () => {
     modified,
     verdict,
     written_recently: verdict?.is === "in_use" ? { offered_from: now + 13 * 3600, hours: 24 } : null,
+    old_files: null,
     children,
   });
   /** `hosted/target`, written 11 h ago in `debug`, its `release` 3 weeks old. */
@@ -690,9 +692,9 @@ describe("an item's folders", () => {
     written_recently: { offered_from: now + 13 * 3600, hours: 24 },
   });
   /** The page, its list on Written recently with `hosted/target`'s row open to its folders. */
-  async function opened() {
-    const { fake, actions } = trubbish(viewOf(scanOf([home], { items: [...items, hosted] })));
-    fake.trees[target] = tree;
+  async function opened(withItem: Item = hosted, withTree: ItemTreeResponse = tree) {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items: [...items, withItem] })));
+    fake.trees[target] = withTree;
     const rendered = renderWithFakeHost({ actions, confirmActions: ["clean"], confirm: () => true });
     await within(rendered.container).findByRole("region", { name: "Items" });
     show(rendered.container, "written_recently");
@@ -753,6 +755,52 @@ describe("an item's folders", () => {
     fireEvent.click(await within(region(container)).findByRole("checkbox", { name: `Select ${app}/release` }));
     await waitFor(() => expect(region(container).querySelector(".pt-selectable-summary")?.textContent).toBe("1 selected · frees 2.0 GiB · 1 not shown"));
     expect(within(region(container)).getByRole("checkbox", { name: app })).not.toBeChecked();
+  });
+
+  it("offers to clean only the old files of what a recent write holds back, counting what that frees, and cleans them", async () => {
+    const withOld = { ...hosted, old_files: { private: 120 * GIB, files: 400_000 } };
+    const oldTree = structuredClone(tree);
+    oldTree.tree!.children[0].children[0].old_files = { private: 100 * GIB, files: 300_000 };
+    const { fake, container, folders } = await opened(withOld, oldTree);
+    const whole = within(region(container)).getByRole("checkbox", { name: `Clean old files in ${target}` });
+    expect(whole.closest("label")?.textContent).toBe("Clean old files (frees ~120 GiB, keeps 41.0 GiB written in the last 24 h)");
+    fireEvent.click(whole);
+    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("1 item selected · frees 120 GiB"));
+    fireEvent.click(rowOf(folders, "debug"));
+    const deps = await within(folders).findByRole("checkbox", { name: `Clean old files in ${target}/debug/deps` });
+    expect(deps.closest("label")?.textContent).toBe("Clean old files (frees ~100 GiB, keeps 28.0 GiB written in the last 24 h)");
+    // The whole target's old files hold the folder's: counted once.
+    fireEvent.click(deps);
+    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("2 items selected · frees 120 GiB"));
+    fireEvent.click(within(region(container)).getByRole("checkbox", { name: `Clean old files in ${target}` }));
+    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("1 item selected · frees 100 GiB"));
+    fireEvent.click(within(region(container)).getByRole("button", { name: "Clean 1 item" }));
+    await waitFor(() => expect(fake.cleaned).toEqual([[`old-files:${target}/debug/deps`]]));
+  });
+
+  it("counts old files once with their folder, a folder chosen whole, and one inside", () => {
+    const t = "/home/me/app/target";
+    const old = (path: string, gib: number) => ({ id: `old-files:${path}`, private: gib * GIB });
+    // Old files inside a folder chosen whole, or inside a folder whose old files are chosen.
+    expect(freesTogether([{ id: t, private: 128 * GIB }, old(`${t}/debug`, 90)])).toBe(128 * GIB);
+    expect(freesTogether([old(t, 120), old(`${t}/debug`, 90)])).toBe(120 * GIB);
+    // The old files of the very folder chosen whole.
+    expect(freesTogether([{ id: t, private: 128 * GIB }, old(t, 120)])).toBe(128 * GIB);
+    // A folder offered whole holds only old files, which the outer's old files count.
+    expect(freesTogether([old(t, 120), { path: `${t}/release`, private: 30 * GIB }])).toBe(120 * GIB);
+    // Side by side, each counts.
+    expect(freesTogether([old(`${t}/debug`, 90), { path: `${t}/release`, private: 30 * GIB }])).toBe(120 * GIB);
+  });
+
+  it("drops checked old files once the view no longer offers them", async () => {
+    const withOld = { ...hosted, old_files: { private: 120 * GIB, files: 400_000 } };
+    const { fake, host, container } = await opened(withOld);
+    fireEvent.click(within(region(container)).getByRole("checkbox", { name: `Clean old files in ${target}` }));
+    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/)).toBeInTheDocument());
+    fake.current = viewOf(scanOf([home], { items: [...items, hosted] }));
+    host.send({ type: "changed", files: ["scans/2026-12-23T10-00-00Z.json"] });
+    await waitFor(() => expect(within(region(container)).queryByText(/selected · frees/)).toBeNull());
+    expect(within(region(container)).queryByRole("checkbox", { name: `Clean old files in ${target}` })).toBeNull();
   });
 
   it("drops a checked folder once its item's folders, read again, no longer offer it", async () => {

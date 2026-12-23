@@ -3,7 +3,7 @@ import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { AgentChoices, ChatReply } from "solid-ditto/chat";
 import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemTreeResponse, ItemView, ScanProgress, ScanProgressResponse, TreeNode, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
-import { offeredNodes } from "./ItemTree";
+import { offeredNodes, oldFilesNodes } from "./ItemTree";
 
 /** The views of the items, filters over one list (Items.tsx). */
 export type View = ItemView;
@@ -102,6 +102,10 @@ export interface PageState {
    * `FREED_MS`, then lays out without it. */
   justFreed: string[];
 }
+
+/** The start of a selection's ID that takes only the old files of an item or a folder in one, as
+ * `clean` takes it (`clean::OLD_FILES`). */
+export const OLD_FILES = "old-files:";
 
 /** The most items one clean takes: Prompting Time passes a page's call at most 64 arguments. */
 export const MAX_CLEAN = 64;
@@ -296,7 +300,15 @@ export function createPageStore(link: HostLink) {
         const scanned = view.scan?.items ?? [];
         const still = new Set(scanned.filter(offered).map((item) => item.id));
         const inItem = (id: string) => scanned.some((item) => id.startsWith(`${item.id}/`));
-        const kept = [...selected()].filter((id) => still.has(id) || (!scanned.some((item) => item.id === id) && inItem(id)));
+        // Old files stay selected while the view offers them for their item, or, for a folder in
+        // one, until its item's folders say.
+        const stays = (id: string) => {
+          if (!id.startsWith(OLD_FILES)) return still.has(id) || (!scanned.some((item) => item.id === id) && inItem(id));
+          const path = id.slice(OLD_FILES.length);
+          const item = scanned.find((item) => item.id === path);
+          return item ? !!item.old_files : inItem(path);
+        };
+        const kept = [...selected()].filter(stays);
         if (kept.length < selected().size) setSelected(new Set(kept));
         const ids = new Set(scanned.map((item) => item.id));
         setState((s) => {
@@ -320,7 +332,12 @@ export function createPageStore(link: HostLink) {
           s.trees[id] = tree;
         });
         const offeredHere = new Set(tree.tree ? offeredNodes(tree.tree).map((node) => node.path) : []);
-        const kept = [...selected()].filter((chosen) => !chosen.startsWith(`${id}/`) || offeredHere.has(chosen) || state.view?.scan?.items.some((item) => item.id === chosen));
+        const oldHere = new Set(tree.tree ? oldFilesNodes(tree.tree).map((node) => `${OLD_FILES}${node.path}`) : []);
+        const kept = [...selected()].filter((chosen) =>
+          chosen.startsWith(OLD_FILES)
+            ? !chosen.startsWith(`${OLD_FILES}${id}/`) || oldHere.has(chosen)
+            : !chosen.startsWith(`${id}/`) || offeredHere.has(chosen) || state.view?.scan?.items.some((item) => item.id === chosen),
+        );
         if (kept.length < selected().size) setSelected(new Set(kept));
       },
       (error) =>
@@ -379,6 +396,14 @@ export function createPageStore(link: HostLink) {
     selectedFolders: (): TreeNode[] => {
       const chosen = selected();
       return Object.values(state.trees).flatMap((tree) => (tree.tree ? offeredNodes(tree.tree).filter((node) => chosen.has(node.path)) : []));
+    },
+    /** The old files checked, of items and of folders in their trees, each with what cleaning
+     * them frees by the scan, under its selection's ID (`OLD_FILES`). */
+    selectedOldFiles: (): { id: string; private: number }[] => {
+      const chosen = selected();
+      const items = (state.view?.scan?.items ?? []).flatMap((item) => (item.old_files ? [{ id: `${OLD_FILES}${item.id}`, private: item.old_files.private }] : []));
+      const folders = Object.values(state.trees).flatMap((tree) => (tree.tree ? oldFilesNodes(tree.tree).map((node) => ({ id: `${OLD_FILES}${node.path}`, private: node.old_files!.private })) : []));
+      return [...items, ...folders].filter((one) => chosen.has(one.id));
     },
     setSelected: (ids: Set<string>) => setSelected(ids),
     /**
