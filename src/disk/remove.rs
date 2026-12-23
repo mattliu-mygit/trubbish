@@ -475,7 +475,8 @@ fn remove_one(
     }
 }
 
-/// Runs a tool's command, with `env` naming the item's path, for what it prints.
+/// Runs a tool's command, its program by the absolute path the request names, with `env` naming
+/// the item's path, for what it prints.
 fn run_tool(argv: &[String], cwd: &Path, env: Option<(&String, &Path)>) -> Result<String> {
     let (program, args) = argv.split_first().ok_or("the command is empty")?;
     let mut command = Command::new(program);

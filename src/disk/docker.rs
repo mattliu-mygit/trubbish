@@ -59,36 +59,29 @@ impl Env {
     }
 }
 
-/// Where Docker's installers put the `docker` program, for a Prompting Time started from the Dock,
-/// whose PATH is often only `/usr/bin:/bin`; `~/.orbstack/bin/docker` too, under the home folder.
-const KNOWN_PROGRAMS: &[&str] = &[
-    "/usr/local/bin/docker",
-    "/opt/homebrew/bin/docker",
-    "/Applications/Docker.app/Contents/Resources/bin/docker",
-];
-
 /// None when Docker's daemon doesn't run. The daemon is asked first, so a `docker` program
-/// missing from PATH can't make a running Docker look stopped.
+/// missing from PATH can't make a running Docker look stopped. The program is looked for as a
+/// clean's tools are (`programs.rs`), for a Prompting Time started from the Dock, whose PATH is
+/// often only `/usr/bin:/bin`.
 pub fn read(home: &Path) -> Result<Option<Docker>> {
-    let mut known: Vec<PathBuf> = vec![home.join(".orbstack/bin/docker")];
-    known.extend(KNOWN_PROGRAMS.iter().map(PathBuf::from));
-    let program = program(std::env::var_os("PATH").as_deref(), &known);
-    read_with(program.as_deref(), &Env::of_process(home))
+    read_with(
+        super::programs::find("docker", home).as_deref(),
+        &Env::of_process(home),
+        &super::programs::looked(home),
+    )
 }
 
 /// `read` with the `docker` program at `program`, None when there is none, and the environment
 /// `env`. A daemon that answers when there is no program is an error, so the containers check
 /// counts every folder a container could use as in use.
-fn read_with(program: Option<&Path>, env: &Env) -> Result<Option<Docker>> {
+fn read_with(program: Option<&Path>, env: &Env, looked: &str) -> Result<Option<Docker>> {
     let host = endpoint(env)?;
     if !answers(&host) {
         return Ok(None);
     }
     let Some(program) = program else {
         return Err(format!(
-            "Docker answers at {host}, but Trubbish can't find the docker program on PATH or in \
-             ~/.orbstack/bin, {}",
-            KNOWN_PROGRAMS.join(", ")
+            "Docker answers at {host}, but Trubbish can't find the docker program {looked}"
         ));
     };
     let docker = |args: &[&str]| {
@@ -196,16 +189,6 @@ fn answers(host: &str) -> bool {
     } else {
         true
     }
-}
-
-/// The `docker` program: the first on `path` (PATH's value), else the first of `known` there is.
-fn program(path: Option<&std::ffi::OsStr>, known: &[PathBuf]) -> Option<PathBuf> {
-    path.into_iter()
-        .flat_map(std::env::split_paths)
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .map(|folder| folder.join("docker"))
-        .chain(known.iter().cloned())
-        .find(|candidate| candidate.is_file())
 }
 
 #[derive(Deserialize)]
@@ -443,11 +426,17 @@ mod tests {
         assert!(socket.exists(), "the socket file outlives its listener");
         let config = docker_config(folder.path(), &socket);
         let (program, calls) = fake_docker(folder.path());
-        assert_eq!(read_with(Some(&program), &env(&config)).unwrap(), None);
+        assert_eq!(
+            read_with(Some(&program), &env(&config), "on PATH").unwrap(),
+            None
+        );
         assert!(!calls.exists(), "docker ran");
 
         fs::remove_file(&socket).unwrap();
-        assert_eq!(read_with(Some(&program), &env(&config)).unwrap(), None);
+        assert_eq!(
+            read_with(Some(&program), &env(&config), "on PATH").unwrap(),
+            None
+        );
         assert!(!calls.exists(), "docker ran");
     }
 
@@ -473,7 +462,7 @@ mod tests {
         let daemon = answering(&socket);
         let config = docker_config(folder.path(), &socket);
         let (program, calls) = fake_docker(folder.path());
-        let docker = read_with(Some(&program), &env(&config)).unwrap();
+        let docker = read_with(Some(&program), &env(&config), "on PATH").unwrap();
         assert_eq!(docker, Some(Docker::default()));
         assert!(daemon.join().unwrap().starts_with("GET /_ping"));
         let host = format!("unix://{}", socket.display());
@@ -483,41 +472,20 @@ mod tests {
         );
     }
 
-    /// A Docker that runs while no `docker` program is on an empty PATH or in the known places
-    /// is an error, which the containers check counts as in use, not as Docker not running.
+    /// A Docker that runs while no `docker` program is found is an error, which the containers
+    /// check counts as in use, not as Docker not running.
     #[test]
     fn a_running_daemon_without_a_program_to_ask_is_an_error() {
         let folder = short_folder();
         let socket = folder.path().join("d.sock");
         let daemon = answering(&socket);
         let config = docker_config(folder.path(), &socket);
-        let missing = [folder.path().join("nowhere/docker")];
-        let program = program(Some(std::ffi::OsStr::new("")), &missing);
-        assert_eq!(program, None);
-        let error = read_with(program.as_deref(), &env(&config)).unwrap_err();
-        assert!(error.contains("can't find the docker program"), "{error}");
+        let error = read_with(None, &env(&config), "on PATH").unwrap_err();
+        assert!(
+            error.contains("can't find the docker program on PATH"),
+            "{error}"
+        );
         assert!(daemon.join().unwrap().starts_with("GET /_ping"));
-    }
-
-    /// PATH first, then the known places, in order.
-    #[test]
-    fn the_program_is_found_on_path_then_in_the_known_places() {
-        let folder = tempfile::tempdir().unwrap();
-        let (on_path, known) = (folder.path().join("bin"), folder.path().join("orbstack"));
-        for place in [&on_path, &known] {
-            fs::create_dir_all(place).unwrap();
-            fake_docker(place);
-        }
-        let known = [folder.path().join("absent/docker"), known.join("docker")];
-        assert_eq!(
-            program(Some(on_path.as_os_str()), &known),
-            Some(on_path.join("docker"))
-        );
-        assert_eq!(
-            program(Some(std::ffi::OsStr::new("/usr/bin:/bin")), &known),
-            Some(known[1].clone())
-        );
-        assert_eq!(program(None, &known), Some(known[1].clone()));
     }
 
     #[test]

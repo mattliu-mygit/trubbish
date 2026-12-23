@@ -319,7 +319,7 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
                 in_parent,
                 env,
             } => How::Command {
-                argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+                argv: with_program(id, argv, home)?,
                 cwd: if *in_parent {
                     path.parent().unwrap_or(home).to_owned()
                 } else {
@@ -360,7 +360,7 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
                 }
             }
             Remove::Docker(argv) => {
-                let mut argv: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+                let mut argv = with_program(id, argv, home)?;
                 if !matches!(kind.matches, kinds::Match::DockerBuildCache) {
                     argv.push(docker_name(id).to_owned());
                 }
@@ -388,6 +388,29 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
         })
     });
     Ok(Request { date, items })
+}
+
+/// `argv` with its program found (`disk::programs`) and named by its absolute path, so the remover
+/// runs it whatever PATH `trubbish run` has and the confirmation shows which program runs; refuses
+/// the item when the program is nowhere Trubbish looks.
+fn with_program(id: &str, argv: &[&str], home: &Path) -> Result<Vec<String>> {
+    let (name, args) = argv
+        .split_first()
+        .expect("a kind's command names its program");
+    let program = disk::programs::find(name, home).ok_or_else(|| {
+        format!(
+            "{id} goes by `{}`, but Trubbish can't find {name} {}; install it, or clean it yourself",
+            argv.join(" "),
+            disk::programs::looked(home)
+        )
+    })?;
+    let program = program
+        .to_str()
+        .ok_or_else(|| format!("{} isn't UTF-8", program.display()))?
+        .to_owned();
+    Ok(std::iter::once(program)
+        .chain(args.iter().map(|arg| (*arg).to_owned()))
+        .collect())
 }
 
 /// The text Prompting Time shows, which the fingerprint covers: every field of the request.

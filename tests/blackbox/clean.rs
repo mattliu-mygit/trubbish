@@ -618,3 +618,71 @@ fn a_newline_in_a_name_stays_on_its_line() {
         "{text}"
     );
 }
+
+/// A tool that isn't on PATH, as a Prompting Time started from the Dock gives `/usr/bin:/bin`,
+/// is found where its installer puts it, here cargo in `~/.cargo/bin`, and the confirmation names
+/// it by that path.
+#[test]
+fn a_tool_off_path_is_found_where_its_installer_puts_it() {
+    let trubbish = Trubbish::new();
+    let project = trubbish.home.join("app");
+    fs::create_dir_all(project.join("target/debug")).unwrap();
+    fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
+    fs::write(project.join("target/debug/app"), "x").unwrap();
+    let bin = trubbish.home.join(".cargo/bin");
+    fs::create_dir_all(&bin).unwrap();
+    // Cleans what CARGO_TARGET_DIR names, as `cargo clean` does.
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\n[ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    trubbish.disk(
+        400 * GIB,
+        json!([
+            {"path": "~/app", "kind": "folder"},
+            {"path": "~/app/Cargo.toml", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/app/target", "kind": "folder"},
+            {"path": "~/app/target/build", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
+        ]),
+    );
+    let _running = scanned(&trubbish, false);
+    let id = project.join("target").display().to_string();
+    let text = confirm(&trubbish, &[&id]);
+    assert!(
+        text.contains(&format!("by `{} clean` in", cargo.display())),
+        "{text}"
+    );
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    assert!(!Path::new(&id).exists());
+    assert!(project.join("Cargo.toml").exists());
+}
+
+/// An item whose tool is nowhere Trubbish looks is refused before the confirmation, naming it.
+#[test]
+fn an_item_whose_tool_is_missing_is_refused_naming_it() {
+    let trubbish = Trubbish::new();
+    fs::create_dir_all(trubbish.home.join(".cache/go-build/00")).unwrap();
+    trubbish.disk(
+        400 * GIB,
+        json!([
+            {"path": "~/.cache", "kind": "folder"},
+            {"path": "~/.cache/go-build", "kind": "folder"},
+            {"path": "~/.cache/go-build/00", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
+        ]),
+    );
+    let _running = scanned(&trubbish, false);
+    let id = trubbish.path("~/.cache/go-build");
+    let error = trubbish.refused(&["clean", &id, "--print"]);
+    assert!(
+        error.contains("goes by `go clean -cache`, but Trubbish can't find go on PATH or in"),
+        "{error}"
+    );
+}

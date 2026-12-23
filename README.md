@@ -142,7 +142,11 @@ items first, through a remover that can write only in them:
 - **How each goes.** What a tool manages goes by its own command, with the tool's folder setting
   pointed at the item: `cargo clean` (`CARGO_TARGET_DIR`), `uv cache clean` (`UV_CACHE_DIR`), `go
   clean -cache` (`GOCACHE`) and `-modcache` (`GOMODCACHE`), `docker volume rm`, `docker image rm`,
-  and `docker builder prune --all --force`. Other build output and caches, Homebrew's downloads
+  and `docker builder prune --all --force`. Prompting Time started from the Dock gives plugins a
+  PATH of only `/usr/bin:/bin`, so after PATH Trubbish looks for each tool in `~/.cargo/bin`,
+  `/opt/homebrew/opt/rustup/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`,
+  `/usr/local/go/bin`, `~/.orbstack/bin`, and Docker Desktop's; the confirmation names the program
+  it found, and an item whose tool it can't find isn't cleaned. Other build output and caches, Homebrew's downloads
   among them, are deleted file by file. What holds your work and isn't a worktree, such as old
   transcripts or a repository, moves to the Trash (`~/.Trash`; on Linux the freedesktop.org Trash),
   so its space comes back once you empty the Trash.

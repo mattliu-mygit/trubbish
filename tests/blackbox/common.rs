@@ -128,6 +128,8 @@ impl Trubbish {
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("TRUBBISH_TEST_DISK", self.root.join("disk.json"))
+            // A clean's tools are found on PATH, in the home folder, and here, never the machine's.
+            .env("TRUBBISH_TEST_PROGRAMS", self.root.join("programs"))
             .env_remove("PROMPTING_TIME_PROGRESS")
             // The Linux Trash is then in the home folder (`disk::trash_folder`).
             .env_remove("XDG_DATA_HOME")

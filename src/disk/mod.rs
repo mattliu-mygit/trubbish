@@ -16,6 +16,7 @@ mod docker;
 mod fake;
 mod git;
 mod processes;
+pub mod programs;
 mod remove;
 mod sandbox;
 
