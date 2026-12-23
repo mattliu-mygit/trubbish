@@ -1,10 +1,32 @@
 import { createSignal, createStore } from "solid-js";
 import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
-import type { CleanProgressResponse, Cleaning, Item, ViewResponse } from "./api.gen";
+import type { ChatReply } from "solid-ditto/chat";
+import type { ChatResponse, CleanProgressResponse, Cleaning, Item, ItemView, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
 
 /** The views of the items, filters over one list (Items.tsx). */
-export type View = "can_be_deleted" | "check_first" | "unused" | "temporary" | "in_use";
+export type View = ItemView;
+
+/** How long rows Add to selection checked stay highlighted. */
+export const HIGHLIGHT_MS = 4000;
+
+/** The item IDs a proposal's target names, `select:` and a JSON array of them; null for any
+ * other target. */
+export function proposedIds(target: string): string[] | null {
+  if (!target.startsWith("select:")) return null;
+  try {
+    const ids: unknown = JSON.parse(target.slice("select:".length));
+    return Array.isArray(ids) && ids.every((id) => typeof id === "string") ? ids : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The arguments of chat-answer for `reply` to `request`. */
+export function answerArgs(request: string, reply: ChatReply): string[] {
+  const answer = "option" in reply ? ["--option", reply.option, ...(reply.guidance ? ["--guide", reply.guidance] : [])] : reply.answers.flatMap((text) => ["--answer", text]);
+  return ["--request", request, ...answer];
+}
 
 export interface PageState {
   /** The newest scan and whether Trubbish runs, or null until first read. */
@@ -24,6 +46,12 @@ export interface PageState {
   current: string | null;
   /** The clean under way, or the last one until its summary is dismissed; null when none. */
   cleaning: Cleaning | null;
+  /** The chat the page shows, or null until first read. */
+  chat: ChatResponse | null;
+  /** Why the last chat action failed, or null. */
+  chatError: string | null;
+  /** The items Add to selection just checked, highlighted for a moment. */
+  highlighted: string[];
 }
 
 /** The most items one clean takes: Prompting Time passes a page's call at most 64 arguments. */
@@ -44,23 +72,72 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [] });
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   let started = 0;
   let shown = 0;
   let cleaningStarted = 0;
   let cleaningShown = 0;
+  let chatStarted = 0;
+  let chatShown = 0;
+  /** The agent's last view change the page has seen, so each one switches the list once; the one
+   * the first read finds is from before the page opened. */
+  let agentViewSeen: string | null | undefined = undefined;
+  let unhighlight: ReturnType<typeof setTimeout> | undefined;
 
-  /** Reads what changed: only the clean's progress when that is all, so a clean's frequent
-   * progress doesn't read the whole scan again each time. */
+  /** Reads what changed: the clean's progress and the chat each on their own, so neither's
+   * frequent changes read the whole scan again each time. */
   const host = connectHost(link, {
     changed: (files) => {
-      const cleanOnly = files !== null && files.length > 0 && files.every((file) => file.startsWith("clean/"));
-      if (!cleanOnly) read();
-      if (files === null || files.some((file) => file.startsWith("clean/"))) readCleaning();
+      const isClean = (file: string) => file.startsWith("clean/");
+      const isChat = (file: string) => file === "chat" || file.startsWith("chats/");
+      if (files === null || files.length === 0 || files.some((file) => !isClean(file) && !isChat(file))) read();
+      if (files === null || files.some(isClean)) readCleaning();
+      if (files === null || files.some(isChat)) readChat();
     },
   });
+
+  /** Shows a chat action's answer, the chat it prints, unless a newer one is shown. */
+  function showChat(number: number, chat: ChatResponse) {
+    if (number < chatShown) return;
+    chatShown = number;
+    setState((s) => {
+      s.chat = chat;
+    });
+  }
+
+  function readChat() {
+    const number = ++chatStarted;
+    (host.call("chat-read") as Promise<ChatResponse>).then(
+      (chat) => showChat(number, chat),
+      (error) =>
+        setState((s) => {
+          s.chatError = message(error);
+        }),
+    );
+  }
+
+  /** Runs the chat action `action`, which prints the chat. An answer goes through Prompting
+   * Time's confirmation; a cancelled one changes nothing. */
+  async function chatAct(action: string, args: string[] = []) {
+    const number = ++chatStarted;
+    const item = state.chat?.chat_id;
+    const withItem = item && action !== "chat-send" ? ["--item", item, ...args] : args;
+    setState((s) => {
+      s.chatError = null;
+    });
+    try {
+      const printed = await host.call(action, withItem);
+      if (action === "chat-answer") readChat();
+      else showChat(number, printed as ChatResponse);
+    } catch (error) {
+      if (error instanceof CallError && error.failure.stage === "cancelled") return;
+      setState((s) => {
+        s.chatError = message(error);
+      });
+    }
+  }
 
   function readCleaning() {
     const number = ++cleaningStarted;
@@ -88,10 +165,14 @@ export function createPageStore(link: HostLink) {
       (view) => {
         if (number < shown) return;
         shown = number;
+        const agentView = view.agent_view;
         setState((s) => {
           s.view = view;
           s.loadError = null;
+          // The agent's filter_view switches the list once, when it changes after the page opened.
+          if (agentView && agentViewSeen !== undefined && agentView.at !== agentViewSeen) s.itemView = agentView.view;
         });
+        agentViewSeen = agentView?.at ?? null;
         // An item the newest scan no longer offers, gone or now in use, can't stay selected.
         const still = new Set((view.scan?.items ?? []).filter(offered).map((item) => item.id));
         const kept = [...selected()].filter((id) => still.has(id));
@@ -177,6 +258,44 @@ export function createPageStore(link: HostLink) {
     stopClean: () => act("Stopping once this item is done…", () => host.call("clean-stop").then(readCleaning)),
     /** Clears a finished clean's summary. */
     dismissClean: () => act("Dismissing…", () => host.call("clean-dismiss").then(readCleaning)),
+    /**
+     * Add to selection on the agent's proposal: checks each of `ids` the newest scan offers for
+     * cleaning, keeping what was checked, highlights their rows for a moment, and shows a view
+     * that has them all when the one shown doesn't. Returns how many it checked.
+     */
+    addToSelection: (ids: string[]) => {
+      const offeredNow = (state.view?.scan?.items ?? []).filter((item) => offered(item) && ids.includes(item.id));
+      if (offeredNow.length === 0) return 0;
+      setSelected(new Set([...selected(), ...offeredNow.map((item) => item.id)]));
+      clearTimeout(unhighlight);
+      setState((s) => {
+        s.highlighted = offeredNow.map((item) => item.id);
+        const shownNow = VIEWS.find((view) => view.value === s.itemView)?.shows;
+        if (!offeredNow.every((item) => shownNow?.(item))) {
+          const verdicts = new Set(offeredNow.map((item) => item.verdict.is));
+          s.itemView = verdicts.size > 1 ? "unused" : (offeredNow[0].verdict.is as View);
+        }
+      });
+      unhighlight = setTimeout(
+        () =>
+          setState((s) => {
+            s.highlighted = [];
+          }),
+        HIGHLIGHT_MS,
+      );
+      return offeredNow.length;
+    },
+    /** The chat's actions, which AgentChat calls; each prints the chat, which the page shows. */
+    chat: {
+      send: (text: string) => chatAct("chat-send", state.chat?.chat_id ? ["--item", state.chat.chat_id, text] : [text]),
+      newChat: (text: string) => chatAct("chat-send", ["--new", text]),
+      steer: (message: { text: string } | { queued: string }) => chatAct("chat-steer", "text" in message ? [message.text] : ["--queue", message.queued]),
+      stop: () => chatAct("chat-stop"),
+      answer: (request: string, reply: ChatReply) => chatAct("chat-answer", answerArgs(request, reply)),
+      queueEdit: (id: string, text: string) => chatAct("chat-queue-edit", ["--queue", id, text]),
+      queueRemove: (id: string) => chatAct("chat-queue-remove", ["--queue", id]),
+      queueResume: () => chatAct("chat-queue-resume"),
+    },
     /** Asks the running Trubbish to scan now; the new scan shows once its file is written. */
     scanNow: () => act("Asking Trubbish to scan…", () => host.call("scan-now")),
     /** Asks Prompting Time to start Trubbish, which scans as it starts. */
@@ -186,7 +305,11 @@ export function createPageStore(link: HostLink) {
       host.ready();
       read();
       readCleaning();
+      readChat();
     },
-    dispose: () => host.close(),
+    dispose: () => {
+      clearTimeout(unhighlight);
+      host.close();
+    },
   };
 }

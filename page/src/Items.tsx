@@ -127,7 +127,7 @@ function Row(props: { store: PageStore; item: Item }) {
   const open = () => props.store.state.openItem === props.item.id;
   const [why, setWhy] = createSignal("");
   return (
-    <div class="t-item">
+    <div class="t-item" data-suggested={props.store.state.highlighted.includes(props.item.id) ? "" : undefined}>
       <ListRow
         icon={<span class="t-file" />}
         title={props.item.name}

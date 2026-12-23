@@ -1,6 +1,6 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { Cleaning, CleaningItem, ViewResponse } from "./api.gen";
+import type { ChatResponse, Cleaning, CleaningItem, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime } from "./format";
 import { renderWithFakeHost } from "./test/host";
@@ -8,9 +8,11 @@ import { renderWithFakeHost } from "./test/host";
 /** A fake Trubbish whose `view` answers `views.current` and `clean-progress` `cleaning`, counting
  * its calls and keeping the arguments of each keep, unkeep, and clean. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, chat: null } as ChatResponse, sent: [] as string[][] };
   const actions = {
     view: () => (fake.views++, fake.current),
+    "chat-read": () => fake.chat,
+    "chat-send": (args: string[]) => (fake.sent.push(args), fake.chat),
     "clean-progress": () => ({ cleaning: fake.cleaning }),
     clean: (args: string[]) => (fake.cleaned.push(args), "Trubbish is cleaning."),
     "clean-stop": () => (fake.stops++, "Trubbish stops cleaning once the item it's on is done."),
@@ -431,5 +433,77 @@ describe("the disk map", () => {
     fireEvent.click(within(items).getByRole("checkbox", { name: "/home/me/repos/app/target" }));
     fireEvent.click(await tile(container, "app-merged"));
     await waitFor(() => expect(items.querySelector(".pt-selectable-summary")?.textContent).toBe("1 selected · frees 150 GiB · 1 not shown"));
+  });
+});
+
+describe("the chat", () => {
+  const target = "/home/me/repos/app/target";
+  const merged = "/home/me/repos/app-merged";
+  /** A chat whose agent proposed `ids` for cleaning. */
+  const proposing = (ids: string[]): ChatResponse => ({
+    format: 1,
+    chat_id: "0123456789abcdef0123456789abcdef",
+    ai: "Claude Code",
+    chat: {
+      format: 1,
+      id: "0123456789abcdef0123456789abcdef",
+      status: "idle",
+      items: [
+        { kind: "user", id: "u1", text: "I need 100 GiB", at: 1 },
+        { kind: "proposal", id: "p1", title: "Free 153 GiB", body: "Build output nothing uses, and a merged worktree.", target: `select:${JSON.stringify(ids)}` },
+      ],
+      queue: [],
+      queue_held: false,
+    },
+  });
+  const region = (container: HTMLElement) => within(container).getByRole("region", { name: "Items" });
+  const selection = (container: HTMLElement) => region(container).querySelector(".pt-selectable-summary")?.textContent;
+
+  it("sends a message to the chat", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    const composer = container.querySelector(".t-chat textarea") as HTMLTextAreaElement;
+    fireEvent.input(composer, { target: { value: "I need 100 GiB" } });
+    const send = container.querySelector(".t-chat button[type=submit]") as HTMLButtonElement;
+    await waitFor(() => expect(send).not.toBeDisabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(fake.sent).toEqual([["I need 100 GiB"]]));
+  });
+
+  it("Add to selection checks the proposed rows, highlights them, and shows a view that has them all", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.chat = proposing([target, merged, "/home/me/gone"]);
+    const { container } = renderWithFakeHost({ actions });
+    const card = await within(container).findByRole("region", { name: "Free 153 GiB" });
+    expect(card.textContent).toContain(`Suggested: ${target} 150 GiB · ${merged} 3.0 GiB · 1 not offered by the newest scan`);
+    expect(within(card).queryByRole("button", { name: /Clean/ })).toBeNull();
+    expect(selection(container)).toBe("0 selected");
+    fireEvent.click(within(card).getByRole("button", { name: "Add to selection" }));
+    // One is Can be deleted and one Check first, so the list shows Unused, which has both.
+    await waitFor(() => expect(selection(container)).toBe("2 selected · frees 153 GiB"));
+    expect((within(region(container)).getByLabelText("Show") as HTMLSelectElement).value).toBe("unused");
+    expect(within(region(container)).getByRole("checkbox", { name: target })).toBeChecked();
+    expect(within(region(container)).getByRole("checkbox", { name: merged })).toBeChecked();
+    expect(within(region(container)).getByRole("checkbox", { name: "Docker volume aaaa" })).not.toBeChecked();
+    expect(region(container).querySelectorAll(".t-item[data-suggested]")).toHaveLength(2);
+    expect(card.textContent).toContain("Checked 2 items in the list");
+  });
+
+  it("the agent's filter_view switches the list once, not a view from before the page opened", async () => {
+    const before = { view: "in_use" as const, at: "2026-12-23T09:00:00Z" };
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items }), { agent_view: before }));
+    const { host, container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    const shown = () => (within(region(container)).getByLabelText("Show") as HTMLSelectElement).value;
+    expect(shown()).toBe("can_be_deleted");
+    fake.current = viewOf(scanOf([home], { items }), { agent_view: { view: "check_first", at: "2026-12-23T10:00:00Z" } });
+    host.send({ type: "changed", files: ["agent-view.json"] });
+    await waitFor(() => expect(shown()).toBe("check_first"));
+    // Matt switches back; the same agent view doesn't switch it again.
+    fireEvent.change(within(region(container)).getByLabelText("Show"), { target: { value: "temporary" } });
+    host.send({ type: "changed", files: ["scans/x.json"] });
+    await waitFor(() => expect(fake.views).toBeGreaterThan(2));
+    expect(shown()).toBe("temporary");
   });
 });

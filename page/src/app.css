@@ -32,8 +32,68 @@ ul {
   list-style: none;
 }
 
+/* The page's content, with the chat beside it on a wide pane and under it on a narrow one. */
+.t-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
+  block-size: 100%;
+}
+
+@media (max-width: 56rem) {
+  .t-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.t-chat {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  gap: var(--s-space-8);
+  position: sticky;
+  inset-block-start: 0;
+  block-size: 100vh;
+  padding: var(--s-space-12) var(--s-space-16);
+  border-inline-start: 1px solid var(--s-border);
+}
+
+@media (max-width: 56rem) {
+  .t-chat {
+    position: static;
+    block-size: 36rem;
+    border-inline-start: none;
+    border-block-start: 1px solid var(--s-border);
+  }
+}
+
+/* The agent's suggestion card: the items it names and Add to selection, no Clean of its own. */
+.t-proposal {
+  display: grid;
+  gap: var(--s-space-4);
+  padding: var(--s-space-8);
+  border: 1px solid var(--s-border);
+}
+
+.t-proposal h4 {
+  margin: 0;
+}
+
+.t-proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-space-8);
+}
+
+/* The rows Add to selection just checked, marked for a moment. */
+.t-item[data-suggested] {
+  box-shadow: inset 3px 0 0 var(--s-primary);
+  background: var(--s-accent-muted);
+}
+
 .t-page {
   box-sizing: border-box;
+  inline-size: 100%;
   display: grid;
   gap: var(--s-space-16);
   max-inline-size: var(--s-content-max);

@@ -1,4 +1,5 @@
 import { flush, Show } from "solid-js";
+import { Chat } from "./Chat";
 import { DiskMap } from "./DiskMap";
 import { Items } from "./Items";
 import { Sizes } from "./Sizes";
@@ -6,7 +7,7 @@ import type { PageStore } from "./store";
 import { Summary } from "./Summary";
 
 /** Trubbish's page: the summary, the disk map, the items Trubbish recognized by view, then what
- * uses the disk folder by folder. */
+ * uses the disk folder by folder; and beside them the chat with Trubbish's agent. */
 export function App(props: { store: PageStore }) {
   let page: HTMLElement | undefined;
 
@@ -22,30 +23,33 @@ export function App(props: { store: PageStore }) {
   };
 
   return (
-    <main class="t-page" ref={(element: HTMLElement) => (page = element)}>
-      <Show when={props.store.state.loadError}>
-        {(error) => (
-          <p class="t-error" role="alert">
-            {error()}
-          </p>
-        )}
-      </Show>
-      <Show when={props.store.state.view} fallback={<p class="t-quiet">Reading Trubbish's newest scan…</p>}>
-        {(view) => (
-          <>
-            <Summary store={props.store} view={view()} />
-            <Show when={view().scan}>
-              {(scan) => (
-                <>
-                  <DiskMap scan={scan()} current={props.store.state.current} cleaning={props.store.state.cleaning} onSelect={find} />
-                  <Items store={props.store} items={scan().items} />
-                  <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
-                </>
-              )}
-            </Show>
-          </>
-        )}
-      </Show>
-    </main>
+    <div class="t-layout">
+      <main class="t-page" ref={(element: HTMLElement) => (page = element)}>
+        <Show when={props.store.state.loadError}>
+          {(error) => (
+            <p class="t-error" role="alert">
+              {error()}
+            </p>
+          )}
+        </Show>
+        <Show when={props.store.state.view} fallback={<p class="t-quiet">Reading Trubbish's newest scan…</p>}>
+          {(view) => (
+            <>
+              <Summary store={props.store} view={view()} />
+              <Show when={view().scan}>
+                {(scan) => (
+                  <>
+                    <DiskMap scan={scan()} current={props.store.state.current} cleaning={props.store.state.cleaning} onSelect={find} />
+                    <Items store={props.store} items={scan().items} />
+                    <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
+                  </>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
+      </main>
+      <Chat store={props.store} />
+    </div>
   );
 }
