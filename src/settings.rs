@@ -33,7 +33,25 @@ impl Default for Settings {
     }
 }
 
-/// `values` once the schema has accepted them.
+/// `value`, or an integer when it is a number with no fraction, such as `100.0`. JSON Schema counts
+/// `100.0` as an integer, so the schema accepts it, and serde_json's `as_u64` doesn't; every value
+/// read from the file or a save passes through here, so the two agree.
+fn whole(value: Value) -> Value {
+    match value.as_f64() {
+        Some(number)
+            if !value.is_i64()
+                && !value.is_u64()
+                && number.fract() == 0.0
+                && number.abs() < 9.0e15 =>
+        {
+            Value::from(number as i64)
+        }
+        _ => value,
+    }
+}
+
+/// `values` once the schema has accepted them, so each integer setting is a whole number in its
+/// range (`whole` made a `100.0` one).
 fn from_values(values: &Map<String, Value>) -> Settings {
     let mib = values["smallest_mib"]
         .as_u64()
@@ -106,7 +124,7 @@ fn values(document: Option<&DocumentMut>) -> Map<String, Value> {
     for (key, item) in document.into_iter().flat_map(DocumentMut::iter) {
         let value = match item.as_value() {
             Some(toml_edit::Value::Integer(number)) => Value::from(*number.value()),
-            Some(toml_edit::Value::Float(number)) => Value::from(*number.value()),
+            Some(toml_edit::Value::Float(number)) => whole(Value::from(*number.value())),
             Some(toml_edit::Value::String(text)) => Value::from(text.value().as_str()),
             Some(toml_edit::Value::Boolean(flag)) => Value::from(*flag.value()),
             _ => Value::Null,
@@ -144,6 +162,10 @@ pub fn save(state: &Path, changes_json: &str) -> Result<Value> {
     let Value::Object(changes) = changes else {
         return Err("the settings must be one JSON object".into());
     };
+    let changes: Map<String, Value> = changes
+        .into_iter()
+        .map(|(key, value)| (key, whole(value)))
+        .collect();
     check(&changes, "the settings")?;
     let path = state.join(state::SETTINGS);
     let existing = document(&path)?;
@@ -183,4 +205,42 @@ fn set(document: &mut DocumentMut, key: &str, value: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file or a save may write an integer setting as a number with no fraction, which the
+    /// schema accepts; it reads as that integer.
+    #[test]
+    fn an_integer_written_with_a_zero_fraction_reads_as_that_integer() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path();
+        fs::write(
+            state.join(state::SETTINGS),
+            "smallest_mib = 100.0\nrecent_hours = 48.0\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load(state).unwrap(),
+            Settings {
+                smallest: 100 << 20,
+                recent_hours: 48
+            }
+        );
+        assert_eq!(
+            read(state).unwrap(),
+            serde_json::json!({"smallest_mib": 100, "recent_hours": 48})
+        );
+
+        let saved = save(state, r#"{"recent_hours": 12.0}"#).unwrap();
+        assert_eq!(saved["recent_hours"], 12);
+        assert_eq!(load(state).unwrap().recent_hours, 12);
+
+        let refused = save(state, r#"{"recent_hours": 12.5}"#).unwrap_err();
+        assert!(refused.contains("recent_hours"), "{refused}");
+        fs::write(state.join(state::SETTINGS), "smallest_mib = 100.5\n").unwrap();
+        assert!(load(state).is_err());
+    }
 }

@@ -32,3 +32,20 @@ fn settings_save_check_and_apply_to_the_next_scan() {
     assert_eq!(scan["smallest"], 16 * MIB);
     assert_eq!(scan["roots"][0]["children"][0]["name"], "small.bin");
 }
+
+/// `smallest_mib = 100.0` fits the schema, which counts 100.0 as an integer; `status` and a scan
+/// read it as 100.
+#[test]
+fn a_setting_written_as_100_point_0_works() {
+    let trubbish = Trubbish::new();
+    std::fs::create_dir_all(&trubbish.state).unwrap();
+    std::fs::write(
+        trubbish.state.join("settings.toml"),
+        "smallest_mib = 100.0\n",
+    )
+    .unwrap();
+    let status = trubbish.checked_status();
+    assert_eq!(status["blockers"], json!([]), "{status}");
+    let scan = trubbish.scan_once();
+    assert_eq!(scan["smallest"], 100 * MIB);
+}
