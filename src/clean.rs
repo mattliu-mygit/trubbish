@@ -664,12 +664,23 @@ pub fn render(request: &Request) -> String {
 }
 
 /// `text` as the confirmation shows it: each control character, such as a newline in a folder's
-/// name, and each character that reorders text (bidirectional overrides and isolates) written as
-/// an escape such as `\n` or `\u{202e}`, so a name can't add lines or turn text around.
+/// name, each line or paragraph separator, each character that reorders text (bidirectional
+/// marks, overrides, and isolates), and each invisible format character (zero-width ones and the
+/// byte-order mark) written as an escape such as `\n` or `\u{202e}`, so a name can't add lines,
+/// turn text around, or hide characters.
 fn shown(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{feff}'
+                )
+            {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -984,6 +995,11 @@ mod tests {
     fn shown_escapes_control_and_reordering_characters_only() {
         assert_eq!(shown("a\nb\tc"), "a\\nb\\tc");
         assert_eq!(shown("evil\u{202e}txt.exe"), "evil\\u{202e}txt.exe");
+        assert_eq!(shown("a\u{2028}b\u{2029}c"), "a\\u{2028}b\\u{2029}c");
+        assert_eq!(
+            shown("a\u{200b}\u{feff}\u{061c}b"),
+            "a\\u{200b}\\u{feff}\\u{61c}b"
+        );
         assert_eq!(shown("café · 2.0 GiB"), "café · 2.0 GiB");
     }
 }
