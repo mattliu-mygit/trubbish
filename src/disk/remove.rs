@@ -1,7 +1,8 @@
 //! The remover: `trubbish remove <request>`, which `Disk::remove` starts in a sandbox made for one
 //! confirmed clean (`sandbox.rs`), and which deletes nothing else.
 //!
-//! It reads the confirmed request itself and checks its fingerprint (`Confirmed::reread`), then for
+//! It reads the confirmed request itself and checks its fingerprint and that each item goes as its
+//! kind in the kinds table says (`Confirmed::reread`), then for
 //! each item, in order, until `clean-stop` asks it to stop:
 //!
 //! - refuses the places Trubbish never deletes from (`protected`);
@@ -226,8 +227,8 @@ pub fn child(file: &Path) -> Result<()> {
             "a chat's agent started this; only a clean you confirm removes anything".into(),
         );
     }
-    let confirmed = Confirmed::reread(file)?;
     let home = run::home()?;
+    let confirmed = Confirmed::reread(file, &home)?;
     sandbox::enter(&confirmed.request, &home)?;
     let state = state::dir()?;
     let stop = state.join(clean::FOLDER).join(clean::STOP);

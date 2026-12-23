@@ -130,6 +130,11 @@ items first, through a remover that can write only in them:
   items, a worktree's folder in its repository's `.git` and its archive folder, the Trash, and for
   Docker's commands buildx's state in `~/.docker/buildx`. Where neither exists, Trubbish cleans
   nothing and says why.
+- **Only as its kind says.** The remover and the clean read the request file again and refuse it
+  unless each item is still what the kinds table recognizes and goes exactly as its kind says: the
+  same command and folder, the Trash, the worktree's own folder in its `.git`, and an archive
+  folder for the day. The fingerprint is the text's own hash, so this, not the file, decides what
+  runs and what the sandbox lets the remover write.
 - **Checked again.** Just before an item goes, the remover runs its checks again on the machine as
   it is then, and skips one something uses, such as **skipped …/target: cargo (process 41) works in
   its project**. It opens each item from `/` without following a link, and leaves it unless it is

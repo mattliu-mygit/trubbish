@@ -390,6 +390,48 @@ pub fn by_id(id: &str) -> Option<&'static Kind> {
 }
 
 impl Kind {
+    /// Whether this kind recognizes the item `id` on the machine as it is now, as a scan would:
+    /// a folder's name and the markers beside or in it, its place in the home folder, or a
+    /// Docker ID's form.
+    pub fn fits(&self, id: &str, home: &Path) -> bool {
+        let path = Path::new(id);
+        let marked = |folder: &Path, markers: Markers| {
+            [
+                (Markers::CARGO_TOML, "Cargo.toml", false),
+                (Markers::PACKAGE_JSON, "package.json", false),
+                (Markers::GIT_FILE, ".git", false),
+                (Markers::GIT_FOLDER, ".git", true),
+            ]
+            .iter()
+            .filter(|(marker, ..)| markers.has(*marker))
+            .all(|(_, name, folder_wanted)| {
+                std::fs::symlink_metadata(folder.join(name)).is_ok_and(|metadata| {
+                    if *folder_wanted {
+                        metadata.is_dir()
+                    } else {
+                        metadata.is_file()
+                    }
+                })
+            })
+        };
+        match &self.matches {
+            Match::Dir { name, beside } => {
+                path.file_name().is_some_and(|own| own == *name)
+                    && path.parent().is_some_and(|parent| marked(parent, *beside))
+            }
+            Match::GitWorktree => id.starts_with('/') && marked(path, Markers::GIT_FILE),
+            Match::GitClone => id.starts_with('/') && marked(path, Markers::GIT_FOLDER),
+            Match::Home(patterns) => path
+                .strip_prefix(home)
+                .is_ok_and(|relative| patterns.iter().any(|pattern| fits(relative, pattern))),
+            Match::DockerVolume { anonymous } => id
+                .strip_prefix("docker:volume:")
+                .is_some_and(|name| anonymous_volume(name) == *anonymous),
+            Match::DockerImage => id.starts_with("docker:image:"),
+            Match::DockerBuildCache => id == "docker:build-cache",
+        }
+    }
+
     pub fn is_checkout(&self) -> bool {
         matches!(self.matches, Match::GitWorktree | Match::GitClone)
     }

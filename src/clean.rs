@@ -137,8 +137,10 @@ struct Saved {
 
 impl Confirmed {
     /// The confirmed request saved at `file`, if its text, rendered again, has the fingerprint
-    /// saved with it, which is the one Matt confirmed.
-    pub fn reread(file: &Path) -> Result<Confirmed> {
+    /// saved with it, which is the one Matt confirmed, and each item is what the kinds table says
+    /// and goes as its kind says (`check`): the fingerprint is the text's own hash, so the file
+    /// alone can't be trusted to choose a command or a folder the sandbox lets the remover write.
+    pub fn reread(file: &Path, home: &Path) -> Result<Confirmed> {
         let text = fs::read_to_string(file).map_err(|error| {
             format!(
                 "can't read the confirmed request {}: {error}",
@@ -152,6 +154,14 @@ impl Confirmed {
                 "{} isn't the request you confirmed: its fingerprint doesn't match, so nothing is cleaned",
                 file.display()
             ));
+        }
+        for planned in &saved.request.items {
+            check(planned, &saved.request.date, home).map_err(|why| {
+                format!(
+                    "{} isn't a request Trubbish makes, so nothing is cleaned: {why}",
+                    file.display()
+                )
+            })?;
         }
         Ok(Confirmed {
             request: saved.request,
@@ -396,6 +406,96 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
         })
     });
     Ok(Request { date, items })
+}
+
+/// Whether `planned` is what `plan` makes for its ID: its kind recognizes it (`Kind::fits`), a
+/// folder is outside the protected places and has its identity, and its `How` is its kind's, with
+/// the same command (its program one `disk::programs` could have found), folder, Trash, worktree
+/// folder in the main `.git`, and an archive folder for this day.
+fn check(planned: &Planned, date: &str, home: &Path) -> Result<()> {
+    let kind = kinds::by_id(&planned.kind)
+        .ok_or_else(|| format!("no kind is {}", shown(&planned.kind)))?;
+    let id = &planned.id;
+    // The first kind that fits, as a scan recognizes it.
+    if kinds::KINDS
+        .iter()
+        .find(|kind| kind.fits(id, home))
+        .map(|kind| kind.id)
+        != Some(kind.id)
+    {
+        return Err(format!("{} isn't {}", shown(id), kind.label));
+    }
+    let path = Path::new(id);
+    if id.starts_with('/') {
+        if let Some(why) = disk::protected(path, home) {
+            return Err(format!("{}: {why}", shown(id)));
+        }
+        if planned.identity.is_none() {
+            return Err(format!("{} has no device and inode", shown(id)));
+        }
+    }
+    let program = |got: &[String], wanted: &[&str]| {
+        let (name, args) = wanted
+            .split_first()
+            .expect("a kind's command names its program");
+        got.len() == wanted.len()
+            && got[1..].iter().zip(args).all(|(got, wanted)| got == wanted)
+            && disk::programs::candidates(
+                name,
+                std::env::var_os("PATH").as_deref(),
+                &disk::programs::known_folders(home),
+            )
+            .contains(&PathBuf::from(&got[0]))
+    };
+    let fits = match (&kind.remove, &planned.how) {
+        (
+            Remove::Command {
+                argv,
+                in_parent,
+                env,
+            },
+            How::Command {
+                argv: got,
+                cwd,
+                env: got_env,
+            },
+        ) => {
+            let folder = if *in_parent {
+                path.parent().unwrap_or(home)
+            } else {
+                home
+            };
+            program(got, argv) && cwd == folder && got_env == env
+        }
+        (Remove::Rm, How::Rm) => true,
+        (Remove::Trash, How::Trash { trash }) => *trash == disk::trash_folder(home),
+        (Remove::SaveThenRemoveWorktree, How::Worktree { admin, archive, .. }) => {
+            let day = date.len() == 10
+                && date.bytes().enumerate().all(|(at, byte)| {
+                    if at == 4 || at == 7 {
+                        byte == b'-'
+                    } else {
+                        byte.is_ascii_digit()
+                    }
+                });
+            day && archive.parent() == Some(&home.join("archive/trubbish").join(date))
+                && archive.file_name().is_some()
+                && disk::worktree_admin(path).is_ok_and(|real| real == *admin)
+        }
+        (Remove::Docker(argv), How::Docker { argv: got }) => {
+            let mut wanted = argv.to_vec();
+            if !matches!(kind.matches, kinds::Match::DockerBuildCache) {
+                wanted.push(docker_name(id));
+            }
+            program(got, &wanted)
+        }
+        _ => false,
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(format!("{} doesn't go as a {} goes", shown(id), kind.label))
+    }
 }
 
 /// `argv` with its program found (`disk::programs`) and named by its absolute path, so the remover
@@ -643,7 +743,7 @@ pub fn work(state: &Path, home: &Path) {
         problem: None,
         items: Vec::new(),
     };
-    let result = Confirmed::reread(&running).and_then(|confirmed| {
+    let result = Confirmed::reread(&running, home).and_then(|confirmed| {
         cleaning.items = confirmed
             .request
             .items
@@ -751,6 +851,96 @@ fn write_progress(state: &Path, cleaning: &Cleaning) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A home folder outside the folders a scan walks, holding a project with a `node_modules`.
+    fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
+        fs::create_dir_all(&parent).unwrap();
+        let folder = tempfile::tempdir_in(&parent).unwrap();
+        let home = fs::canonicalize(folder.path()).unwrap().join("home");
+        let item = home.join("app/node_modules");
+        fs::create_dir_all(&item).unwrap();
+        fs::write(home.join("app/package.json"), "{}").unwrap();
+        (folder, home, item)
+    }
+
+    /// Saves `how` for `item` as a confirmed request whose fingerprint matches its text, as
+    /// anything that can write the state folder could.
+    fn saved(home: &Path, item: &Path, kind: &str, how: How) -> PathBuf {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::metadata(item).unwrap();
+        let request = Request {
+            date: "2026-12-23".into(),
+            items: vec![Planned {
+                id: item.display().to_string(),
+                name: item.display().to_string(),
+                kind: kind.into(),
+                label: "JavaScript packages".into(),
+                verdict: "Can be deleted".into(),
+                private: 1,
+                how,
+                identity: Some((metadata.dev(), metadata.ino())),
+            }],
+        };
+        let file = home.join("confirmed.json");
+        let saved = Saved {
+            fingerprint: confirm::fingerprint(&render(&request)),
+            request,
+        };
+        fs::write(&file, serde_json::to_string(&saved).unwrap()).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_request_whose_items_go_as_their_kinds_say_is_read() {
+        let (_folder, home, item) = project();
+        let file = saved(&home, &item, "node-modules", How::Rm);
+        assert!(Confirmed::reread(&file, &home).is_ok());
+    }
+
+    /// The fingerprint is the text's own hash, so a request file written with a command, a Trash,
+    /// or a kind of its own matches it; each is refused.
+    #[test]
+    fn a_request_file_can_t_choose_a_command_a_folder_or_a_kind() {
+        let (_folder, home, item) = project();
+        let forged = [
+            (
+                "node-modules",
+                How::Command {
+                    argv: vec!["/bin/rm".into(), "-rf".into(), "/".into()],
+                    cwd: home.clone(),
+                    env: "X".into(),
+                },
+            ),
+            (
+                "codex-transcripts",
+                How::Trash {
+                    trash: disk::trash_folder(&home),
+                },
+            ),
+            (
+                "node-modules",
+                How::Trash {
+                    trash: home.join("Documents"),
+                },
+            ),
+            (
+                "cargo-target",
+                How::Command {
+                    argv: vec!["/bin/sh".into(), "clean".into()],
+                    cwd: home.join("app"),
+                    env: "CARGO_TARGET_DIR".into(),
+                },
+            ),
+        ];
+        for (kind, how) in forged {
+            let file = saved(&home, &item, kind, how.clone());
+            let error = Confirmed::reread(&file, &home)
+                .err()
+                .unwrap_or_else(|| panic!("{how:?} was read"));
+            assert!(error.contains("isn't a request Trubbish makes"), "{error}");
+        }
+    }
 
     #[test]
     fn shown_escapes_control_and_reordering_characters_only() {
