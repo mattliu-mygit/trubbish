@@ -761,6 +761,31 @@ fn name_of(path: &Path) -> String {
     )
 }
 
+/// The scan lock's file in the scans folder: an flock, which the kernel lets go of when the process
+/// holding it ends, however it ends.
+const LOCK: &str = "scan.lock";
+
+/// Takes `<state>/scans/scan.lock` for a scan about to run, held until the returned file drops;
+/// None while another process holds it, so two scans of one state folder never run at once.
+pub fn lock(state: &Path) -> Result<Option<fs::File>> {
+    let path = state.join(state::SCANS).join(LOCK);
+    let opened = fs::create_dir_all(state.join(state::SCANS)).and_then(|()| {
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+    });
+    let file = opened.map_err(|error| format!("can't open {}: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => {
+            Err(format!("can't lock {}: {error}", path.display()))
+        }
+    }
+}
+
 /// How a scan file is named by when the scan started, such as `2026-12-23T06-00-12Z`; names sort
 /// as their times do.
 const FILE_TIME: &str = "%Y-%m-%dT%H-%M-%SZ";

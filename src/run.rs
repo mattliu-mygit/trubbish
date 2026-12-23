@@ -2,9 +2,10 @@
 //!
 //! `trubbish run` holds `<state>/run.lock` and scans each time `scan-now` writes `scan-now` (Scan
 //! now on the page, and the agent's `scan_now` tool), never as it starts, one scan at a time: a
-//! request while a scan runs counts that scan. With `scan_every_hours` set above 0 (0, off, by
-//! default) it also scans once that many hours have passed since the last scan started, or since
-//! it started. The schedule counts clock time, not the process's, so a Mac that slept past a
+//! request while a scan runs counts that scan, and a scan holds the scan lock (`scan::lock`), so
+//! another process's scan of the same state folder skips meanwhile. With `scan_every_hours` set
+//! above 0 (0, off, by default) it also scans once that many hours have passed since the last scan
+//! started, or since it started. The schedule counts clock time, not the process's, so a Mac that slept past a
 //! scan's time scans within a minute of waking.
 //! A scan runs on a thread of its own, so SIGTERM ends `run` within a tick even mid-scan; the scan
 //! file is written whole or not at all, then its line in the history (`history.rs`). It also
@@ -165,8 +166,25 @@ pub fn home() -> Result<PathBuf> {
 
 /// One scan, saved in `scans/`; `scanning` says it runs meanwhile, and `scan-progress.json` what
 /// it has counted (`scan_progress.rs`). A failure is logged, and the
-/// next request scans again.
+/// next request scans again. It holds the scan lock (`scan::lock`) throughout, and while another
+/// process holds it, it logs that and scans nothing: a scan of 7 million files reads the disk hard
+/// for minutes, and two at once only double that.
 fn scan_once(state: &Path, home: &Path) {
+    let _lock = match scan::lock(state) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!(
+                "{} another process is scanning {}, so this request counts that scan",
+                Timestamp::now(),
+                state.display()
+            );
+            return;
+        }
+        Err(error) => {
+            eprintln!("{} the scan failed: {error}", Timestamp::now());
+            return;
+        }
+    };
     let scanning = state.join(state::SCANNING);
     if let Err(error) = state::write_atomic(&scanning, &format!("{}\n", Timestamp::now())) {
         eprintln!(
@@ -212,8 +230,9 @@ fn scan_once(state: &Path, home: &Path) {
 }
 
 /// `scan-now`: writes `scan-now` for the running `trubbish run`, and returns once it takes it, so
-/// a scan is under way, saying so. Refuses when Trubbish isn't running, since nothing would scan.
-/// The agent's `scan_now` tool calls it too.
+/// a scan is under way, saying so. While a scan runs, it says so and asks for none, since that scan
+/// counts. Refuses when Trubbish isn't running, since nothing would scan. The agent's `scan_now`
+/// tool calls it too.
 pub fn scan_now() -> Result<String> {
     let state = state::dir()?;
     let Some(pid) = run_lock::holder(&state, state::NAME) else {
@@ -221,6 +240,14 @@ pub fn scan_now() -> Result<String> {
             "Trubbish isn't running, so nothing can scan; start it in Prompting Time".into(),
         );
     };
+    // `scanning`, not the scan lock: taking the lock to look would make a scan starting meanwhile
+    // find it held and skip.
+    if let Ok(since) = fs::read_to_string(state.join(state::SCANNING)) {
+        return Ok(format!(
+            "Trubbish is already scanning, since {}; that scan counts, so it starts no other.",
+            since.trim()
+        ));
+    }
     let _ = progress::report("Asking Trubbish to scan");
     let path = state.join(state::SCAN_NOW);
     state::write_atomic(&path, &format!("{}\n", Timestamp::now()))

@@ -285,3 +285,53 @@ fn a_root_that_is_missing_is_reported_and_the_rest_still_scans() {
         trubbish.log().contains("is not a folder")
     });
 }
+
+#[test]
+fn scan_now_while_a_scan_runs_says_so_and_no_second_scan_starts() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(358 * GIB, json!([file("~/a.bin", 2 * GIB, 2 * GIB)]));
+    let gate = trubbish.root.join("scan-gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _running = trubbish.start_with(&[("TRUBBISH_TEST_SCAN_GATE", &gate)]);
+    assert!(trubbish.ok(&["scan-now"]).contains("scanning now"));
+    // The scan waits at the gate after the home folder.
+    wait_for("the scan to start", || {
+        trubbish.state.join("scanning").exists()
+    });
+    let said = trubbish.ok(&["scan-now"]);
+    assert!(said.contains("already scanning, since "), "{said}");
+    assert!(!trubbish.state.join("scan-now").exists());
+
+    std::fs::write(gate.join("go"), "").unwrap();
+    wait_for("the scan to end", || {
+        trubbish.scans().len() == 1 && !trubbish.state.join("scanning").exists()
+    });
+    // Long enough for a second scan, had one been asked for, to take its request.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(trubbish.scans().len(), 1);
+    assert!(!trubbish.state.join("scanning").exists());
+}
+
+#[test]
+fn a_scan_skips_while_another_process_holds_the_scan_lock() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(358 * GIB, json!([file("~/a.bin", 2 * GIB, 2 * GIB)]));
+    let scans = trubbish.state.join("scans");
+    std::fs::create_dir_all(&scans).unwrap();
+    // This test's process stands in for another Trubbish scanning the same state folder.
+    let held = std::fs::File::create(scans.join("scan.lock")).unwrap();
+    held.lock().unwrap();
+    let _running = trubbish.start();
+    trubbish.ok(&["scan-now"]);
+    wait_for("the scan to skip", || {
+        trubbish.log().contains("another process is scanning")
+    });
+    assert!(trubbish.scans().is_empty());
+    assert!(!trubbish.state.join("scanning").exists());
+
+    drop(held);
+    trubbish.ok(&["scan-now"]);
+    wait_for("the scan once the lock is free", || {
+        trubbish.scans().len() == 1
+    });
+}
