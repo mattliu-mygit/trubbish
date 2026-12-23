@@ -1430,3 +1430,125 @@ fn on_the_helper_a_folder_too_deep_by_its_turn_is_skipped() {
     assert!(says.contains("more than 256 deep"), "{says}");
     assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
 }
+
+/// A Rust project `~/app` whose real `target/debug` and `target/release/deps` each hold a file;
+/// the fake disk sizes each at 2 GiB, `debug` written an hour ago and `release` 60 days ago.
+fn build_output(trubbish: &Trubbish) -> Vec<Value> {
+    let app = trubbish.home.join("app");
+    fs::create_dir_all(app.join("target/debug")).unwrap();
+    fs::create_dir_all(app.join("target/release/deps")).unwrap();
+    fs::write(app.join("Cargo.toml"), "[package]\n").unwrap();
+    fs::write(app.join("target/debug/app"), "x").unwrap();
+    fs::write(app.join("target/release/deps/libapp.rlib"), "x").unwrap();
+    vec![
+        json!({"path": "~/app", "kind": "folder"}),
+        json!({"path": "~/app/Cargo.toml", "kind": "file", "private": 1, "blocks": 1, "mtime": old()}),
+        json!({"path": "~/app/target", "kind": "folder"}),
+        json!({"path": "~/app/target/debug", "kind": "folder"}),
+        json!({"path": "~/app/target/debug/app", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": now() - 3600}),
+        json!({"path": "~/app/target/release", "kind": "folder"}),
+        json!({"path": "~/app/target/release/deps", "kind": "folder"}),
+        json!({"path": "~/app/target/release/deps/libapp.rlib", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()}),
+    ]
+}
+
+/// The folders `item-tree` lists in `id` with a verdict, at any depth, as `(path, verdict)`.
+fn tree_verdicts(trubbish: &Trubbish, id: &str) -> Vec<(String, String)> {
+    fn walk(node: &Value, out: &mut Vec<(String, String)>) {
+        if let Some(verdict) = node["verdict"]["is"].as_str() {
+            out.push((
+                node["path"].as_str().unwrap().to_owned(),
+                verdict.to_owned(),
+            ));
+        }
+        for child in node["children"].as_array().unwrap() {
+            walk(child, out);
+        }
+    }
+    let tree = trubbish.json(&["item-tree", id]);
+    assert_eq!(tree["whole_only"], Value::Null, "{tree:#}");
+    let mut out = Vec::new();
+    walk(&tree["tree"], &mut out);
+    out
+}
+
+/// `target/release`, old, goes on its own while `target/debug` is written to: deleted file by file,
+/// not by `cargo clean`, which would take the whole `target/`.
+#[test]
+fn a_folder_in_build_output_goes_on_its_own() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(build_output(&trubbish)));
+    let _running = scanned(&trubbish, false);
+    let (target, debug, release) = (
+        trubbish.path("~/app/target"),
+        trubbish.path("~/app/target/debug"),
+        trubbish.path("~/app/target/release"),
+    );
+    let view = trubbish.json(&["view"]);
+    let item = Trubbish::item(&view["scan"], &target);
+    assert_eq!(item["verdict"]["is"], "in_use", "{item:#}");
+    assert!(
+        item["verdict"]["reasons"][1]
+            .as_str()
+            .unwrap()
+            .starts_with("holds debug, which is in use: written 1 h ago"),
+        "{item:#}"
+    );
+    // The page reads the parts with `item-tree` as a row opens, not with every view.
+    assert_eq!(item.get("parts"), None);
+    assert_eq!(
+        tree_verdicts(&trubbish, &target),
+        [
+            (debug.clone(), "in_use".to_owned()),
+            (release.clone(), "can_be_deleted".to_owned()),
+            (format!("{release}/deps"), "can_be_deleted".to_owned()),
+        ]
+    );
+
+    let error = trubbish.refused(&["clean", &debug, "--print"]);
+    assert!(error.contains("was written recently"), "{error}");
+    let text = confirm(&trubbish, &[&release]);
+    assert!(
+        text.contains(&format!(
+            "a folder in {target}, which goes on its own; the rest of it stays\n  deleted file by file\n"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("cargo"), "{text}");
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(release.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    assert!(!Path::new(&release).exists());
+    assert!(trubbish.home.join("app/target/debug/app").exists());
+    assert!(trubbish.home.join("app/Cargo.toml").exists());
+    // The newest scan drops the part and its size from the item.
+    let after = Trubbish::item(&trubbish.json(&["view"])["scan"], &target);
+    assert_eq!(
+        item["private"].as_u64().unwrap() - after["private"].as_u64().unwrap(),
+        2 * GIB
+    );
+    assert_eq!(
+        tree_verdicts(&trubbish, &target),
+        [(debug, "in_use".to_owned())]
+    );
+}
+
+/// A selection holding a folder and one in it takes the outer, which takes the inner with it.
+#[test]
+fn of_a_folder_and_one_in_it_the_outer_goes() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(build_output(&trubbish)));
+    let _running = scanned(&trubbish, false);
+    let release = trubbish.path("~/app/target/release");
+    let deps = format!("{release}/deps");
+    let (text, _) = print(&trubbish, &[&deps, &release]);
+    assert!(text.starts_with("Clean 1 item, 2.0 GiB"), "{text}");
+    assert!(
+        text.contains(&format!("- Delete {release} (frees 2.0 GiB)\n")),
+        "{text}"
+    );
+    assert!(!text.contains(&deps), "{text}");
+}

@@ -191,6 +191,69 @@ pub struct Item {
     /// before this one is kept.
     #[serde(default)]
     pub change: Option<Change>,
+    /// For a kind whose folders may go on their own (`kinds::Kind::parts`), each folder the
+    /// scan's tree lists in it, at any depth, judged alone. `view` leaves them out, to keep the
+    /// page's read small; `item-tree` prints them in the item's tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub parts: Vec<Part>,
+}
+
+/// A folder in an item that a clean may take on its own, judged by the item's kind's checks run
+/// on it alone (`checks::judge_parts`). Its sizes are its node's in the scan's tree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    /// Its path below the item, such as `debug/deps`.
+    pub path: String,
+    /// When anything in it was last written, seconds since 1970, as its node says.
+    pub modified: i64,
+    /// The checks that found it in use; those that found nothing aren't kept, which keeps the scan
+    /// file small.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_use: Vec<CheckResult>,
+    pub verdict: Verdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_recently: Option<WrittenRecently>,
+}
+
+/// `item-tree <id>`: what the scan's tree lists in one item, at any depth, each folder a clean
+/// may take on its own with its verdict.
+#[derive(Serialize, TS)]
+pub struct ItemTreeResponse {
+    #[ts(type = "1")]
+    pub format: u32,
+    /// The item's ID.
+    pub id: String,
+    /// Why no folder in it goes on its own, such as `Trubbish cleans Git worktree only whole`;
+    /// None when its folders are judged alone.
+    pub whole_only: Option<String>,
+    /// The item's node, its children what the tree lists in it; None when the tree doesn't list
+    /// it, as for Docker's items.
+    pub tree: Option<TreeNode>,
+}
+
+/// A folder or file in an item's tree (`ItemTreeResponse`).
+#[derive(Serialize, TS)]
+pub struct TreeNode {
+    /// Its path, which a clean takes as the part's ID.
+    pub path: String,
+    pub name: String,
+    pub kind: NodeKind,
+    #[ts(type = "number")]
+    pub private: u64,
+    #[ts(type = "number")]
+    pub blocks: u64,
+    #[ts(type = "number")]
+    pub files: u64,
+    #[ts(type = "number")]
+    pub modified: i64,
+    /// Its verdict, for a folder judged alone: a part of the item, or an item of its own inside
+    /// it, such as a worktree's `target/`. None for a file, the item itself, and a folder only
+    /// the whole item takes.
+    pub verdict: Option<Verdict>,
+    pub written_recently: Option<WrittenRecently>,
+    /// What's in it at or above the scan's `smallest`, largest first.
+    pub children: Vec<TreeNode>,
 }
 
 /// When an item that only a recent write keeps from being offered will be offered.
@@ -551,6 +614,8 @@ fn render() -> String {
         CleaningState::decl(&config),
         HeldResponse::decl(&config),
         Held::decl(&config),
+        ItemTreeResponse::decl(&config),
+        TreeNode::decl(&config),
     ];
     let mut out = HEADER.to_string();
     for declaration in declarations {

@@ -50,7 +50,10 @@ rewrites it, and `cargo test` fails while it is stale.
   would be removed, and its verdict when unused. Only what a command makes again may be Can be
   deleted; a kind holding the user's work is at most Check first.
 - `src/checks.rs`: the in-use checks and the verdict; a check that can't read what it needs counts
-  the item as in use. `src/keep.rs`: the Keep list (`keep.json` and the shared
+  the item as in use. `judge_parts` judges each folder in a kind whose folders go on their own
+  (`Kind::parts`, Rust's `target/`), from the checks `scan.rs` ran on it alone (`Item::parts`, which
+  `view` leaves out and `item-tree` prints with the tree); `clean.rs`'s `offered_as` is the one rule
+  for whether a clean takes an item or such a folder. `src/keep.rs`: the Keep list (`keep.json` and the shared
   `~/.config/trubbish/keep`, whose line format README.md gives).
 - `src/scan.rs`: walks the home folder and the temporary folder, counts hard links once, folds items
   under the size floor into their folder, recognizes and checks items, and saves

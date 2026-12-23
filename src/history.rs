@@ -189,6 +189,7 @@ mod tests {
             written_recently: None,
             checks: Vec::new(),
             change: None,
+            parts: Vec::new(),
         }
     }
 

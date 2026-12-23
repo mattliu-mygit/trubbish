@@ -226,7 +226,19 @@ fn replay(trubbish: &Trubbish, scan: &Value, cases: &[Case]) {
             }
             _ => false,
         };
-        if case.kept && item.is_some_and(|item| item["verdict"]["is"] == "can_be_deleted") {
+        // Nor a folder in it that goes on its own (`item-tree`).
+        let offered_inside = match item {
+            Some(_) if case.kept && id.starts_with('/') => {
+                offered_in(&trubbish.json(&["item-tree", &id])["tree"])
+            }
+            _ => None,
+        };
+        if let Some(inside) = offered_inside {
+            wrong.push(format!(
+                "{}: kept by the session, but {inside} in it rated Can be deleted",
+                case.id
+            ));
+        } else if case.kept && item.is_some_and(|item| item["verdict"]["is"] == "can_be_deleted") {
             wrong.push(format!(
                 "{}: kept by the session, rated Can be deleted",
                 case.id
@@ -244,6 +256,14 @@ fn replay(trubbish: &Trubbish, scan: &Value, cases: &[Case]) {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The first folder in an `item-tree` node rated Can be deleted, if any.
+fn offered_in(node: &Value) -> Option<String> {
+    if node["verdict"]["is"] == "can_be_deleted" {
+        return node["path"].as_str().map(str::to_owned);
+    }
+    node["children"].as_array()?.iter().find_map(offered_in)
 }
 
 fn describe(want: &Want) -> String {
@@ -494,6 +514,8 @@ fn session_three(helper: bool) {
     let mut fx = Fixture::new();
     // Kept: cargo clippy and test ran in this project.
     fx.rust("~/repos/hosted", 2 * HOUR);
+    // A release build from weeks before: cargo running in the project holds it too.
+    fx.data("~/repos/hosted/target/release", 40 * DAY);
     fx.process(
         301,
         "cargo",

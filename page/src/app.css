@@ -524,3 +524,19 @@ ol {
 .t-unreadable > p {
   margin-block-start: var(--s-space-4);
 }
+
+/* An item's folders under its checks: each row's checkbox, or a space for one, before it. */
+.t-tree ul {
+  display: grid;
+}
+
+.t-tree-line {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s-space-4);
+}
+
+.t-tree .pt-list-row-meta {
+  color: var(--s-text-secondary);
+}

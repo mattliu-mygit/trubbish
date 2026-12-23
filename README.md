@@ -49,6 +49,16 @@ safer than anything inside it: a repository holding a worktree with unpushed com
 too, its reason naming the worktree. `explain <path>` prints all of it for one item, and how a
 clean would remove it.
 
+A Rust `target/` is judged folder by folder too. Each folder the scan lists in it, at any depth
+(those at or above the `smallest_mib` setting, 100 MiB by default), gets the same checks run on it
+alone: its own last write, the processes working in it or holding a file in it, and, as for the
+whole `target/`, a process working in its project or a container mounting it. So a `target/`
+whose `debug` was written 11 hours ago is In use, its reasons naming `debug`, while its
+`release`, untouched for three weeks, is Can be deleted on its own. Only `target/` is judged so,
+since cargo builds again whatever part is gone; a package manager can miss a package gone from
+`node_modules`, and a cache's tool its own records, so those go only whole. A folder that is or
+holds a checkout, or is in a place Trubbish never deletes from, is never offered on its own.
+
 ## The Keep list
 
 Anything on the Keep list is never offered, nor anything inside it or holding it. The page's
@@ -95,6 +105,11 @@ byte is in the innermost item holding it, as the totals count it, and Docker's i
 map, since their bytes are inside Docker's disk image, which the map counts in its folder. Clicking a
 tile shows its row: an item's in the list, switching the view if it must; a folder's in the size
 list, opened to it.
+
+Opening a row shows what's in its item, folder by folder at any depth (`item-tree`): each folder
+and file's size, file count, and last write, such as **written 3 weeks ago**, and each folder
+judged on its own with its verdict and why. One that can go has a checkbox; checking it checks
+the folders in it too, and the selection's total counts each byte once.
 
 The list below shows one view at a time. What it offers for cleaning has a checkbox; what's in use
 or kept follows, without one. Checked rows stay checked in every view, and the header reads such as
@@ -153,8 +168,12 @@ items first, through a remover that can write only in them:
 - **Only as its kind says.** The remover and the clean read the request file again and refuse it
   unless each item is still what the kinds table recognizes and goes exactly as its kind says: the
   same command and folder, the Trash, the worktree's own folder in its `.git`, and an archive
-  folder for the day. The fingerprint is the text's own hash, so this, not the file, decides what
-  runs and what the sandbox lets the remover write.
+  folder for the day. A folder in a `target/` goes on its own only as such: deleted file by file,
+  never by `cargo clean`, which would take the whole `target/`, and only inside the item it names.
+  The fingerprint is the text's own hash, so this, not the file, decides what runs and what the
+  sandbox lets the remover write.
+- **The outer one.** Checking a folder and one in it, such as `target/release` and
+  `target/release/deps`, cleans the outer, which takes the inner with it.
 - **Checked again.** Just before an item goes, the remover runs its checks again on the machine as
   it is then, and skips one something uses, such as **skipped …/target: cargo (process 41) works in
   its project**. It opens each item from `/` without following a link, and leaves it unless it is

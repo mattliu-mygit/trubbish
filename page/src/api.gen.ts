@@ -410,3 +410,35 @@ path: string, lossy: boolean, bytes: number, files: number,
  * When it was held, and when Prompting Time deletes it, in milliseconds since 1970.
  */
 held_at: number, deletes_at: number, };
+
+export type ItemTreeResponse = { format: 1, 
+/**
+ * The item's ID.
+ */
+id: string, 
+/**
+ * Why no folder in it goes on its own, such as `Trubbish cleans Git worktree only whole`;
+ * None when its folders are judged alone.
+ */
+whole_only: string | null, 
+/**
+ * The item's node, its children what the tree lists in it; None when the tree doesn't list
+ * it, as for Docker's items.
+ */
+tree: TreeNode | null, };
+
+export type TreeNode = { 
+/**
+ * Its path, which a clean takes as the part's ID.
+ */
+path: string, name: string, kind: NodeKind, private: number, blocks: number, files: number, modified: number, 
+/**
+ * Its verdict, for a folder judged alone: a part of the item, or an item of its own inside
+ * it, such as a worktree's `target/`. None for a file, the item itself, and a folder only
+ * the whole item takes.
+ */
+verdict: Verdict | null, written_recently: WrittenRecently | null, 
+/**
+ * What's in it at or above the scan's `smallest`, largest first.
+ */
+children: Array<TreeNode>, };

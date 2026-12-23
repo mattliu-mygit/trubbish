@@ -1,8 +1,9 @@
 import { createSignal, createStore, flush } from "solid-js";
 import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { AgentChoices, ChatReply } from "solid-ditto/chat";
-import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemView, ScanProgress, ScanProgressResponse, ViewResponse } from "./api.gen";
+import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemTreeResponse, ItemView, ScanProgress, ScanProgressResponse, TreeNode, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
+import { offeredNodes } from "./ItemTree";
 
 /** The views of the items, filters over one list (Items.tsx). */
 export type View = ItemView;
@@ -79,6 +80,8 @@ export interface PageState {
   /** When the page read `scanProgress`, milliseconds since 1970, so its elapsed time goes on
    * between Trubbish's writes. */
   scanProgressAt: number;
+  /** Each opened item's folders (`item-tree`), by the item's ID, read again with each view. */
+  trees: Record<string, ItemTreeResponse>;
 }
 
 /** The most items one clean takes: Prompting Time passes a page's call at most 64 arguments. */
@@ -99,7 +102,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0 });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {} });
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   let started = 0;
@@ -248,14 +251,41 @@ export function createPageStore(link: HostLink) {
           if (agentView && agentViewSeen !== undefined && agentView.at !== agentViewSeen) s.itemView = agentView.view;
         });
         agentViewSeen = agentView?.at ?? null;
-        // An item the newest scan no longer offers, gone or now in use, can't stay selected.
-        const still = new Set((view.scan?.items ?? []).filter(offered).map((item) => item.id));
-        const kept = [...selected()].filter((id) => still.has(id));
+        // An item the newest scan no longer offers, gone or now in use, can't stay selected. A
+        // folder in an item stays until its item's folders, read again now, say whether it does.
+        const scanned = view.scan?.items ?? [];
+        const still = new Set(scanned.filter(offered).map((item) => item.id));
+        const inItem = (id: string) => scanned.some((item) => id.startsWith(`${item.id}/`));
+        const kept = [...selected()].filter((id) => still.has(id) || (!scanned.some((item) => item.id === id) && inItem(id)));
         if (kept.length < selected().size) setSelected(new Set(kept));
+        const ids = new Set(scanned.map((item) => item.id));
+        setState((s) => {
+          for (const id of Object.keys(s.trees)) if (!ids.has(id)) delete s.trees[id];
+        });
+        for (const id of Object.keys(state.trees)) readTree(id);
       },
       (error) =>
         setState((s) => {
           s.loadError = message(error);
+        }),
+    );
+  }
+
+  /** Reads the folders in the item `id`, which its row shows open; a folder selected in it that
+   * it no longer offers leaves the selection. */
+  function readTree(id: string) {
+    (host.call("item-tree", [id]) as Promise<ItemTreeResponse>).then(
+      (tree) => {
+        setState((s) => {
+          s.trees[id] = tree;
+        });
+        const offeredHere = new Set(tree.tree ? offeredNodes(tree.tree).map((node) => node.path) : []);
+        const kept = [...selected()].filter((chosen) => !chosen.startsWith(`${id}/`) || offeredHere.has(chosen) || state.view?.scan?.items.some((item) => item.id === chosen));
+        if (kept.length < selected().size) setSelected(new Set(kept));
+      },
+      (error) =>
+        setState((s) => {
+          s.action = { state: "failed", words: message(error) };
         }),
     );
   }
@@ -296,8 +326,15 @@ export function createPageStore(link: HostLink) {
       setState((s) => {
         s.openItem = id;
       }),
-    /** The checked items' IDs, across every view. */
+    /** The checked items' IDs, across every view, and the folders checked in items' trees. */
     selected,
+    /** Reads the folders in the item `id` (`item-tree`), for its open row. */
+    readTree,
+    /** The folders checked in items' trees, each the node its item's tree read last lists. */
+    selectedFolders: (): TreeNode[] => {
+      const chosen = selected();
+      return Object.values(state.trees).flatMap((tree) => (tree.tree ? offeredNodes(tree.tree).filter((node) => chosen.has(node.path)) : []));
+    },
     setSelected: (ids: Set<string>) => setSelected(ids),
     /**
      * Marks what a disk map tile stands for in the lists: an item's row, switching to its verdict's

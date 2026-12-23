@@ -1,7 +1,7 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
-import type { ChatResponse, Cleaning, CleaningItem, Held, Node, ScanProgress, ScanTile, ViewResponse } from "./api.gen";
+import type { ChatResponse, Cleaning, CleaningItem, Held, ItemTreeResponse, Node, ScanProgress, ScanTile, TreeNode, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, node, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime, shortTime } from "./format";
 import { mapTiles } from "./DiskMap";
@@ -12,7 +12,7 @@ import appCss from "./app.css?raw";
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
  * `held`, counting its calls and keeping the arguments of each keep, unkeep, clean, and put-back. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, model: null, effort: null, next: { ai: "devin", model: "claude-opus-5-5-medium-fast" }, chat: null } as ChatResponse, sent: [] as string[][], chosen: [] as string[][], listed: [] as string[][], sendRefuses: null as string | null, held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, model: null, effort: null, next: { ai: "devin", model: "claude-opus-5-5-medium-fast" }, chat: null } as ChatResponse, sent: [] as string[][], chosen: [] as string[][], listed: [] as string[][], sendRefuses: null as string | null, held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null, trees: {} as Record<string, ItemTreeResponse> };
   const actions = {
     view: () => (fake.views++, fake.current),
     "chat-read": () => fake.chat,
@@ -42,6 +42,7 @@ function trubbish(view: ViewResponse) {
         ],
       }
     ),
+    "item-tree": (args: string[]) => fake.trees[args[0]] ?? { format: 1, id: args[0], whole_only: null, tree: null },
     "clean-progress": () => ({ cleaning: fake.cleaning }),
     "scan-progress": () => ({ format: 1, progress: fake.progress }),
     clean: (args: string[]) => (fake.cleaned.push(args), "Trubbish is cleaning."),
@@ -637,6 +638,118 @@ describe("the items", () => {
     show(container, "in_use");
     await waitFor(() => expect(titles(container)).toHaveLength(2));
     expect(titles(container).some((row) => row.startsWith("/home/me/repos/hosted"))).toBe(false);
+  });
+});
+
+describe("an item's folders", () => {
+  const region = (container: HTMLElement) => within(container).getByRole("region", { name: "Items" });
+  const show = (container: HTMLElement, view: string) => fireEvent.change(within(region(container)).getByLabelText("Show"), { target: { value: view } });
+  const now = Date.now() / 1000;
+  const recent = "written 11 h ago; wait until it's 24 h old, or lower the Written recently setting";
+  const target = "/home/me/repos/hosted/target";
+  const folder = (path: string, gib: number, modified: number, verdict: TreeNode["verdict"], children: TreeNode[] = []): TreeNode => ({
+    path,
+    name: path.slice(path.lastIndexOf("/") + 1),
+    kind: "folder",
+    private: gib * GIB,
+    blocks: gib * GIB,
+    files: 100,
+    modified,
+    verdict,
+    written_recently: verdict?.is === "in_use" ? { offered_from: now + 13 * 3600, hours: 24 } : null,
+    children,
+  });
+  /** `hosted/target`, written 11 h ago in `debug`, its `release` 3 weeks old. */
+  const tree: ItemTreeResponse = {
+    format: 1,
+    id: target,
+    whole_only: null,
+    tree: folder(target, 161, now - 11 * 3600, null, [
+      folder(`${target}/debug`, 159, now - 11 * 3600, { is: "in_use", reasons: [recent] }, [folder(`${target}/debug/deps`, 128, now - 11 * 3600, { is: "in_use", reasons: [recent] })]),
+      folder(`${target}/release`, 2, now - 21 * 86_400, { is: "can_be_deleted" }, [folder(`${target}/release/deps`, 1.5, now - 21 * 86_400, { is: "can_be_deleted" })]),
+    ]),
+  };
+  const hosted = item(target, {
+    private: 161 * GIB,
+    verdict: { is: "in_use", reasons: [recent, `holds debug, which is in use: ${recent}`] },
+    written_recently: { offered_from: now + 13 * 3600, hours: 24 },
+  });
+  /** The page, its list on Written recently with `hosted/target`'s row open to its folders. */
+  async function opened() {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items: [...items, hosted] })));
+    fake.trees[target] = tree;
+    const rendered = renderWithFakeHost({ actions, confirmActions: ["clean"], confirm: () => true });
+    await within(rendered.container).findByRole("region", { name: "Items" });
+    show(rendered.container, "written_recently");
+    fireEvent.click(await within(region(rendered.container)).findByRole("button", { name: /^~\/repos\/hosted\/target/ }));
+    const folders = await within(rendered.container).findByRole("region", { name: "What's in it" });
+    await within(folders).findByRole("button", { name: /^debug/ });
+    return { ...rendered, fake, folders };
+  }
+  const rowOf = (folders: HTMLElement, name: string) => within(folders).getByRole("button", { name: new RegExp(`^${name}`) });
+
+  it("opens an item's row to its folders, each with its size, last write, and verdict, and a checkbox only on what can go", async () => {
+    const { folders } = await opened();
+    expect(rowOf(folders, "debug").textContent).toContain("Written recently");
+    expect(rowOf(folders, "debug").textContent).toContain(`written 11 h ago · ${recent}`);
+    expect(rowOf(folders, "release").textContent).toContain("Can be deleted");
+    expect(rowOf(folders, "release").textContent).toContain("2.0 GiB");
+    expect(rowOf(folders, "release").textContent).toContain("written 3 weeks ago");
+    expect(within(folders).getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"))).toEqual([`Select ${target}/release`]);
+  });
+
+  it("opens a folder in it, at any depth", async () => {
+    const { folders } = await opened();
+    expect(within(folders).queryByRole("button", { name: /^deps/ })).toBeNull();
+    fireEvent.click(rowOf(folders, "debug"));
+    fireEvent.click(rowOf(folders, "release"));
+    await waitFor(() => expect(within(folders).getAllByRole("button", { name: /^deps/ })).toHaveLength(2));
+    expect(within(folders).getByRole("checkbox", { name: `Select ${target}/release/deps` })).toBeInTheDocument();
+  });
+
+  it("selects a folder, counts it once with one in it, and cleans the checked items and folders", async () => {
+    const { fake, container, folders } = await opened();
+    fireEvent.click(rowOf(folders, "release"));
+    const deps = await within(folders).findByRole("checkbox", { name: `Select ${target}/release/deps` });
+    fireEvent.click(deps);
+    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("1 item selected · frees 1.5 GiB"));
+    fireEvent.click(within(folders).getByRole("checkbox", { name: `Select ${target}/release` }));
+    // release/deps is in release's size: counted once.
+    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("2 items selected · frees 2.0 GiB"));
+    fireEvent.click(deps);
+    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("1 item selected · frees 2.0 GiB"));
+    // A folder in a checked one goes with it.
+    expect(deps).toBeChecked();
+    expect(deps).toBeDisabled();
+    show(container, "can_be_deleted");
+    fireEvent.click(await within(region(container)).findByRole("checkbox", { name: "/home/me/repos/app/target" }));
+    await waitFor(() => expect(region(container).querySelector(".pt-selectable-summary")?.textContent).toBe("2 selected · frees 152 GiB · 1 not shown"));
+    fireEvent.click(within(region(container)).getByRole("button", { name: "Clean 2 items" }));
+    await waitFor(() => expect(fake.cleaned).toEqual([["/home/me/repos/app/target", `${target}/release`]]));
+  });
+
+  it("in an offered item's row, checks only the folder", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const app = "/home/me/repos/app/target";
+    fake.trees[app] = { ...tree, id: app, tree: { ...tree.tree!, path: app, children: [{ ...tree.tree!.children[1], path: `${app}/release`, children: [] }] } };
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    fireEvent.click(within(region(container)).getByRole("button", { name: /^~\/repos\/app\/target/ }));
+    fireEvent.click(await within(region(container)).findByRole("checkbox", { name: `Select ${app}/release` }));
+    await waitFor(() => expect(region(container).querySelector(".pt-selectable-summary")?.textContent).toBe("1 selected · frees 2.0 GiB · 1 not shown"));
+    expect(within(region(container)).getByRole("checkbox", { name: app })).not.toBeChecked();
+  });
+
+  it("drops a checked folder once its item's folders, read again, no longer offer it", async () => {
+    const { fake, host, container, folders } = await opened();
+    fireEvent.click(within(folders).getByRole("checkbox", { name: `Select ${target}/release` }));
+    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/)).toBeInTheDocument());
+    const busy = structuredClone(tree);
+    busy.tree!.children[1].verdict = { is: "in_use", reasons: ["lldb (process 41) holds deps/libapp.rlib"] };
+    fake.trees[target] = busy;
+    host.send({ type: "changed", files: ["keep.json"] });
+    await waitFor(() => expect(within(region(container)).queryByText(/selected · frees/)).toBeNull());
+    expect(within(folders).queryByRole("checkbox")).toBeNull();
   });
 });
 

@@ -322,6 +322,7 @@ mod tests {
                 private: 1,
                 how: How::Rm,
                 identity: Some((1, 2)),
+                part_of: None,
             }],
         };
         let profile = profile(&request, &root.join("home")).unwrap();

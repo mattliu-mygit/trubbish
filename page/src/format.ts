@@ -44,3 +44,16 @@ export function formatElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
+
+/** How long before `now` a time in seconds since 1970 was, such as "40 min ago", "11 h ago",
+ * "5 days ago", or "3 weeks ago". */
+export function ago(seconds: number, now: number = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((now / 1000 - seconds) / 60));
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.floor(days / 7)} weeks ago`;
+  return `${Math.floor(days / 30)} months ago`;
+}

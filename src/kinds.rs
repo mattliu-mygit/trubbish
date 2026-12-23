@@ -33,6 +33,14 @@ pub struct Kind {
     /// Check first. Elsewhere a checkout makes what holds it no safer, as a git dependency's does
     /// a `node_modules`.
     pub owns_checkouts: bool,
+    /// A folder in it may go on its own, deleted file by file rather than by the kind's command,
+    /// which would take the whole item: its tool makes again whatever part is gone, as cargo
+    /// builds again an output that's missing. Each folder the scan lists in it is then judged
+    /// alone (`checks::judge_parts`), so an old `target/release` can go while `target/debug` is
+    /// written to. Not for a kind whose tool may miss a part that's gone, such as a
+    /// `node_modules`, where a package manager that finds its own record in it can count a
+    /// missing package as installed.
+    pub parts: bool,
 }
 
 pub enum Match {
@@ -189,6 +197,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "uv downloads packages again when a project needs them",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "go-build-cache",
@@ -204,6 +213,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "the next Go build compiles again what it held",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "go-module-cache",
@@ -219,6 +229,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "Go downloads modules again when a build needs them",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "gopls-cache",
@@ -233,6 +244,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "gopls indexes a project again when an editor opens it",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "npm-cache",
@@ -243,6 +255,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "npm downloads packages again when an install needs them",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "pnpm-store",
@@ -253,6 +266,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "pnpm downloads packages again; installed node_modules keep their own copies",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "yarn-cache",
@@ -263,6 +277,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "Yarn downloads packages again when an install needs them",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "pip-cache",
@@ -273,6 +288,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "pip downloads packages again when an install needs them",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "homebrew-cache",
@@ -285,6 +301,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "Homebrew downloads a package, or clones a formula's source, again to install it",
         owns_checkouts: true,
+        parts: false,
     },
     Kind {
         id: "whooper-cache",
@@ -299,6 +316,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "Whooper clones and builds it again for its next review",
         owns_checkouts: true,
+        parts: false,
     },
     Kind {
         id: "codex-transcripts",
@@ -313,6 +331,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CheckFirst,
         why: "your past Codex chats, which nothing can make again",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "claude-transcripts",
@@ -323,6 +342,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CheckFirst,
         why: "your past Claude Code chats, which nothing can make again",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "cargo-target",
@@ -341,6 +361,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "cargo build makes it again",
         owns_checkouts: false,
+        parts: true,
     },
     Kind {
         id: "node-modules",
@@ -354,6 +375,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "the project's package manager installs it again",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "git-worktree",
@@ -364,6 +386,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CheckFirst,
         why: "a checkout holds notes and files git doesn't track",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "git-clone",
@@ -374,6 +397,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CheckFirst,
         why: "a repository holds notes and files git doesn't track, and its branches",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "docker-volume-unnamed",
@@ -384,6 +408,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "a container left it behind, and nothing can name it to use it again",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "docker-volume-named",
@@ -394,6 +419,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CheckFirst,
         why: "a named volume may hold data such as a local database",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "docker-image",
@@ -404,6 +430,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "Docker pulls or builds it again",
         owns_checkouts: false,
+        parts: false,
     },
     Kind {
         id: "docker-build-cache",
@@ -414,6 +441,7 @@ pub const KINDS: &[Kind] = &[
         if_unused: Verdict::CanBeDeleted,
         why: "the next docker build builds its steps again",
         owns_checkouts: false,
+        parts: false,
     },
 ];
 
@@ -871,5 +899,28 @@ mod tests {
             volume.removal("docker:volume:app_db", home),
             "`docker volume rm app_db`"
         );
+    }
+
+    /// A part is judged by its item's checks run on it alone, so only a kind whose checks all
+    /// look at the part's own folder may have parts: a tool's lock is the whole item's. And only
+    /// what a command makes again goes in parts.
+    #[test]
+    fn a_kind_whose_folders_go_alone_is_build_output_judged_folder_by_folder() {
+        for kind in KINDS.iter().filter(|kind| kind.parts) {
+            assert_eq!(kind.if_unused, Verdict::CanBeDeleted, "{}", kind.id);
+            assert!(
+                matches!(kind.matches, Match::Dir { .. } | Match::Home(_)),
+                "{}",
+                kind.id
+            );
+            assert!(
+                !kind
+                    .checks
+                    .iter()
+                    .any(|check| matches!(check, Check::ToolLock(_) | Check::UnsavedGit)),
+                "{}",
+                kind.id
+            );
+        }
     }
 }

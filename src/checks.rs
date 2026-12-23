@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::disk::{Disk, Docker, Holder, Holders, How};
+use crate::keep::Keep;
 use crate::kinds::{Kind, Tool};
 use crate::page_types::{CheckResult, Item, Verdict, WrittenRecently};
 
@@ -34,6 +35,10 @@ pub enum Check {
 
 /// The recent-write check's name in `CheckResult::check`.
 pub const RECENT_WRITES: &str = "recent_writes";
+
+/// The name in `CheckResult::check` of what a clean would refuse of an item or a part whatever
+/// uses it, such as a protected place or, for a part, a checkout in it (`scan.rs`).
+pub const UNOFFERED: &str = "unoffered";
 
 /// What the checks read from the machine, once per scan.
 pub struct Machine<'a> {
@@ -96,16 +101,58 @@ pub fn judge(if_unused: &Verdict, checks: &[CheckResult], kept: Option<&str>) ->
 /// that found it in use.
 pub fn judge_item(item: &mut Item, if_unused: &Verdict, kept: Option<&str>, recent_hours: u32) {
     item.verdict = judge(if_unused, &item.checks, kept);
-    let only_recent = item
-        .checks
+    item.written_recently =
+        written_recently(&item.verdict, &item.checks, item.modified, recent_hours);
+}
+
+/// When an In use verdict from `checks` will no longer hold, if the recent-write check is the only
+/// one that found it in use: its last write, `modified`, plus the window of `recent_hours`.
+fn written_recently(
+    verdict: &Verdict,
+    checks: &[CheckResult],
+    modified: i64,
+    recent_hours: u32,
+) -> Option<WrittenRecently> {
+    let only_recent = checks
         .iter()
         .filter(|check| check.in_use)
         .all(|check| check.check == RECENT_WRITES);
-    item.written_recently =
-        (matches!(item.verdict, Verdict::InUse { .. }) && only_recent).then(|| WrittenRecently {
-            offered_from: item.modified + i64::from(recent_hours) * 3600,
-            hours: recent_hours,
-        });
+    (matches!(verdict, Verdict::InUse { .. }) && only_recent).then(|| WrittenRecently {
+        offered_from: modified + i64::from(recent_hours) * 3600,
+        hours: recent_hours,
+    })
+}
+
+/// Judges each of `item`'s parts (`Kind::parts`) as `judge_item` judges an item, with the Keep
+/// list `keep`, then makes the item no safer than each part directly in it, as `judge_nested`
+/// makes an item no safer than one inside it, so its reasons say where, such as `holds debug,
+/// which is in use: written 11 h ago`. Only what uses a part passes up: what a clean refuses of
+/// the part alone (`UNOFFERED`), such as a checkout in it, which only the whole item takes, says
+/// nothing of the item, whose own checks and `judge_nested` judge it. A part's own checks already
+/// cover the parts inside it, so a part's reasons don't repeat theirs. Runs after `judge_item`
+/// judged the item, and before `judge_nested`.
+pub fn judge_parts(item: &mut Item, if_unused: &Verdict, keep: &Keep, recent_hours: u32) {
+    for part in &mut item.parts {
+        let kept = keep.why(&format!("{}/{}", item.id, part.path));
+        part.verdict = judge(if_unused, &part.in_use, kept);
+        part.written_recently =
+            written_recently(&part.verdict, &part.in_use, part.modified, recent_hours);
+    }
+    let Item {
+        parts,
+        verdict,
+        written_recently: recently,
+        ..
+    } = item;
+    for part in parts.iter().filter(|part| !part.path.contains('/')) {
+        let using: Vec<CheckResult> = (part.in_use.iter())
+            .filter(|check| check.check != UNOFFERED)
+            .cloned()
+            .collect();
+        let used = judge(if_unused, &using, None);
+        let recent = written_recently(&used, &using, part.modified, recent_hours);
+        hold((verdict, recently), &part.path, (&used, recent), false);
+    }
 }
 
 /// Makes each item no safer than anything inside it, once `judge_item` has judged each alone. An
@@ -137,51 +184,74 @@ pub fn judge_nested(items: &mut [Item]) {
         let name = path
             .strip_prefix(outer_path)
             .expect("an ancestor holds the path")
-            .display();
-        let held = match &items[inner].verdict {
-            Verdict::InUse { reasons } => Some(Verdict::InUse {
-                reasons: vec![format!(
-                    "holds {name}, which is in use: {}",
-                    reasons.join("; ")
-                )],
-            }),
-            Verdict::Kept { why } => Some(Verdict::Kept {
-                why: format!("holds {name}, which is kept: {why}"),
-            }),
-            Verdict::CheckFirst if owned(&items[*outer], &items[inner]) => None,
-            Verdict::CheckFirst => Some(Verdict::CheckFirst),
-            Verdict::CanBeDeleted => None,
-        };
-        let inner_recent = items[inner].written_recently.clone();
+            .display()
+            .to_string();
+        let owned = owned(&items[*outer], &items[inner]);
+        let inner = (
+            items[inner].verdict.clone(),
+            items[inner].written_recently.clone(),
+        );
         let outer = &mut items[*outer];
-        match (&mut outer.verdict, held) {
-            (Verdict::InUse { reasons }, Some(Verdict::InUse { reasons: more })) => {
-                reasons.extend(more);
-                outer.written_recently = match (outer.written_recently.take(), inner_recent) {
-                    (Some(own), Some(inside)) => Some(WrittenRecently {
-                        offered_from: own.offered_from.max(inside.offered_from),
-                        ..own
-                    }),
-                    _ => None,
-                };
-            }
-            (Verdict::InUse { reasons }, Some(Verdict::Kept { why })) => {
-                reasons.push(why);
-                outer.written_recently = None;
-            }
-            (
-                verdict @ (Verdict::CanBeDeleted | Verdict::CheckFirst),
-                Some(held @ (Verdict::InUse { .. } | Verdict::Kept { .. })),
-            ) => {
-                outer.written_recently =
-                    inner_recent.filter(|_| matches!(held, Verdict::InUse { .. }));
-                *verdict = held;
-            }
-            (verdict @ Verdict::CanBeDeleted, Some(Verdict::CheckFirst)) => {
-                *verdict = Verdict::CheckFirst;
-            }
-            _ => {}
+        hold(
+            (&mut outer.verdict, &mut outer.written_recently),
+            &name,
+            (&inner.0, inner.1),
+            owned,
+        );
+    }
+}
+
+/// Makes `outer`, a verdict and when it's no longer written recently, no safer than `inner`, what's
+/// at `name` inside it, as `judge_nested` says; `owned` when the outer kind owns the inner
+/// checkout, which then passes up only being in use or kept.
+fn hold(
+    outer: (&mut Verdict, &mut Option<WrittenRecently>),
+    name: &str,
+    inner: (&Verdict, Option<WrittenRecently>),
+    owned: bool,
+) {
+    let (verdict, recent) = outer;
+    let (inner, inner_recent) = inner;
+    let held = match inner {
+        Verdict::InUse { reasons } => Some(Verdict::InUse {
+            reasons: vec![format!(
+                "holds {name}, which is in use: {}",
+                reasons.join("; ")
+            )],
+        }),
+        Verdict::Kept { why } => Some(Verdict::Kept {
+            why: format!("holds {name}, which is kept: {why}"),
+        }),
+        Verdict::CheckFirst if owned => None,
+        Verdict::CheckFirst => Some(Verdict::CheckFirst),
+        Verdict::CanBeDeleted => None,
+    };
+    match (verdict, held) {
+        (Verdict::InUse { reasons }, Some(Verdict::InUse { reasons: more })) => {
+            reasons.extend(more);
+            *recent = match (recent.take(), inner_recent) {
+                (Some(own), Some(inside)) => Some(WrittenRecently {
+                    offered_from: own.offered_from.max(inside.offered_from),
+                    ..own
+                }),
+                _ => None,
+            };
         }
+        (Verdict::InUse { reasons }, Some(Verdict::Kept { why })) => {
+            reasons.push(why);
+            *recent = None;
+        }
+        (
+            verdict @ (Verdict::CanBeDeleted | Verdict::CheckFirst),
+            Some(held @ (Verdict::InUse { .. } | Verdict::Kept { .. })),
+        ) => {
+            *recent = inner_recent.filter(|_| matches!(held, Verdict::InUse { .. }));
+            *verdict = held;
+        }
+        (verdict @ Verdict::CanBeDeleted, Some(Verdict::CheckFirst)) => {
+            *verdict = Verdict::CheckFirst;
+        }
+        _ => {}
     }
 }
 
@@ -835,6 +905,7 @@ mod tests {
             written_recently: None,
             checks: Vec::new(),
             change: None,
+            parts: Vec::new(),
         }
     }
 

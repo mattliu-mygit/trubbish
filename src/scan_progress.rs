@@ -965,6 +965,7 @@ mod tests {
             written_recently: None,
             checks,
             change: None,
+            parts: Vec::new(),
         }
     }
 

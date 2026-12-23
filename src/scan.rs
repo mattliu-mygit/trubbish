@@ -18,7 +18,9 @@ use crate::checks::{self, Machine, Target};
 use crate::disk::{Disk, Entry, EntryKind, Space};
 use crate::keep::Keep;
 use crate::kinds::{self, Kind, Markers};
-use crate::page_types::{CheckResult, Item, Node, NodeKind, Scan};
+use crate::page_types::{
+    CheckResult, Item, ItemTreeResponse, Node, NodeKind, Part, Scan, TreeNode, Verdict,
+};
 use crate::scan_progress::{self, Progress};
 use crate::settings::Settings;
 use crate::{Result, state};
@@ -158,6 +160,18 @@ struct Candidate {
     blocks: u64,
     modified: i64,
     target: Target,
+    /// For a kind whose folders may go on their own (`Kind::parts`), each folder the tree lists in
+    /// it.
+    parts: Vec<PartFound>,
+}
+
+/// A folder in an item, to judge alone (`Kind::parts`).
+struct PartFound {
+    /// Its path below the item, such as `debug/deps`.
+    path: String,
+    modified: i64,
+    /// The first checkout it holds, which only the whole item takes with it.
+    checkout: Option<PathBuf>,
 }
 
 /// The items to check in `trees` and Docker: those at or above `smallest`, and every checkout.
@@ -177,6 +191,11 @@ fn candidates(
             private: found.node.private,
             blocks: found.node.blocks,
             modified: found.node.modified,
+            parts: if found.kind.parts {
+                parts_of(found.node, &found.path, markers)
+            } else {
+                Vec::new()
+            },
             target: Target::Path {
                 main_checkout: matches!(found.kind.matches, kinds::Match::GitClone),
                 path: found.path,
@@ -193,6 +212,50 @@ fn candidates(
     });
 
     candidates
+}
+
+/// The folders the tree lists in `node`, the item at `path`, at any depth, but for a checkout and
+/// what's in it, each with the first checkout it holds, by `markers`. The tree lists only folders at or above the scan's size
+/// floor, so an item has at most its size over the floor folders at each depth.
+fn parts_of(node: &Node, path: &Path, markers: &HashMap<PathBuf, Markers>) -> Vec<PartFound> {
+    let checkouts: Vec<&PathBuf> = markers
+        .iter()
+        .filter(|(at, own)| {
+            at.starts_with(path) && (own.has(Markers::GIT_FILE) || own.has(Markers::GIT_FOLDER))
+        })
+        .map(|(at, _)| at)
+        .collect();
+    let mut parts = Vec::new();
+    let mut folders: Vec<(&Node, PathBuf)> = node
+        .children
+        .iter()
+        .map(|child| (child, PathBuf::from(&child.name)))
+        .collect();
+    while let Some((node, relative)) = folders.pop() {
+        if node.kind != NodeKind::Folder {
+            continue;
+        }
+        let at = path.join(&relative);
+        // A checkout is an item of its own, and what's in it is no part of the build output.
+        if checkouts.contains(&&at) {
+            continue;
+        }
+        parts.push(PartFound {
+            path: relative.display().to_string(),
+            modified: node.modified,
+            checkout: checkouts
+                .iter()
+                .find(|checkout| checkout.starts_with(&at))
+                .map(|checkout| (*checkout).clone()),
+        });
+        folders.extend(
+            node.children
+                .iter()
+                .map(|child| (child, relative.join(&child.name))),
+        );
+    }
+    parts.sort_by(|a, b| a.path.cmp(&b.path));
+    parts
 }
 
 /// `candidates` checked and judged, largest first, each counted in `progress` as it's done.
@@ -246,12 +309,20 @@ fn check(
         // What a clean would refuse, such as a worktree in ~/Documents, is never offered.
         if let Some(why) = crate::disk::protected(path, home, kind.id) {
             checks.push(CheckResult {
-                check: "unoffered".into(),
+                check: checks::UNOFFERED.into(),
                 in_use: true,
                 says: why,
             });
         }
     }
+    let parts = match &candidate.target {
+        Target::Path { path, project, .. } => candidate
+            .parts
+            .iter()
+            .map(|part| check_part(part, path, project, kind, home, machine, unoffered))
+            .collect(),
+        _ => Vec::new(),
+    };
     let mut item = Item {
         id: candidate.id.clone(),
         name: candidate.name.clone(),
@@ -266,10 +337,63 @@ fn check(
         written_recently: None,
         checks,
         change: None,
+        parts,
     };
     let kept = keep.why(&candidate.id);
     checks::judge_item(&mut item, &kind.if_unused, kept, machine.recent_hours);
+    checks::judge_parts(&mut item, &kind.if_unused, keep, machine.recent_hours);
     item
+}
+
+/// `part`, a folder in the item at `item` of `kind`, checked alone: its kind's checks on it, with
+/// the item's project, and what a clean would refuse of it as of an item (`helper_refuses`,
+/// `disk::protected`), and a checkout it holds, which only the whole item takes. `judge_parts`
+/// judges it.
+fn check_part(
+    part: &PartFound,
+    item: &Path,
+    project: &Path,
+    kind: &Kind,
+    home: &Path,
+    machine: &Machine,
+    unoffered: &[(PathBuf, Unoffered)],
+) -> Part {
+    let path = item.join(&part.path);
+    let target = Target::Path {
+        path: path.clone(),
+        project: project.to_owned(),
+        main_checkout: false,
+    };
+    let mut in_use: Vec<CheckResult> = checks::run(kind, &target, part.modified, machine)
+        .into_iter()
+        .chain(helper_refuses(&path, unoffered))
+        .filter(|check| check.in_use)
+        .collect();
+    if let Some(why) = crate::disk::protected(&path, home, kind.id) {
+        in_use.push(CheckResult {
+            check: checks::UNOFFERED.into(),
+            in_use: true,
+            says: why,
+        });
+    }
+    if let Some(checkout) = &part.checkout {
+        in_use.push(CheckResult {
+            check: checks::UNOFFERED.into(),
+            in_use: true,
+            says: format!(
+                "{} is a checkout, which goes only with the whole {}",
+                shown_from(checkout, &path),
+                kind.label
+            ),
+        });
+    }
+    Part {
+        path: part.path.clone(),
+        modified: part.modified,
+        in_use,
+        verdict: Verdict::CanBeDeleted,
+        written_recently: None,
+    }
 }
 
 fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
@@ -294,6 +418,7 @@ fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
             blocks: volume.size,
             modified: 0,
             target: Target::Volume(volume.name.clone()),
+            parts: Vec::new(),
         });
     }
     for image in &docker.images {
@@ -307,6 +432,7 @@ fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
             target: Target::Image {
                 containers: image.containers,
             },
+            parts: Vec::new(),
         });
     }
     if let Some(cache) = &docker.build_cache {
@@ -320,6 +446,7 @@ fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
             target: Target::BuildCache {
                 in_use: cache.in_use,
             },
+            parts: Vec::new(),
         });
     }
     found
@@ -362,7 +489,7 @@ fn helper_refuses(path: &Path, unoffered: &[(PathBuf, Unoffered)]) -> Vec<CheckR
                 ),
             };
             Some(CheckResult {
-                check: "unoffered".into(),
+                check: checks::UNOFFERED.into(),
                 in_use: true,
                 says,
             })
@@ -655,10 +782,15 @@ pub fn newest_file(state: &Path) -> Result<Option<(PathBuf, Scan)>> {
 /// off its innermost listed folder by its own sizes.
 pub fn drop_removed(scan: &mut Scan, removed: &[&str]) {
     for &id in removed {
-        let Some(at) = scan.items.iter().position(|item| item.id == id) else {
-            continue;
+        // An item, or else a part of one (`Item::parts`), which the tree always lists.
+        let sizes = match scan.items.iter().position(|item| item.id == id) {
+            Some(at) => {
+                let item = scan.items.remove(at);
+                (item.private, item.blocks, 0)
+            }
+            None if scan.items.iter().any(|item| part_of(item, id).is_some()) => (0, 0, 0),
+            None => continue,
         };
-        let item = scan.items.remove(at);
         if !id.starts_with('/') {
             // Docker's items hold no path, and nothing holds them.
             continue;
@@ -668,13 +800,17 @@ pub fn drop_removed(scan: &mut Scan, removed: &[&str]) {
             .roots
             .iter_mut()
             .find_map(|root| take_node(root, path))
-            .unwrap_or((item.private, item.blocks, 0));
+            .unwrap_or(sizes);
         scan.items
             .retain(|inner| !Path::new(&inner.id).starts_with(path));
         for outer in &mut scan.items {
             if outer.id.starts_with('/') && path.starts_with(&outer.id) {
                 outer.private = outer.private.saturating_sub(private);
                 outer.blocks = outer.blocks.saturating_sub(blocks);
+                let item = Path::new(&outer.id);
+                outer
+                    .parts
+                    .retain(|part| !item.join(&part.path).starts_with(path));
             }
         }
         for root in &mut scan.roots {
@@ -690,6 +826,26 @@ pub fn drop_removed(scan: &mut Scan, removed: &[&str]) {
             .cmp(&(a.private, a.blocks))
             .then_with(|| a.id.cmp(&b.id))
     });
+}
+
+/// The part of `item` whose path is `id`, if any.
+pub fn part_of<'a>(item: &'a Item, id: &str) -> Option<&'a Part> {
+    let below = Path::new(id).strip_prefix(&item.id).ok()?;
+    item.parts
+        .iter()
+        .find(|part| Path::new(&part.path) == below)
+}
+
+/// The node the tree lists at `path`, if any.
+pub fn node_at<'a>(roots: &'a [Node], path: &Path) -> Option<&'a Node> {
+    roots.iter().find_map(|root| {
+        let rest = path.strip_prefix(&root.name).ok()?;
+        rest.components().try_fold(root, |node, name| {
+            node.children
+                .iter()
+                .find(|child| child.name.as_str() == name.as_os_str())
+        })
+    })
 }
 
 /// Removes the node at `path` beneath `root`, returning its private, block, and file counts; None
@@ -731,6 +887,61 @@ fn shrink(node: &mut Node, path: &Path, sizes: (u64, u64, u64)) {
     });
 }
 
+/// `item-tree`: what `scan`'s tree lists in the item `id`, at any depth, each folder a clean may
+/// take on its own, a part of the item or an item inside it, with its verdict.
+pub fn item_tree(scan: &Scan, id: &str) -> Result<ItemTreeResponse> {
+    let item = scan
+        .items
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or_else(|| format!("{id} isn't an item in Trubbish's newest scan"))?;
+    let whole_only = (!kinds::by_id(&item.kind).is_some_and(|kind| kind.parts))
+        .then(|| format!("{}: only the whole item goes", item.label));
+    let tree = id
+        .starts_with('/')
+        .then(|| node_at(&scan.roots, Path::new(id)))
+        .flatten()
+        .map(|node| tree_node(node, Path::new(id), item, &scan.items));
+    Ok(ItemTreeResponse {
+        format: 1,
+        id: id.to_owned(),
+        whole_only,
+        tree,
+    })
+}
+
+/// `node`, at `path` in `item`, as `item_tree` prints it.
+fn tree_node(node: &Node, path: &Path, item: &Item, items: &[Item]) -> TreeNode {
+    let id = path.display().to_string();
+    let judged = if node.kind != NodeKind::Folder || id == item.id {
+        None
+    } else if let Some(part) = part_of(item, &id) {
+        Some((part.verdict.clone(), part.written_recently.clone()))
+    } else {
+        items
+            .iter()
+            .find(|inner| inner.id == id)
+            .map(|inner| (inner.verdict.clone(), inner.written_recently.clone()))
+    };
+    let (verdict, written_recently) = judged.unzip();
+    TreeNode {
+        name: node.name.clone(),
+        kind: node.kind,
+        private: node.private,
+        blocks: node.blocks,
+        files: node.files,
+        modified: node.modified,
+        verdict,
+        written_recently: written_recently.flatten(),
+        children: node
+            .children
+            .iter()
+            .map(|child| tree_node(child, &path.join(&child.name), item, items))
+            .collect(),
+        path: id,
+    }
+}
+
 /// The newest scan, its verdicts judged again with the Keep list as it is now, so `keep` and
 /// `unkeep` show at once rather than at the next scan.
 pub fn newest_judged(state: &Path, home: &Path) -> Result<Option<Scan>> {
@@ -742,6 +953,7 @@ pub fn newest_judged(state: &Path, home: &Path) -> Result<Option<Scan>> {
         if let Some(kind) = kinds::by_id(&item.kind) {
             let kept = keep.why(&item.id);
             checks::judge_item(item, &kind.if_unused, kept, scan.recent_hours);
+            checks::judge_parts(item, &kind.if_unused, &keep, scan.recent_hours);
         }
     }
     checks::judge_nested(&mut scan.items);
@@ -934,6 +1146,187 @@ mod tests {
         );
         assert!(scan.items[1].temporary);
         assert!(!scan.items[0].temporary);
+    }
+
+    /// A Rust project whose `target/debug` was written an hour ago and `target/release` 9 days
+    /// ago, each 300 MiB, with `machine`'s processes, and `prefix` its folder in `/home`.
+    fn build_output(prefix: &str, processes: serde_json::Value) -> Fake {
+        let now = Timestamp::now().as_second();
+        let file = |path: &str, mtime: i64| json!({"path": format!("/home/{prefix}/{path}"), "kind": "file", "private": 300 * MIB, "blocks": 300 * MIB, "mtime": mtime});
+        let folder =
+            |path: &str| json!({"path": format!("/home/{prefix}/{path}"), "kind": "folder"});
+        let mut entries = vec![json!({"path": "/home", "kind": "folder"})];
+        let mut at = String::new();
+        for name in prefix.split('/') {
+            at = if at.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{at}/{name}")
+            };
+            entries.push(json!({"path": format!("/home/{at}"), "kind": "folder"}));
+        }
+        entries.extend([
+            json!({"path": format!("/home/{prefix}/Cargo.toml"), "kind": "file", "private": 100, "blocks": 4096, "mtime": now - 9 * 86_400}),
+            folder("target"),
+            folder("target/debug"),
+            folder("target/debug/deps"),
+            file("target/debug/deps/a", now - 3600),
+            folder("target/release"),
+            file("target/release/b", now - 9 * 86_400),
+        ]);
+        Fake::from_json(&json!({"entries": entries, "processes": processes}).to_string()).unwrap()
+    }
+
+    /// Each part's path and verdict.
+    fn parts(item: &Item) -> Vec<(&str, &Verdict)> {
+        item.parts
+            .iter()
+            .map(|part| (part.path.as_str(), &part.verdict))
+            .collect()
+    }
+
+    /// A folder in build output is judged alone, by its own last write: `release` can go while
+    /// `debug` is written to, and the item names `debug` as what holds it.
+    #[test]
+    fn each_folder_in_build_output_is_judged_by_its_own_last_write() {
+        let scan = scan(
+            &build_output("app", json!([])),
+            &[PathBuf::from("/home")],
+            100 * MIB,
+        );
+        let target = &scan.items[0];
+        assert_eq!(target.id, "/home/app/target");
+        let recent =
+            "written 1 h ago; wait until it's 24 h old, or lower the Written recently setting";
+        assert_eq!(
+            target.verdict,
+            Verdict::InUse {
+                reasons: vec![
+                    recent.into(),
+                    format!("holds debug, which is in use: {recent}")
+                ]
+            }
+        );
+        assert!(target.written_recently.is_some());
+        let in_use = Verdict::InUse {
+            reasons: vec![recent.into()],
+        };
+        assert_eq!(
+            parts(target),
+            [
+                ("debug", &in_use),
+                ("debug/deps", &in_use),
+                ("release", &Verdict::CanBeDeleted)
+            ]
+        );
+        assert!(target.parts[0].written_recently.is_some());
+        // Only folders are parts, and only in a kind whose folders go on their own.
+        assert!(scan.items.iter().skip(1).all(|item| item.parts.is_empty()));
+    }
+
+    /// A checkout in build output, such as one a build script cloned, keeps the folder holding it
+    /// from going on its own, but says nothing more of the item, which goes whole as before.
+    #[test]
+    fn a_checkout_in_a_part_keeps_only_that_part_from_going_alone() {
+        let old = Timestamp::now().as_second() - 9 * 86_400;
+        let file = |path: &str, size: u64| json!({"path": path, "kind": "file", "private": size, "blocks": size, "mtime": old});
+        let disk = Fake::from_json(
+            &json!({
+                "entries": [
+                    folder("/home"),
+                    folder("/home/app"),
+                    file("/home/app/Cargo.toml", 100),
+                    folder("/home/app/target"),
+                    folder("/home/app/target/debug"),
+                    folder("/home/app/target/debug/repo"),
+                    folder("/home/app/target/debug/repo/.git"),
+                    file("/home/app/target/debug/repo/.git/HEAD", 100),
+                    file("/home/app/target/debug/a", 300 * MIB),
+                    folder("/home/app/target/release"),
+                    file("/home/app/target/release/b", 300 * MIB),
+                ],
+                "git": {"/home/app/target/debug/repo": {}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let scan = scan(&disk, &[PathBuf::from("/home")], 100 * MIB);
+        let target = scan
+            .items
+            .iter()
+            .find(|item| item.id == "/home/app/target")
+            .unwrap();
+        // As before parts: Check first, as the clean checkout it holds is.
+        assert_eq!(target.verdict, Verdict::CheckFirst);
+        assert_eq!(
+            parts(target),
+            [
+                (
+                    "debug",
+                    &Verdict::InUse {
+                        reasons: vec![
+                            "/home/app/target/debug/repo is a checkout, which goes only with the whole Rust build output".into()
+                        ]
+                    }
+                ),
+                ("release", &Verdict::CanBeDeleted),
+            ]
+        );
+    }
+
+    /// A process holding a file in `release`, working outside the project, holds only `release`.
+    #[test]
+    fn a_process_holding_a_file_in_a_part_holds_only_that_part() {
+        let disk = build_output(
+            "app",
+            json!([{"pid": 41, "name": "lldb", "cwd": "/home/elsewhere", "files": ["/home/app/target/release/b"]}]),
+        );
+        let scan = scan(&disk, &[PathBuf::from("/home")], 100 * MIB);
+        let target = &scan.items[0];
+        let held = "lldb (process 41) holds b";
+        assert_eq!(
+            parts(target)[2],
+            (
+                "release",
+                &Verdict::InUse {
+                    reasons: vec![held.into()]
+                }
+            )
+        );
+        let Verdict::InUse { reasons } = &target.verdict else {
+            panic!("{:?}", target.verdict)
+        };
+        assert!(
+            reasons.contains(&format!("holds release, which is in use: {held}")),
+            "{reasons:?}"
+        );
+        // `debug` is held by its own recent write alone, not by the process.
+        assert!(
+            target.parts[0]
+                .in_use
+                .iter()
+                .all(|check| check.check == checks::RECENT_WRITES)
+        );
+    }
+
+    /// A part in a place Trubbish never deletes from is never offered, as its item isn't.
+    #[test]
+    fn a_part_in_a_protected_place_is_not_offered() {
+        let disk = build_output("Library/Mobile Documents/app", json!([]));
+        let scan = scan(&disk, &[PathBuf::from("/home")], 100 * MIB);
+        let target = &scan.items[0];
+        assert_eq!(target.id, "/home/Library/Mobile Documents/app/target");
+        let release = &target.parts[2];
+        assert_eq!(release.path, "release");
+        let Verdict::InUse { reasons } = &release.verdict else {
+            panic!("{:?}", release.verdict)
+        };
+        assert_eq!(
+            reasons,
+            &[
+                "it is in or holds /home/Library/Mobile Documents, which Trubbish never deletes from"
+            ]
+        );
     }
 
     /// After a clean, a removed item, the items in it, and its folder leave the scan, and its

@@ -3,6 +3,7 @@ import { Button, ListRow, Select, SelectableList, TextField } from "solid-ditto"
 import type { Item, Verdict } from "./api.gen";
 import { shortTime, signedSize, size } from "./format";
 import { fromHome, middleTruncate } from "./paths";
+import { ItemTree } from "./ItemTree";
 import { gone, MAX_CLEAN, type PageStore, type View } from "./store";
 
 /** The views: filters over the one list of items, so an item can be in several. Written recently
@@ -37,17 +38,18 @@ export function verdictWords(item: Item): string {
   }
 }
 
-/** What deleting all of `items` would free: an item inside another of them, such as a worktree's
- * `target/`, is already in that one's size, so it isn't added again. */
-export function freesTogether(items: Item[]): number {
-  const paths = new Set(items.map((item) => item.id));
+/** What deleting all of `items` would free: an item or folder inside another of them, such as a
+ * worktree's `target/`, is already in that one's size, so it isn't added again. */
+export function freesTogether(items: { id?: string; path?: string; private: number }[]): number {
+  const idOf = (item: { id?: string; path?: string }) => item.id ?? item.path ?? "";
+  const paths = new Set(items.map(idOf));
   const inAnother = (id: string) => {
     for (let at = id.lastIndexOf("/"); at > 0; at = id.lastIndexOf("/", at - 1)) {
       if (paths.has(id.slice(0, at))) return true;
     }
     return false;
   };
-  return items.reduce((sum, item) => (inAnother(item.id) ? sum : sum + item.private), 0);
+  return items.reduce((sum, item) => (inAnother(idOf(item)) ? sum : sum + item.private), 0);
 }
 
 /** How the item's size changed since the scan a day before, such as "+18.0 GiB since yesterday";
@@ -95,7 +97,11 @@ export function Items(props: { store: PageStore; items: Item[]; home?: string })
   const offers = () => shown().filter(offered);
   const busy = () => shown().filter((item) => !offered(item));
   const options = () => VIEWS.map((view) => ({ value: view.value, label: `${view.label} · ${props.items.filter((item) => view.shows(item) && here(item)).length}` }));
-  const chosen = () => props.items.filter((item) => props.store.selected().has(item.id));
+  const chosenItems = () => props.items.filter((item) => props.store.selected().has(item.id));
+  /** The checked items, then the folders checked in items' trees that aren't items themselves. */
+  const chosen = () => [...chosenItems(), ...props.store.selectedFolders().filter((node) => !props.items.some((item) => item.id === node.path))];
+  /** The checked items in the list's order, largest first, then the checked folders. */
+  const clean = () => props.store.clean(chosen().map((one) => ("id" in one ? one.id : one.path)));
   const count = () => props.store.selected().size;
   const empty = () => EMPTY[view().value] ?? EMPTY_ELSE;
   const things = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
@@ -136,7 +142,12 @@ export function Items(props: { store: PageStore; items: Item[]; home?: string })
           <div class="t-items-toolbar">
             {toolbar()}
             <Show when={count() > 0}>
-              <span class="t-quiet">{things(count())} selected in other views</span>
+              <span class="t-quiet">
+                {things(count())} selected · frees {size(freesTogether(chosen()))}
+              </span>
+              <Button variant="primary" disabled={running() || count() > MAX_CLEAN || props.store.state.action?.state === "running"} onClick={clean}>
+                {running() ? "Cleaning…" : `Clean ${things(count())}`}
+              </Button>
             </Show>
           </div>
         }
@@ -152,7 +163,7 @@ export function Items(props: { store: PageStore; items: Item[]; home?: string })
           actionLabel={running() ? "Cleaning…" : `Clean ${things(count())}`}
           actionDisabled={running() || count() > MAX_CLEAN || props.store.state.action?.state === "running"}
           // In the list's order, largest first.
-          onAction={() => props.store.clean(props.items.filter((item) => props.store.selected().has(item.id)).map((item) => item.id))}
+          onAction={clean}
           current={props.store.state.current ?? undefined}
           empty={empty()}
           toolbar={toolbar()}
@@ -215,6 +226,7 @@ function Row(props: { store: PageStore; item: Item; home?: string; chip?: boolea
               )}
             </For>
           </ul>
+          <ItemTree store={props.store} item={props.item} />
           <Show
             when={props.item.verdict.is === "kept"}
             fallback={

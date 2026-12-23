@@ -84,6 +84,11 @@ pub struct Planned {
     /// The folder's device and inode when the request was made, which it must still have when it
     /// goes; None for Docker's items, which have no folder here.
     pub identity: Option<(u64, u64)>,
+    /// For a folder in an item that goes on its own (`Item::parts`), the item's ID: it is deleted
+    /// file by file, never by the kind's command, which would take the whole item, and checked
+    /// again with the item's project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
 }
 
 /// How one item goes (`kinds::Remove`, with the paths filled in).
@@ -311,17 +316,7 @@ pub fn offered<'a>(scan: &'a Scan, id: &str) -> Result<(&'a Item, &'static str)>
             "{id} isn't an item in Trubbish's newest scan; scan again and choose again"
         ));
     };
-    let verdict = match &item.verdict {
-        Verdict::CanBeDeleted => "Can be deleted",
-        Verdict::CheckFirst => "Check first",
-        Verdict::InUse { reasons } if item.written_recently.is_some() => {
-            return Err(format!("{id} was written recently: {}", reasons.join("; ")));
-        }
-        Verdict::InUse { reasons } => {
-            return Err(format!("{id} is in use: {}", reasons.join("; ")));
-        }
-        Verdict::Kept { why } => return Err(format!("{id} is kept: {why}")),
-    };
+    let verdict = offered_as(id, &item.verdict, item.written_recently.is_some())?;
     Ok((item, verdict))
 }
 
@@ -345,6 +340,27 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
     let mut archives: Vec<PathBuf> = Vec::new();
     for id in ids {
         if items.iter().any(|planned| planned.id == *id) {
+            continue;
+        }
+        if scan.items.iter().all(|item| item.id != *id) {
+            // A folder in an item that goes on its own, unless something else named holds it,
+            // which takes it with it.
+            let part = scan
+                .items
+                .iter()
+                .find_map(|item| scan::part_of(item, id).map(|part| (item, part)));
+            let Some((item, part)) = part else {
+                return Err(format!(
+                    "{id} isn't an item in Trubbish's newest scan; scan again and choose again"
+                ));
+            };
+            if ids
+                .iter()
+                .any(|other| other != id && Path::new(id).starts_with(other))
+            {
+                continue;
+            }
+            items.push(plan_part(&scan, item, part, id, home, disk)?);
             continue;
         }
         let (item, verdict) = offered(&scan, id)?;
@@ -463,6 +479,7 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             private: item.private,
             how,
             identity,
+            part_of: None,
         });
     }
     // Inner items first, so a worktree's build output goes by its own command before the
@@ -502,6 +519,59 @@ pub fn save_for_agent(state: &Path, request: &Request) -> Result<()> {
     .map_err(|error| format!("can't write {}: {error}", file.display()))
 }
 
+/// Whether a clean takes what has `verdict`, written recently when only a recent write holds it:
+/// its verdict in words, `Can be deleted` or `Check first`, or why not. The one rule for an item
+/// (`offered`) and a part (`plan_part`), which the scan's verdicts and the page's checkboxes
+/// follow.
+fn offered_as(id: &str, verdict: &Verdict, written_recently: bool) -> Result<&'static str> {
+    match verdict {
+        Verdict::CanBeDeleted => Ok("Can be deleted"),
+        Verdict::CheckFirst => Ok("Check first"),
+        Verdict::InUse { reasons } if written_recently => {
+            Err(format!("{id} was written recently: {}", reasons.join("; ")))
+        }
+        Verdict::InUse { reasons } => Err(format!("{id} is in use: {}", reasons.join("; "))),
+        Verdict::Kept { why } => Err(format!("{id} is kept: {why}")),
+    }
+}
+
+/// The plan for `part`, at `id` in `item`: offered as an item is, of a kind whose folders go on
+/// their own, outside the protected places, and a folder still; deleted file by file, or on
+/// Prompting Time's storage helper by the helper.
+fn plan_part(
+    scan: &crate::page_types::Scan,
+    item: &crate::page_types::Item,
+    part: &crate::page_types::Part,
+    id: &str,
+    home: &Path,
+    disk: &dyn Disk,
+) -> Result<Planned> {
+    let verdict = offered_as(id, &part.verdict, part.written_recently.is_some())?;
+    let kind = kinds::by_id(&item.kind)
+        .filter(|kind| kind.parts)
+        .ok_or_else(|| format!("{id} goes only with the whole of {}", item.id))?;
+    let path = Path::new(id);
+    if let Some(why) = disk::protected(path, home, kind.id) {
+        return Err(format!("{id}: {why}"));
+    }
+    let found = disk.identify(path)?;
+    let how = match found.helper {
+        Some(entry) => How::Helper { id: entry },
+        None => How::Rm,
+    };
+    Ok(Planned {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        kind: kind.id.into(),
+        label: item.label.clone(),
+        verdict: verdict.into(),
+        private: scan::node_at(&scan.roots, path).map_or(0, |node| node.private),
+        how,
+        identity: Some((found.dev, found.ino)),
+        part_of: Some(item.id.clone()),
+    })
+}
+
 /// Whether `planned` is what `plan` makes for its ID: its kind recognizes it (`Kind::fits`), a
 /// folder is outside the protected places and has its identity, and its `How` is its kind's, with
 /// the same command (its program one `disk::programs` could have found), folder, Trash, worktree
@@ -510,16 +580,32 @@ fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<
     let kind = kinds::by_id(&planned.kind)
         .ok_or_else(|| format!("no kind is {}", shown(&planned.kind)))?;
     let id = &planned.id;
-    // The first kind that fits, as a scan recognizes it.
+    // The first kind that fits, as a scan recognizes it: the item's, for a part in it.
+    let item = planned.part_of.as_ref().unwrap_or(id);
     if kinds::KINDS
         .iter()
-        .find(|kind| kind.fits(id, home, disk))
+        .find(|kind| kind.fits(item, home, disk))
         .map(|kind| kind.id)
         != Some(kind.id)
     {
-        return Err(format!("{} isn't {}", shown(id), kind.label));
+        return Err(format!("{} isn't {}", shown(item), kind.label));
     }
     let path = Path::new(id);
+    if let Some(item) = &planned.part_of {
+        let inside = path.starts_with(item) && path != Path::new(item);
+        let deleted = match &planned.how {
+            How::Rm => true,
+            How::Helper { id } => !id.is_empty(),
+            _ => false,
+        };
+        if !(kind.parts && inside && deleted) {
+            return Err(format!(
+                "{} doesn't go on its own as a folder in {}",
+                shown(id),
+                shown(item)
+            ));
+        }
+    }
     if id.starts_with('/') {
         if let Some(why) = disk::protected(path, home, kind.id) {
             return Err(format!("{}: {why}", shown(id)));
@@ -546,6 +632,10 @@ fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<
     let on_helper = disk::on_helper();
     if on_helper != matches!(planned.how, How::Helper { .. } | How::Hold { .. }) {
         return Err(format!("{} doesn't go as a {} goes", shown(id), kind.label));
+    }
+    // A part goes file by file, checked above, never by its kind's own way.
+    if planned.part_of.is_some() {
+        return Ok(());
     }
     let fits = match (&kind.remove, &planned.how) {
         (Remove::Command { .. } | Remove::Rm, How::Helper { id }) => {
@@ -667,6 +757,12 @@ pub fn render(request: &Request) -> String {
             shown(&planned.label),
             shown(&planned.verdict),
         ));
+        if let Some(item) = &planned.part_of {
+            text.push_str(&format!(
+                "  a folder in {}, which goes on its own; the rest of it stays\n",
+                shown(item)
+            ));
+        }
         match &planned.how {
             How::Command { argv, cwd, env } => text.push_str(&format!(
                 "  by `{}` in {}, with {} set to it\n",
@@ -1163,6 +1259,17 @@ mod tests {
     /// Saves `how` for `item` as a confirmed request whose fingerprint matches its text, as
     /// anything that can write the state folder could.
     fn saved(home: &Path, item: &Path, kind: &str, how: How) -> PathBuf {
+        saved_part(home, item, kind, how, None)
+    }
+
+    /// `saved`, for a folder in the item `part_of`.
+    fn saved_part(
+        home: &Path,
+        item: &Path,
+        kind: &str,
+        how: How,
+        part_of: Option<&Path>,
+    ) -> PathBuf {
         use std::os::unix::fs::MetadataExt;
         let metadata = fs::metadata(item).unwrap();
         let request = Request {
@@ -1177,6 +1284,7 @@ mod tests {
                 private: 1,
                 how,
                 identity: Some((metadata.dev(), metadata.ino())),
+                part_of: part_of.map(|item| item.display().to_string()),
             }],
         };
         let file = home.join("confirmed.json");
@@ -1201,6 +1309,7 @@ mod tests {
             private,
             how,
             identity: None,
+            part_of: None,
         };
         let request = Request {
             date: "2026-12-23".into(),
@@ -1293,6 +1402,46 @@ mod tests {
             let error = Confirmed::reread(&file, &home, &disk::Direct::new(&home))
                 .err()
                 .unwrap_or_else(|| panic!("{how:?} was read"));
+            assert!(error.contains("isn't a request Trubbish makes"), "{error}");
+        }
+    }
+
+    /// A folder in build output is read only as a folder in an item whose folders go on their
+    /// own, deleted file by file: never by a command, nor named in another item or one of a kind
+    /// taken only whole.
+    #[test]
+    fn a_request_file_can_t_name_a_part_its_item_doesn_t_hold() {
+        let (_folder, home, modules) = project();
+        let target = home.join("app/target");
+        let release = target.join("release");
+        fs::create_dir_all(&release).unwrap();
+        fs::write(home.join("app/Cargo.toml"), "[package]\n").unwrap();
+        let disk = disk::Direct::new(&home);
+        let file = saved_part(&home, &release, "cargo-target", How::Rm, Some(&target));
+        assert!(Confirmed::reread(&file, &home, &disk).is_ok());
+        let cargo = How::Command {
+            argv: vec!["/bin/sh".into(), "clean".into()],
+            cwd: home.join("app"),
+            env: "CARGO_TARGET_DIR".into(),
+        };
+        let forged = [
+            (&release, "cargo-target", cargo, &target),
+            (&release, "cargo-target", How::Rm, &modules),
+            (&target, "cargo-target", How::Rm, &target),
+            (&modules.join("pkg"), "node-modules", How::Rm, &modules),
+        ];
+        fs::create_dir_all(modules.join("pkg")).unwrap();
+        for (part, kind, how, item) in forged {
+            let file = saved_part(&home, part, kind, how.clone(), Some(item));
+            let error = Confirmed::reread(&file, &home, &disk)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} in {} by {how:?} was read",
+                        part.display(),
+                        item.display()
+                    )
+                });
             assert!(error.contains("isn't a request Trubbish makes"), "{error}");
         }
     }

@@ -331,6 +331,7 @@ mod tests {
             private: 1,
             how,
             identity: Some((1, 2)),
+            part_of: None,
         }
     }
 

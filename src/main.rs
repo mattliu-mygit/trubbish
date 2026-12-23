@@ -66,6 +66,12 @@ enum Command {
         /// The item's path or Docker ID, such as `docker:volume:app_db`.
         item: String,
     },
+    /// For the page: prints what the newest scan lists in one item, at any depth, as JSON, each
+    /// folder a clean may take on its own with its verdict.
+    ItemTree {
+        /// The item's path or Docker ID.
+        item: String,
+    },
     /// Puts a path or Docker item on the Keep list, so Trubbish never offers it.
     Keep {
         path: String,
@@ -228,6 +234,7 @@ fn main() -> ExitCode {
             state::dir().and_then(|state| print_json(&settings::save(&state, &settings)?))
         }
         Command::Explain { item } => explain(&item).map(|text| print!("{text}")),
+        Command::ItemTree { item } => item_tree(&item),
         Command::Keep { path, why } => state::dir().and_then(|state| {
             let home = run::home()?;
             println!("{}", keep::add(&state, &home, &path, &why)?);
@@ -374,7 +381,11 @@ fn view() -> Result<()> {
         .then(|| fs::read_to_string(state.join(state::SCANNING)).ok())
         .flatten()
         .map(|since| since.trim().to_owned());
-    let scan = scan::newest_judged(&state, &run::home()?)?;
+    let mut scan = scan::newest_judged(&state, &run::home()?)?;
+    // Each item's parts are `item-tree`'s, which the page reads as a row opens.
+    for item in scan.iter_mut().flat_map(|scan| &mut scan.items) {
+        item.parts.clear();
+    }
     let view = ViewResponse {
         format: 1,
         totals: scan.as_ref().map(|scan| history::totals(&scan.items)),
@@ -388,6 +399,26 @@ fn view() -> Result<()> {
             .and_then(|text| serde_json::from_str(&text).ok()),
     };
     println!("{}", serde_json::to_string(&view).expect("a view is JSON"));
+    Ok(())
+}
+
+/// Such as `In use: written 11 h ago`, as `explain` says a verdict.
+fn verdict_words(verdict: &page_types::Verdict) -> String {
+    match verdict {
+        page_types::Verdict::CanBeDeleted => "Can be deleted".to_string(),
+        page_types::Verdict::CheckFirst => "Check first".to_string(),
+        page_types::Verdict::InUse { reasons } => format!("In use: {}", reasons.join("; ")),
+        page_types::Verdict::Kept { why } => format!("Kept: {why}"),
+    }
+}
+
+fn item_tree(id: &str) -> Result<()> {
+    let state = state::dir()?;
+    let Some(scan) = scan::newest_judged(&state, &run::home()?)? else {
+        return Err("Trubbish hasn't scanned yet".into());
+    };
+    let tree = scan::item_tree(&scan, id)?;
+    println!("{}", serde_json::to_string(&tree).expect("a tree is JSON"));
     Ok(())
 }
 
@@ -422,6 +453,30 @@ fn explain(item: &str) -> Result<String> {
         ));
     };
     let mut out = String::new();
+    if let Some(part) = scan::part_of(found, &wanted) {
+        let node = scan::node_at(&scan.roots, std::path::Path::new(&wanted));
+        let _ = writeln!(
+            out,
+            "{wanted} is a folder in {}, judged on its own.\n",
+            found.id
+        );
+        let _ = writeln!(
+            out,
+            "{} ({}) · frees {} · {} on disk · last written {}",
+            found.label,
+            found.kind,
+            status::gib(node.map_or(0, |node| node.private)),
+            status::gib(node.map_or(0, |node| node.blocks)),
+            status::local_seconds(part.modified)
+        );
+        let _ = writeln!(out, "Verdict: {}", verdict_words(&part.verdict));
+        let _ = writeln!(
+            out,
+            "Removed by: deleted file by file on its own, the rest of {} staying, only in a clean you confirm in Prompting Time",
+            found.id
+        );
+        return Ok(out);
+    }
     if found.id != wanted {
         let _ = writeln!(out, "{wanted} is inside {}.\n", found.id);
     }
@@ -440,13 +495,7 @@ fn explain(item: &str) -> Result<String> {
             String::new()
         }
     );
-    let verdict = match &found.verdict {
-        page_types::Verdict::CanBeDeleted => "Can be deleted".to_string(),
-        page_types::Verdict::CheckFirst => "Check first".to_string(),
-        page_types::Verdict::InUse { reasons } => format!("In use: {}", reasons.join("; ")),
-        page_types::Verdict::Kept { why } => format!("Kept: {why}"),
-    };
-    let _ = writeln!(out, "Verdict: {verdict}");
+    let _ = writeln!(out, "Verdict: {}", verdict_words(&found.verdict));
     let _ = writeln!(
         out,
         "Temporary: {}, {}",

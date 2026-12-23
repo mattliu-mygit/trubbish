@@ -342,7 +342,9 @@ pub(super) fn recheck(
         }) {
             return Ok(Some(format!("can't read it again: {error}")));
         }
-        let project = match project_of(&path, home, disk) {
+        // A part's project is its item's, as the scan judged it.
+        let item = planned.part_of.as_ref().map_or(path.clone(), PathBuf::from);
+        let project = match project_of(&item, home, disk) {
             Ok(project) => project,
             Err(error) => return Ok(Some(format!("can't read it again: {error}"))),
         };
