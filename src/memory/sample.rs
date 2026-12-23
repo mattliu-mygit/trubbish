@@ -88,24 +88,15 @@ impl Sampler {
             .is_some_and(|&row| row >= STOPPABLE_IN_A_ROW)
     }
 
-    /// Takes on what `previous` carried, if it was written within `RESUME_WITHIN` of `now`.
+    /// Takes on how long pressure has been high from `previous`, if it was written within
+    /// `RESUME_WITHIN` of `now`, and nothing a verdict rests on: `now.json` sits where the chat's
+    /// agent's shell can write, so idle times, origins, and verdicts start afresh, and a leftover
+    /// from before is Check first until Trubbish sees it go idle again.
     pub fn resume(&mut self, previous: &Current, now: i64) {
         if now - previous.sampled_at > RESUME_WITHIN || previous.sampled_at > now {
             return;
         }
-        for tracked in &previous.groups {
-            (self.busy).insert(
-                tracked.group.id.clone(),
-                previous.sampled_at - tracked.group.idle_seconds,
-            );
-            (self.before).insert(
-                tracked.group.id.clone(),
-                (tracked.group.verdict.clone(), tracked.group.cpu_percent),
-            );
-        }
-        self.origins = previous.origins.clone();
         self.elevated_since = previous.elevated_since;
-        self.last_at = Some(previous.sampled_at);
     }
 
     /// One sample: `reading` at `now_ms`, milliseconds since 1970, with each app's bundle ID from
@@ -547,8 +538,8 @@ mod tests {
             ["idle 10 min, zsh, which started it, is gone"]
         );
 
-        // `trubbish run` starts again within 5 minutes: the same idle time, without the minute
-        // it didn't watch, the same origin, and no stop by the agent until two samples rate it.
+        // `trubbish run` starts again within 5 minutes: it takes nothing a verdict rests on from
+        // the file, so the leftover is Check first again until Trubbish sees it idle itself.
         let mut again = Sampler::new(PathBuf::from("/home/me"), 1);
         again.resume(&later, START + 670);
         let resumed = again.step(
@@ -556,14 +547,12 @@ mod tests {
             ms(670),
             |_| None,
         );
-        assert_eq!(group(&resumed, "cargo build").idle_seconds, 610);
-        assert_eq!(
-            group(&resumed, "cargo test").verdict.is,
+        assert_ne!(
+            group(&resumed, "cargo build").verdict.is,
             StopVerdict::CanBeStopped
         );
-        assert!(!again.may_stop("build:42:420"));
         every_10_s(&mut again, &[cargo, other], 680, 690);
-        assert!(again.may_stop("build:42:420"));
+        assert!(!again.may_stop("build:42:420"));
     }
 
     /// Samples `procs` every 10 s from `from` to `to` seconds after `START`, and returns the last.
