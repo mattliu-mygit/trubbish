@@ -874,3 +874,85 @@ fn the_agent_cleans_the_old_files_of_a_folder_a_recent_write_holds_back() {
         true
     );
 }
+
+/// `chat-list` pages the chats, newest activity first, each titled by its first message;
+/// `chat-open` makes another chat the current one, which `chat-send` then goes to, keeping that
+/// chat's own AI; `chat-read --chat` reads one without opening it; an unknown ID is refused.
+#[test]
+fn past_chats_are_listed_newest_first_and_one_opened_takes_the_next_message() {
+    let trubbish = Trubbish::new();
+    let empty = trubbish.json(&["chat-list"]);
+    assert_eq!(empty, json!({"chats": [], "next": null}));
+
+    let first = trubbish.json(&[
+        "chat-send",
+        "--new",
+        "--ai",
+        "claude",
+        "Why is the disk full?\nThanks",
+    ]);
+    let first = first["chat_id"].as_str().unwrap().to_owned();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let second = trubbish.json(&["chat-send", "--new", "--ai", "codex", "Clean my caches"]);
+    let second = second["chat_id"].as_str().unwrap().to_owned();
+
+    let listed = trubbish.json(&["chat-list"]);
+    let ids = |list: &Value| -> Vec<String> {
+        (list["chats"].as_array().unwrap().iter())
+            .map(|chat| chat["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        ids(&listed),
+        [second.as_str(), first.as_str()],
+        "{listed:#}"
+    );
+    assert_eq!(listed["chats"][1]["title"], "Why is the disk full?");
+    assert_eq!(listed["chats"][1]["ai"], "claude");
+    assert_eq!(listed["chats"][0]["ai"], "codex");
+    assert_eq!(listed["next"], Value::Null);
+
+    // A page of one, then the next from its cursor; a query keeps the titles holding it.
+    let page = trubbish.json(&["chat-list", "--limit", "1"]);
+    assert_eq!(ids(&page), [second.as_str()]);
+    let cursor = page["next"].as_str().unwrap();
+    assert_eq!(
+        ids(&trubbish.json(&["chat-list", "--before", cursor])),
+        [first.as_str()]
+    );
+    assert_eq!(
+        ids(&trubbish.json(&["chat-list", "--query", "DISK"])),
+        [first.as_str()]
+    );
+
+    // Reading the first by its ID leaves the second current.
+    assert_eq!(
+        trubbish.json(&["chat-read", "--chat", &first])["chat_id"],
+        first.as_str()
+    );
+    assert_eq!(trubbish.json(&["chat-read"])["chat_id"], second.as_str());
+
+    // Opening the first makes it current with its own AI, and the next message goes to it.
+    let opened = trubbish.json(&["chat-open", &first]);
+    assert_eq!(
+        (&opened["chat_id"], &opened["ai"]),
+        (&json!(first), &json!("claude"))
+    );
+    assert_eq!(opened["next"]["ai"], "codex");
+    let sent = trubbish.json(&["chat-send", "And now?"]);
+    assert_eq!(sent["chat_id"], first.as_str());
+    let queued = |chat: &Value| chat["chat"]["queue"].to_string().contains("And now?");
+    assert!(queued(&sent), "{sent:#}");
+    let read = trubbish.json(&["chat-read", "--chat", &second]);
+    assert!(!queued(&read), "{read:#}");
+
+    // An ID no chat has, or one that isn't an ID, is refused, and the current chat stays.
+    let unknown = "0".repeat(32);
+    assert!(
+        trubbish
+            .refused(&["chat-open", &unknown])
+            .contains("no chat")
+    );
+    assert!(trubbish.refused(&["chat-open", "nope"]).contains("nope"));
+    assert_eq!(trubbish.json(&["chat-read"])["chat_id"], first.as_str());
+}

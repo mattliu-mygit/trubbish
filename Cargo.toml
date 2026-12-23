@@ -11,9 +11,11 @@ prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time
 clap = { version = "4", features = ["derive"] }
 # The chat's agent: eevee runs Claude Code, Devin, or Codex, and eevee-chat keeps the chat, runs its
 # host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
-# pinned by one rev; bump both revs together to take a new eevee.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931" }
-eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931" }
+# pinned by one rev; bump every rev together to take a new eevee. eevee-os holds the mark an agent's
+# processes carry (`eevee_os::agent::started_by_agent`).
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "46fdf7a4da1843da2b87dec86d95b3e4ca83dc81" }
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "46fdf7a4da1843da2b87dec86d95b3e4ca83dc81" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "46fdf7a4da1843da2b87dec86d95b3e4ca83dc81" }
 jiff = "1"
 jsonschema = { version = "0.63", default-features = false }
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
@@ -30,7 +32,7 @@ ts-rs = { version = "12", default-features = false, features = ["serde-compat"] 
 
 [dev-dependencies]
 # eevee's stand-in CLIs (`eevee::fake`), which the chat's blackbox tests put on the PATH.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931", features = ["fake"] }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "46fdf7a4da1843da2b87dec86d95b3e4ca83dc81", features = ["fake"] }
 tempfile = "3"
 
 [profile.release]

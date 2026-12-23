@@ -250,7 +250,7 @@ impl From<String> for Error {
 
 /// `clean <item>… --print | --expect <fingerprint>`.
 pub fn clean(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
-    if matches!(mode, Mode::Expect(_)) && eevee_chat::started_by_agent() {
+    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
         return Err(Error::Refused(
             "a chat's agent started this clean; only you can confirm a clean, on Trubbish's page"
                 .into(),

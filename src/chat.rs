@@ -31,7 +31,7 @@
 //! `memory:[<group IDs>]`, which runs the `memory-stop` action Matt confirms. Check first items it
 //! suggests with `propose`, whose card's Clean these runs the `clean` action Matt confirms, and
 //! whose Add to selection checks them on the page. `clean --expect` and `memory-stop --expect`
-//! refuse a process the agent started (`eevee_chat::started_by_agent`).
+//! refuse a process the agent started (`eevee_os::agent::started_by_agent`).
 //!
 //! The agent works in a folder of its own, `$XDG_CACHE_HOME/trubbish/chats/<id>` (default
 //! `~/.cache/trubbish/chats/<id>`), outside the state folder, where its approvals' answers wait
@@ -48,6 +48,7 @@ use eevee::spec::{
 };
 use eevee_chat::choice::{self, Choice};
 use eevee_chat::choices::{Ai, Choices};
+use eevee_chat::format::ChatList;
 use eevee_chat::store::{FileStore, Reply, Steer, Store};
 use eevee_chat::tools::ToolServer;
 use eevee_chat::{ChatId, Host, Keep, Opening, Plan, Product, actions, deny, host};
@@ -679,6 +680,33 @@ pub fn read(id: Option<&str>) -> Result<ChatResponse> {
     response(&state, &store(&state)?, &chat)
 }
 
+/// `chat-list [--limit <n>] [--before <cursor>] [--query <text>]`: a page of the chats, newest
+/// activity first, each with its title, times, AI, model, status, and message count, and the
+/// cursor of the next page; with `--query`, only those whose title holds it, ignoring case. Reads
+/// each chat's head only.
+pub fn list(limit: usize, before: Option<&str>, query: Option<&str>) -> Result<ChatList> {
+    let state = state::dir()?;
+    actions::list(&store(&state)?, limit, before, query).map_err(|error| error.to_string())
+}
+
+/// `chat-open <id>`: makes the chat `id` names the current one, which `chat-read` prints and
+/// `chat-send` sends to without `--item` or `--new`, and prints it. Its AI, model, and effort stay
+/// its own; what a new chat starts with doesn't change. Refused for a chat the store doesn't hold.
+pub fn open(id: &str) -> Result<ChatResponse> {
+    let state = state::dir()?;
+    let store = store(&state)?;
+    let chat = chosen(&state, Some(id))?;
+    store.head(&chat).map_err(|error| error.to_string())?;
+    make_current(&state, &chat)?;
+    response(&state, &store, &chat)
+}
+
+fn make_current(state: &Path, chat: &ChatId) -> Result<()> {
+    let path = state.join(state::CHAT);
+    state::write_atomic(&path, &format!("{chat}\n"))
+        .map_err(|error| format!("can't write {}: {error}", path.display()))
+}
+
 fn response(state: &Path, store: &FileStore, chat: &ChatId) -> Result<ChatResponse> {
     let stored = store.read(chat).map_err(|error| error.to_string())?;
     let read = actions::read(store, chat).map_err(|error| error.to_string())?;
@@ -724,9 +752,7 @@ pub fn send(id: Option<&str>, new: bool, with: Option<Choice>, text: &str) -> Re
             let settings = serde_json::to_value(&choice).expect("a choice is JSON");
             let chat = actions::new_chat(&store, settings, Some(CONTEXT))
                 .map_err(|error| error.to_string())?;
-            let path = state.join(state::CHAT);
-            state::write_atomic(&path, &format!("{chat}\n"))
-                .map_err(|error| format!("can't write {}: {error}", path.display()))?;
+            make_current(&state, &chat)?;
             chat
         }
     };
@@ -854,7 +880,7 @@ pub fn answer(
     answers: Vec<String>,
     mode: &Mode,
 ) -> std::result::Result<(), AnswerError> {
-    if matches!(mode, Mode::Expect(_)) && eevee_chat::started_by_agent() {
+    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
         return Err(AnswerError::Refused(
             "a chat's agent started this; only you answer the agent, on Trubbish's page".into(),
         ));
@@ -951,7 +977,7 @@ mod tests {
                 assert_eq!(name, tools::SERVER);
                 assert_eq!(env.keys().collect::<Vec<_>>(), ["EEVEE_CHAT_ID"]);
                 assert_eq!(spec.additions.mcp_servers.len(), 1);
-                assert!(spec.additions.env.contains_key(eevee_chat::AGENT_VAR));
+                assert!(spec.additions.env.contains_key(eevee_os::agent::AGENT_VAR));
                 let prompt = spec.system_prompt.as_deref().unwrap();
                 assert!(
                     prompt.contains("yourself with the `clean` tool"),

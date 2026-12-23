@@ -35,7 +35,7 @@ pub fn print() -> Result<()> {
 
 /// `put-back <held id> --print | --expect <fingerprint>`.
 pub fn put_back(held_id: &str, mode: &Mode) -> std::result::Result<(), Error> {
-    if matches!(mode, Mode::Expect(_)) && eevee_chat::started_by_agent() {
+    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
         return Err(Error::Refused(
             "a chat's agent asked for this; only you put back what Prompting Time holds, on \
              Trubbish's page"

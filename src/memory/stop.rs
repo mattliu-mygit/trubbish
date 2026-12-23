@@ -219,7 +219,7 @@ pub fn render(request: &Request) -> String {
 
 /// `memory-stop <group id>… --print | --expect <fingerprint>`.
 pub fn confirmed(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
-    if matches!(mode, Mode::Expect(_)) && eevee_chat::started_by_agent() {
+    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
         return Err(Error::Refused(
             "a chat's agent started this stop; only you can confirm one, on Trubbish's page".into(),
         ));

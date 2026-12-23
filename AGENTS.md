@@ -111,7 +111,7 @@ rewrites it, and `cargo test` fails while it is stale.
   - the `clean` action after Prompting Time's confirmation (`--print`, then `--expect
     <fingerprint>`), or on the cloud instance through Prompting Time's storage helper, which takes
     that fingerprint; every confirmed action refuses `--expect` from a process the agent started
-    (`eevee_chat::started_by_agent`);
+    (`eevee_os::agent::started_by_agent`);
   - the agent's `clean` tool (`src/agent_clean.rs`), which `trubbish run` carries out: only items
     the newest scan offers (`clean::offered`), or folders in one that go on their own
     (`clean::plan`'s parts), or the old files `clean::old_files_offer` offers, whose verdict is Can

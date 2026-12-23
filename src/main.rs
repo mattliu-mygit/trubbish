@@ -125,11 +125,26 @@ enum Command {
         #[arg(long)]
         env: Vec<String>,
     },
-    /// Prints the chat, by default the one the page shows, in eevee-chat's format.
+    /// Prints the chat, by default the one the page shows, in eevee-chat's format; --item (or
+    /// --chat) reads another without making it the current one.
     ChatRead {
-        #[arg(long)]
+        #[arg(long, alias = "chat")]
         item: Option<String>,
     },
+    /// Prints a page of the chats as JSON, newest activity first, and the cursor of the next.
+    ChatList {
+        /// The most chats the page holds, 1 to 200.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// The cursor a page's `next` gave, for the page after it.
+        #[arg(long)]
+        before: Option<String>,
+        /// Only chats whose title holds this text, ignoring case.
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Makes the chat <id> names the one the page shows and messages go to, and prints it.
+    ChatOpen { id: String },
     /// Sends a message to the chat; with --new, or before the first chat, to a new chat, which
     /// runs --ai with --model and --effort, else the last AI, model, and effort chosen.
     ChatSend {
@@ -323,6 +338,17 @@ fn main() -> ExitCode {
             env,
         } => tools::serve(state_home, home, config_home, &env),
         Command::ChatRead { item } => print_chat(chat::read(item.as_deref())),
+        Command::ChatList {
+            limit,
+            before,
+            query,
+        } => chat::list(limit, before.as_deref(), query.as_deref()).map(|list| {
+            println!(
+                "{}",
+                serde_json::to_string(&list).expect("a list of chats is JSON")
+            );
+        }),
+        Command::ChatOpen { id } => print_chat(chat::open(&id)),
         Command::ChatSend {
             item,
             new,
