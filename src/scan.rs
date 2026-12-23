@@ -19,6 +19,7 @@ use crate::disk::{Disk, Entry, EntryKind, Space};
 use crate::keep::Keep;
 use crate::kinds::{self, Kind, Markers};
 use crate::page_types::{CheckResult, Item, Node, NodeKind, Scan};
+use crate::scan_progress::{self, Progress};
 use crate::settings::Settings;
 use crate::{Result, state};
 
@@ -69,13 +70,15 @@ pub fn roots(home: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// Scans `roots`, recognizing items relative to `home`, with `settings` and the Keep list `keep`.
+/// Scans `roots`, recognizing items relative to `home`, with `settings` and the Keep list `keep`,
+/// counting what it walks in `progress`.
 pub fn scan(
     disk: &dyn Disk,
     home: &Path,
     roots: &[PathBuf],
     settings: &Settings,
     keep: &Keep,
+    progress: &mut Progress,
 ) -> Scan {
     let started_at = Timestamp::now();
     let started = Instant::now();
@@ -85,6 +88,7 @@ pub fn scan(
     let mut trees = Vec::new();
     let mut unoffered = Vec::new();
     for root in roots {
+        progress.root(root);
         let found = tree(
             disk,
             root,
@@ -92,12 +96,16 @@ pub fn scan(
             &mut linked,
             &mut markers,
             &mut unoffered,
+            progress,
         );
         match found {
             Ok(node) => trees.push(node),
             Err(error) => problems.push(error),
         }
+        progress.walked();
+        scan_progress::test_gate();
     }
+    progress.checking();
     let walked = started.elapsed();
     let machine = Machine {
         disk,
@@ -405,6 +413,7 @@ fn tree(
     linked: &mut HashSet<(u64, u64)>,
     markers: &mut HashMap<PathBuf, Markers>,
     unoffered: &mut Vec<(PathBuf, Unoffered)>,
+    progress: &mut Progress,
 ) -> Result<Node> {
     let mut open: HashMap<PathBuf, Open> = HashMap::new();
     fn open_at<'a>(open: &'a mut HashMap<PathBuf, Open>, folder: &Path) -> &'a mut Open {
@@ -435,6 +444,7 @@ fn tree(
             if entry.nlink > 1 && !linked.insert((entry.dev, entry.ino)) {
                 return;
             }
+            progress.file(entry.blocks);
             folder.sizes.add(&entry);
             folder.sizes.files += 1;
             if entry.private.max(entry.blocks) >= smallest && depth(&entry.path) <= LISTED_DEPTH {
@@ -457,6 +467,7 @@ fn tree(
                 mut children,
                 markers: own,
             } = open.remove(&entry.path).unwrap_or_default();
+            progress.folder(entry.blocks);
             sizes.add(&entry);
             sizes.short |= sizes.too_deep && !sizes.walked;
             let is_root = entry.path == root;
@@ -627,7 +638,14 @@ mod tests {
             smallest,
             ..Settings::default()
         };
-        super::scan(disk, Path::new("/home"), roots, &settings, &Keep::default())
+        super::scan(
+            disk,
+            Path::new("/home"),
+            roots,
+            &settings,
+            &Keep::default(),
+            &mut Progress::unwritten(),
+        )
     }
 
     fn fake(entries: serde_json::Value) -> Fake {

@@ -196,6 +196,36 @@ export type HistoryLine = {
  */
 at: string, free: number, used: number, can_be_deleted: number, check_first: number, };
 
+export type ScanProgressResponse = { format: 1, 
+/**
+ * None when no scan runs, or it hasn't written its progress yet.
+ */
+progress: ScanProgress | null, };
+
+export type ScanProgress = { 
+/**
+ * RFC 3339.
+ */
+started_at: string, step: ScanStep, 
+/**
+ * The folder being walked, such as the home folder; None once the walk is done.
+ */
+root: string | null, 
+/**
+ * Folders and files seen so far, a hard-linked file once.
+ */
+folders: number, files: number, 
+/**
+ * What they take on disk so far, in bytes.
+ */
+bytes: number, 
+/**
+ * How long the scan had run when this was written.
+ */
+elapsed_seconds: number, };
+
+export type ScanStep = "walking" | "checking";
+
 export type CleanProgressResponse = { cleaning: Cleaning | null, };
 
 export type Cleaning = { 

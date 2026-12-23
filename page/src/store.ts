@@ -1,7 +1,7 @@
 import { createSignal, createStore } from "solid-js";
 import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { ChatReply } from "solid-ditto/chat";
-import type { ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemView, ViewResponse } from "./api.gen";
+import type { ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemView, ScanProgress, ScanProgressResponse, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
 
 /** The views of the items, filters over one list (Items.tsx). */
@@ -56,6 +56,11 @@ export interface PageState {
   held: HeldResponse | null;
   /** What became of the last Put back, or of reading what's held, or null. */
   heldAction: { state: "running" | "failed"; words: string } | null;
+  /** What the running scan has counted so far, or null when none runs or it wrote nothing yet. */
+  scanProgress: ScanProgress | null;
+  /** When the page read `scanProgress`, milliseconds since 1970, so its elapsed time goes on
+   * between Trubbish's writes. */
+  scanProgressAt: number;
 }
 
 /** The most items one clean takes: Prompting Time passes a page's call at most 64 arguments. */
@@ -76,7 +81,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0 });
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   let started = 0;
@@ -87,22 +92,44 @@ export function createPageStore(link: HostLink) {
   let chatShown = 0;
   let heldStarted = 0;
   let heldShown = 0;
+  let progressStarted = 0;
+  let progressShown = 0;
   /** The agent's last view change the page has seen, so each one switches the list once; the one
    * the first read finds is from before the page opened. */
   let agentViewSeen: string | null | undefined = undefined;
   let unhighlight: ReturnType<typeof setTimeout> | undefined;
 
-  /** Reads what changed: the clean's progress and the chat each on their own, so neither's
-   * frequent changes read the whole scan again each time. */
+  /** Reads what changed: the clean's progress, the scan's, and the chat each on their own, so
+   * their frequent changes don't read the whole scan again each time. A scan starting or ending
+   * (`scanning`) reads both the view and the scan's progress. */
   const host = connectHost(link, {
     changed: (files) => {
       const isClean = (file: string) => file.startsWith("clean/");
       const isChat = (file: string) => file === "chat" || file.startsWith("chats/");
-      if (files === null || files.length === 0 || files.some((file) => !isClean(file) && !isChat(file))) read();
+      // `scan-progress.json`, and the temporary file Trubbish renames over it.
+      const isScanProgress = (file: string) => file.startsWith("scan-progress.json");
+      if (files === null || files.length === 0 || files.some((file) => !isClean(file) && !isChat(file) && !isScanProgress(file))) read();
       if (files === null || files.some(isClean)) readCleaning();
       if (files === null || files.some(isChat)) readChat();
+      if (files === null || files.some((file) => isScanProgress(file) || file === "scanning")) readScanProgress();
     },
   });
+
+  function readScanProgress() {
+    const number = ++progressStarted;
+    (host.call("scan-progress") as Promise<ScanProgressResponse>).then(
+      ({ progress }) => {
+        if (number < progressShown) return;
+        progressShown = number;
+        setState((s) => {
+          s.scanProgress = progress;
+          s.scanProgressAt = Date.now();
+        });
+      },
+      // Progress that can't be read leaves the page saying a scan runs, without its counts.
+      () => undefined,
+    );
+  }
 
   /** Shows a chat action's answer, the chat it prints, unless a newer one is shown. */
   function showChat(number: number, chat: ChatResponse) {
@@ -349,6 +376,7 @@ export function createPageStore(link: HostLink) {
     ready: () => {
       host.ready();
       read();
+      readScanProgress();
       readCleaning();
       readChat();
       readHeld();

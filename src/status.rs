@@ -14,7 +14,7 @@ use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, Status};
 
 use crate::page_types::Totals;
 use crate::settings::Settings;
-use crate::{Result, disk, history, run, scan, settings, state};
+use crate::{Result, disk, history, run, scan, scan_progress, settings, state};
 
 /// The status group of the low-disk item, as `prompting-time-plugin.json` declares it.
 const LOW_DISK: &str = "low-disk";
@@ -65,7 +65,12 @@ fn status(state: &Path, home: &Path) -> Status {
             None => {}
         }
         if scanning {
-            words.push("scanning…".into());
+            words.push(match scan_progress::read(state).ok().flatten() {
+                Some(progress) if progress.bytes > 0 => {
+                    format!("scanning… {} so far", gib(progress.bytes))
+                }
+                _ => "scanning…".into(),
+            });
         }
         words.join(" · ")
     } else {

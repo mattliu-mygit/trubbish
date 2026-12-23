@@ -1,7 +1,7 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
-import type { ChatResponse, Cleaning, CleaningItem, Held, ViewResponse } from "./api.gen";
+import type { ChatResponse, Cleaning, CleaningItem, Held, ScanProgress, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime } from "./format";
 import { renderWithFakeHost } from "./test/host";
@@ -9,12 +9,13 @@ import { renderWithFakeHost } from "./test/host";
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
  * `held`, counting its calls and keeping the arguments of each keep, unkeep, clean, and put-back. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, chat: null } as ChatResponse, sent: [] as string[][], held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, chat: null } as ChatResponse, sent: [] as string[][], held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null };
   const actions = {
     view: () => (fake.views++, fake.current),
     "chat-read": () => fake.chat,
     "chat-send": (args: string[]) => (fake.sent.push(args), fake.chat),
     "clean-progress": () => ({ cleaning: fake.cleaning }),
+    "scan-progress": () => ({ format: 1, progress: fake.progress }),
     clean: (args: string[]) => (fake.cleaned.push(args), "Trubbish is cleaning."),
     "clean-stop": () => (fake.stops++, "Trubbish stops cleaning once the item it's on is done."),
     "clean-dismiss": () => (fake.dismissed++, (fake.cleaning = null), ""),
@@ -61,8 +62,39 @@ describe("the summary", () => {
 
     fake.current = viewOf(scanOf([home]), { scanning_since: "2026-12-23T10:00:00Z" });
     host.send({ type: "changed", files: ["scanning"] });
-    await within(container).findByText(`Scanning since ${localTime("2026-12-23T10:00:00Z")}…`);
+    await within(container).findByText("Scanning again…");
     expect(within(container).getByRole("button", { name: "Scan now" })).toBeDisabled();
+  });
+
+  it("measures the disk for the first time with what the scan has counted so far, on a bar with no fill", async () => {
+    const { fake, actions } = trubbish(viewOf(null, { scanning_since: "2026-12-23T10:00:00Z" }));
+    fake.progress = { started_at: "2026-12-23T10:00:00Z", step: "walking", root: "/Users/me", folders: 90_000, files: 1_234_567, bytes: 310 * GIB, elapsed_seconds: 48 };
+    const { host, container } = renderWithFakeHost({ actions });
+    const summary = await within(container).findByRole("region", { name: "Summary" });
+    await within(summary).findByText("Trubbish is measuring your disk for the first time; this takes a few minutes.");
+    await within(summary).findByText("Scanning your home folder…");
+    expect(within(summary).getByText(/^1\.2 million files, 310 GiB so far · 4\d s$/)).toBeInTheDocument();
+    const bar = within(summary).getByRole("progressbar");
+    expect(bar).not.toHaveAttribute("aria-valuenow");
+    expect(within(summary).queryByText(/No scan yet/)).toBeNull();
+
+    // Trubbish rewrites its progress; the page reads only it, not the whole view.
+    const views = fake.views;
+    fake.progress = { ...fake.progress, step: "checking", root: null, files: 2_000_000 };
+    host.send({ type: "changed", files: ["scan-progress.json"] });
+    await within(summary).findByText("Checking what uses each item…");
+    expect(fake.views).toBe(views);
+  });
+
+  it("keeps the last scan in view while a new one runs", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home]), { scanning_since: "2026-12-23T10:00:00Z" }));
+    fake.progress = { started_at: "2026-12-23T10:00:00Z", step: "walking", root: "/private/tmp", folders: 12, files: 48_210, bytes: 3 * GIB, elapsed_seconds: 130 };
+    const { container } = renderWithFakeHost({ actions });
+    const summary = await within(container).findByRole("region", { name: "Summary" });
+    await within(summary).findByText("Scanning again: the temporary folder…");
+    expect(within(summary).getByText(/^48,210 files, 3\.0 GiB so far · 2 min 1\d s$/)).toBeInTheDocument();
+    expect(summary.textContent).toContain("358 GiB free of 926 GiB");
+    expect(within(container).getByRole("region", { name: "What uses the disk" })).toBeInTheDocument();
   });
 
   it("gives what can be deleted and what to check first, and charts the last 30 days", async () => {

@@ -237,6 +237,48 @@ pub enum NodeKind {
     File,
 }
 
+/// `scan-progress`: the running scan's progress, read again as Trubbish rewrites it, at most once a
+/// second.
+#[derive(Serialize, TS)]
+pub struct ScanProgressResponse {
+    #[ts(type = "1")]
+    pub format: u32,
+    /// None when no scan runs, or it hasn't written its progress yet.
+    pub progress: Option<ScanProgress>,
+}
+
+/// What a running scan has counted so far, `scan-progress.json` in the state folder
+/// (`scan_progress.rs`). There is no total: a scan learns how much there is by counting it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct ScanProgress {
+    /// RFC 3339.
+    pub started_at: String,
+    pub step: ScanStep,
+    /// The folder being walked, such as the home folder; None once the walk is done.
+    pub root: Option<String>,
+    /// Folders and files seen so far, a hard-linked file once.
+    #[ts(type = "number")]
+    pub folders: u64,
+    #[ts(type = "number")]
+    pub files: u64,
+    /// What they take on disk so far, in bytes.
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// How long the scan had run when this was written.
+    #[ts(type = "number")]
+    pub elapsed_seconds: u64,
+}
+
+/// What a running scan does now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStep {
+    /// Walking the folders, counting what they hold.
+    Walking,
+    /// Checking what uses each item it recognized: processes, git, Docker.
+    Checking,
+}
+
 /// `clean-progress`: the clean under way, or the last one until its summary is dismissed.
 #[derive(Serialize, TS)]
 pub struct CleanProgressResponse {
@@ -357,6 +399,9 @@ fn render() -> String {
         Change::decl(&config),
         Totals::decl(&config),
         HistoryLine::decl(&config),
+        ScanProgressResponse::decl(&config),
+        ScanProgress::decl(&config),
+        ScanStep::decl(&config),
         CleanProgressResponse::decl(&config),
         Cleaning::decl(&config),
         CleaningItem::decl(&config),

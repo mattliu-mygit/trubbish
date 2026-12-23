@@ -17,7 +17,9 @@ use std::{env, fs};
 use jiff::Timestamp;
 use prompting_time_plugin::{progress, run_lock};
 
-use crate::{Result, chat, clean, disk, history, keep, scan, settings, signals, state};
+use crate::{
+    Result, chat, clean, disk, history, keep, scan, scan_progress, settings, signals, state,
+};
 
 /// How often the loop looks at the stop flag, `scan-now`, and the running scan.
 const TICK: Duration = Duration::from_millis(200);
@@ -51,6 +53,7 @@ pub fn run() -> Result<()> {
     };
     // A scan that ended with the process that ran it, and a clean.
     let _ = fs::remove_file(state.join(state::SCANNING));
+    let _ = fs::remove_file(state.join(state::SCAN_PROGRESS));
     clean::recover(&state);
     let mut cleaning: Option<JoinHandle<()>> = None;
     let chats = {
@@ -140,7 +143,8 @@ pub fn home() -> Result<PathBuf> {
         .ok_or_else(|| "can't find the home folder: set an absolute HOME".into())
 }
 
-/// One scan, saved in `scans/`; `scanning` says it runs meanwhile. A failure is logged, and the
+/// One scan, saved in `scans/`; `scanning` says it runs meanwhile, and `scan-progress.json` what
+/// it has counted (`scan_progress.rs`). A failure is logged, and the
 /// next request scans again.
 fn scan_once(state: &Path, home: &Path) {
     let scanning = state.join(state::SCANNING);
@@ -154,7 +158,15 @@ fn scan_once(state: &Path, home: &Path) {
     let result = settings::load(state).and_then(|settings| {
         let disk = disk::choose(home)?;
         let keep = keep::load(state, home, &keep::shared_file(home))?;
-        let mut scan = scan::scan(disk.as_ref(), home, &scan::roots(home), &settings, &keep);
+        let mut progress = scan_progress::Progress::new(state);
+        let mut scan = scan::scan(
+            disk.as_ref(),
+            home,
+            &scan::roots(home),
+            &settings,
+            &keep,
+            &mut progress,
+        );
         history::compare(state, &mut scan);
         let path = scan::save(state, &scan)?;
         // The scan is saved; a history that can't be written is logged with its problems, and
@@ -164,6 +176,7 @@ fn scan_once(state: &Path, home: &Path) {
         }
         Ok((scan, path))
     });
+    let _ = fs::remove_file(state.join(state::SCAN_PROGRESS));
     let _ = fs::remove_file(&scanning);
     match result {
         Ok((scan, path)) => {

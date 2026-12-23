@@ -127,6 +127,51 @@ fn status_says_how_much_is_free_and_that_a_scan_runs() {
 }
 
 #[test]
+fn scan_progress_says_what_a_running_scan_has_counted_so_far() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(
+        358 * GIB,
+        json!([
+            file("~/a.bin", 2 * GIB, 2 * GIB),
+            folder("~/sub"),
+            file("~/sub/b.bin", GIB, GIB),
+            file("~/sub/c.txt", MIB, MIB),
+        ]),
+    );
+    assert_eq!(trubbish.json(&["scan-progress"])["progress"], Value::Null);
+    let gate = trubbish.root.join("scan-gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let _running = trubbish.start_with(&[("TRUBBISH_TEST_SCAN_GATE", &gate)]);
+    // The scan waits at the gate once it has walked the home folder.
+    let mut progress = Value::Null;
+    wait_for("the home folder's progress", || {
+        progress = trubbish.json(&["scan-progress"])["progress"].clone();
+        progress["files"] == 3
+    });
+    let home = trubbish.home.display().to_string();
+    assert_eq!(progress["step"], "walking");
+    assert_eq!(progress["root"], home.as_str());
+    // The home folder and sub.
+    assert_eq!(progress["folders"], 2);
+    assert_eq!(progress["bytes"], 3 * GIB + MIB);
+    assert!(progress["started_at"].is_string());
+    assert!(progress["elapsed_seconds"].is_u64());
+    assert!(trubbish.json(&["view"])["scanning_since"].is_string());
+    assert!(
+        trubbish.checked_status()["agent"]["words"]
+            .as_str()
+            .unwrap()
+            .ends_with("scanning… 3.0 GiB so far"),
+    );
+
+    std::fs::write(gate.join("go"), "").unwrap();
+    wait_for("the scan to end", || {
+        !trubbish.state.join("scanning").exists()
+    });
+    assert_eq!(trubbish.json(&["scan-progress"])["progress"], Value::Null);
+}
+
+#[test]
 fn scan_now_scans_again_and_view_shows_the_newer_scan() {
     let trubbish = Trubbish::new();
     assert!(

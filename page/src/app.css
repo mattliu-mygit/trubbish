@@ -36,6 +36,7 @@ ul {
 .t-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
+  align-content: start;
   block-size: 100%;
 }
 
@@ -95,6 +96,9 @@ ul {
   box-sizing: border-box;
   inline-size: 100%;
   display: grid;
+  /* Rows take their content's height from the top, rather than stretching over a tall pane when
+     there is little to show, as before the first scan. */
+  align-content: start;
   gap: var(--s-space-16);
   max-inline-size: var(--s-content-max);
   margin-inline: auto;
@@ -103,6 +107,7 @@ ul {
 
 .t-summary {
   display: grid;
+  align-content: start;
   gap: var(--s-space-8);
 }
 

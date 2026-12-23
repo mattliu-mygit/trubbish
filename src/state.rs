@@ -12,6 +12,8 @@ pub const NAME: &str = "trubbish";
 pub const SCAN_NOW: &str = "scan-now";
 /// Present while a scan runs: when it started, RFC 3339 in UTC.
 pub const SCANNING: &str = "scanning";
+/// While a scan runs, what it has counted so far (`scan_progress.rs`).
+pub const SCAN_PROGRESS: &str = "scan-progress.json";
 /// One JSON file per scan, `scans/<time>.json` (`scan.rs`), and `scans/history.jsonl`
 /// (`history.rs`).
 pub const SCANS: &str = "scans";

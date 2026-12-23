@@ -51,7 +51,8 @@ rewrites it, and `cargo test` fails while it is stale.
   `~/.config/trubbish/keep`, whose line format README.md gives).
 - `src/scan.rs`: walks the home folder and the temporary folder, counts hard links once, folds items
   under the size floor into their folder, recognizes and checks items, and saves
-  `scans/<time>.json` in the state folder.
+  `scans/<time>.json` in the state folder. `src/scan_progress.rs`: what a running scan has counted,
+  `scan-progress.json`, written at most once a second, which `scan-progress` prints for the page.
 - `src/history.rs`: `scans/history.jsonl`, pruning after each scan, each item's size a day
   before, and the totals rule: each byte counts once, in the innermost item that holds it.
 - `src/chat.rs`: the chat on eevee-chat: the `Product` whose plan each chat's session opens with

@@ -23,3 +23,10 @@ export function signedSize(bytes: number): string | null {
   if (Math.abs(bytes) < MIB) return null;
   return `${bytes > 0 ? "+" : "−"}${size(Math.abs(bytes))}`;
 }
+
+/** A count of things, such as "1 file", "48,210 files", or "1.2 million files". */
+export function count(n: number, thing: string): string {
+  const things = n === 1 ? thing : `${thing}s`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} million ${things}`;
+  return `${n.toLocaleString("en-US")} ${things}`;
+}

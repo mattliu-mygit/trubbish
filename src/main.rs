@@ -13,6 +13,7 @@ mod kinds;
 mod page_types;
 mod run;
 mod scan;
+mod scan_progress;
 mod settings;
 mod signals;
 mod state;
@@ -52,6 +53,8 @@ enum Command {
     ScanNow,
     /// For the page: prints the newest scan as JSON, and whether Trubbish runs and scans.
     View,
+    /// For the page: prints the running scan's progress as JSON.
+    ScanProgress,
     /// Prints the settings as one JSON object.
     GetSettings,
     /// Checks and saves the settings to change, given as one JSON object, then prints them all.
@@ -246,6 +249,7 @@ fn main() -> ExitCode {
         }
         Command::CleanStop => clean::stop(),
         Command::CleanProgress => clean::print_progress(),
+        Command::ScanProgress => scan_progress::print(),
         Command::CleanDismiss => clean::dismiss(),
         Command::Remove { request } => disk::remove_child(&request),
         Command::Mcp {
