@@ -118,7 +118,8 @@ struct Candidate {
     target: Target,
 }
 
-/// The items in `trees` and Docker at or above `smallest`, checked and judged, largest first.
+/// The items in `trees` and Docker at or above `smallest`, and every checkout, checked and judged,
+/// largest first.
 fn items(
     trees: &[Node],
     home: &Path,
@@ -146,7 +147,10 @@ fn items(
     if let Ok(Some(docker)) = &machine.docker {
         candidates.extend(docker_candidates(docker));
     }
-    candidates.retain(|candidate| candidate.private.max(candidate.blocks) >= smallest);
+    // A checkout is an item whatever its size (see `tree`).
+    candidates.retain(|candidate| {
+        candidate.kind.is_checkout() || candidate.private.max(candidate.blocks) >= smallest
+    });
 
     // Each item's checks on one of a few threads; git in a large checkout takes a while.
     let next = AtomicUsize::new(0);
@@ -258,6 +262,8 @@ struct Sizes {
     unreadable: bool,
     /// A folder beneath it is unreadable.
     holds_unreadable: bool,
+    /// A folder beneath it is a checkout.
+    holds_checkout: bool,
 }
 
 impl Sizes {
@@ -334,10 +340,16 @@ fn tree(
             } = open.remove(&entry.path).unwrap_or_default();
             sizes.add(&entry);
             let is_root = entry.path == root;
+            // A checkout is listed whatever its size, and every folder holding one, so it is an
+            // item, which an item holding it can be no safer than: a small repository's own
+            // `git status` misses a worktree inside it that `.gitignore` leaves out.
+            let checkout = own.has(Markers::GIT_FILE) || own.has(Markers::GIT_FOLDER);
             let listed = is_root
                 || sizes.private.max(sizes.blocks) >= smallest
                 || sizes.unreadable
-                || sizes.holds_unreadable;
+                || sizes.holds_unreadable
+                || checkout
+                || sizes.holds_checkout;
             if listed && !own.is_empty() {
                 markers.insert(entry.path.clone(), own);
             }
@@ -378,6 +390,7 @@ fn tree(
             parent.sizes.files += sizes.files;
             parent.sizes.modified = parent.sizes.modified.max(sizes.modified);
             parent.sizes.holds_unreadable |= sizes.unreadable || sizes.holds_unreadable;
+            parent.sizes.holds_checkout |= checkout || sizes.holds_checkout;
             parent.children.extend(node);
         }
     })?;

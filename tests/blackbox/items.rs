@@ -274,3 +274,48 @@ fn a_checkout_holding_an_item_in_use_is_in_use() {
         json!({"can_be_deleted": 0, "check_first": GIB})
     );
 }
+
+/// A worktree under the size floor is still an item, so the repository holding it can be no safer
+/// than it: the repository's own `git status` misses its files when `.worktrees/` is gitignored.
+/// A small checkout in a small folder is an item too.
+#[test]
+fn a_checkout_under_the_size_floor_is_still_an_item() {
+    let trubbish = Trubbish::new();
+    let old = now() - 5 * 86_400;
+    trubbish.machine(
+        358 * GIB,
+        json!([
+            folder("~/repos"),
+            folder("~/repos/app"),
+            folder("~/repos/app/.git"),
+            file("~/repos/app/data.bin", 280 * MIB, old),
+            folder("~/repos/app/.worktrees"),
+            folder("~/repos/app/.worktrees/b"),
+            file("~/repos/app/.worktrees/b/.git", 1, old),
+            file("~/repos/app/.worktrees/b/notes.md", 20 * MIB, old),
+            folder("~/tools"),
+            folder("~/tools/dotfiles"),
+            folder("~/tools/dotfiles/.git"),
+            file("~/tools/dotfiles/vimrc", MIB, old),
+        ]),
+        json!({"git": {
+            "~/repos/app": {},
+            "~/repos/app/.worktrees/b": {"uncommitted": 3},
+            "~/tools/dotfiles": {}
+        }}),
+    );
+    let scan = trubbish.scan_once();
+    assert_eq!(scan["smallest"], 100 * MIB);
+    assert_eq!(
+        Trubbish::item(&scan, &trubbish.path("~/repos/app"))["verdict"],
+        json!({"is": "in_use", "reasons": [
+            "holds .worktrees/b, which is in use: holds 3 uncommitted files"
+        ]})
+    );
+    let worktree = Trubbish::item(&scan, &trubbish.path("~/repos/app/.worktrees/b"));
+    assert_eq!(worktree["private"], 20 * MIB + 1);
+    assert_eq!(
+        Trubbish::item(&scan, &trubbish.path("~/tools/dotfiles"))["verdict"],
+        json!({"is": "check_first"})
+    );
+}
