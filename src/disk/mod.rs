@@ -34,7 +34,8 @@ pub trait Disk: Send + Sync {
     /// What `git` says of the checkout at `folder` that deleting it would lose. `main` is a main
     /// checkout, whose `.git` holds every branch, rather than a linked worktree.
     fn git(&self, folder: &Path, main: bool) -> Result<GitState>;
-    /// Docker's volumes, images, build cache, and containers; None when Docker isn't installed.
+    /// Docker's volumes, images, build cache, and containers; None when Docker isn't installed or
+    /// its daemon isn't running, which Trubbish learns without starting it.
     fn docker(&self) -> Result<Option<Docker>>;
     /// The free and total space of the volume the home folder is on.
     fn free_space(&self) -> Result<Space>;

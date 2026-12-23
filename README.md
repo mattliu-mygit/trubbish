@@ -27,7 +27,8 @@ Each item is checked against the machine, not any app's records:
   in its project.
 - **Tool lock:** its tool holds its lock (uv's `.lock`) or runs (`gopls`, Whooper, Codex).
 - **Containers:** a Docker container uses the volume, was made from the image, or mounts a folder in
-  it.
+  it. Trubbish asks Docker only when its daemon already runs, so a scan never starts OrbStack's or
+  Docker Desktop's VM.
 - **Unsaved git work:** uncommitted files, commits on no remote, or commits no branch holds.
 - **Written recently:** something in it was written in the last 24 hours (the `recent_hours`
   setting). Transcripts are offered only once nothing in them is 30 days new.

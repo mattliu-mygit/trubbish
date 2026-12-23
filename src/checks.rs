@@ -36,7 +36,7 @@ pub struct Machine<'a> {
     pub disk: &'a dyn Disk,
     /// The processes, or why they couldn't be read, when every check that needs them fails closed.
     pub holders: Result<Holders, String>,
-    /// Docker, None when it isn't installed, or why it didn't answer, as when its VM is stopped.
+    /// Docker, None when it isn't installed or running, or why it didn't answer.
     pub docker: Result<Option<Docker>, String>,
     /// Seconds since 1970.
     pub now: i64,
@@ -302,9 +302,9 @@ fn tool_lock(tool: &Tool, target: &Target, machine: &Machine) -> CheckResult {
 fn containers(target: &Target, machine: &Machine) -> CheckResult {
     let docker = match &machine.docker {
         Ok(Some(docker)) => docker,
-        Ok(None) => return result("containers", false, "Docker isn't installed".into()),
-        // Docker not answering is most often its VM stopped, when no container runs.
-        Err(error) => return result("containers", false, format!("no container runs: {error}")),
+        Ok(None) => return result("containers", false, "Docker isn't running".into()),
+        // Its daemon answered, so containers may run, but Trubbish couldn't read them.
+        Err(error) => return result("containers", true, format!("can't ask Docker: {error}")),
     };
     let state = |running: bool| if running { "running" } else { "stopped" };
     match target {
@@ -660,7 +660,7 @@ mod tests {
         let none = fake(json!([]), json!({}), json!(null));
         assert_eq!(
             check(Check::ContainerUses, &path("/a"), 0, &none),
-            (false, "Docker isn't installed".into())
+            (false, "Docker isn't running".into())
         );
     }
 

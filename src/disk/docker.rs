@@ -1,7 +1,20 @@
 //! `Disk::docker` for `Direct`: what Docker holds, from `docker system df -v` (volumes, images,
 //! build cache, each with its size) and `docker ps -a` (each container's state and mounts). Both
 //! take a fraction of a second.
+//!
+//! It asks only a Docker that already runs. On a Mac, Docker's daemon runs in a VM (OrbStack's or
+//! Docker Desktop's), and a scan every 6 hours must never be what starts one, nor depend on whether
+//! a `docker` command would. So before running `docker`, Trubbish finds the endpoint the CLI would
+//! use, as the CLI does (`DOCKER_CONTEXT`, `DOCKER_HOST`, then the current context in
+//! `~/.docker`), reading files rather than running `docker context`, and sends `GET /_ping` to it:
+//! a socket nothing listens on refuses at once, which means Docker isn't running. Only when the
+//! daemon answers does Trubbish run `docker`, with `DOCKER_HOST` set to that endpoint.
 
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -13,31 +26,163 @@ use super::command;
 use super::{BuildCache, Container, Docker, Image, Volume};
 use crate::Result;
 
-/// Docker answers in well under a second; one that doesn't is stuck, such as a VM starting.
+/// Docker answers in well under a second; one that doesn't is stuck.
 const LIMIT: Duration = Duration::from_secs(30);
+/// How long the ping waits to connect and for a reply.
+const PING: Duration = Duration::from_secs(2);
+/// The endpoint of Docker's `default` context.
+const DEFAULT_HOST: &str = "unix:///var/run/docker.sock";
 
-/// None when `docker` isn't on PATH.
-pub fn read() -> Result<Option<Docker>> {
-    let mut df = Command::new("docker");
-    df.args(["system", "df", "-v", "--format", "{{json .}}"]);
-    let df = match command::stdout(df, LIMIT) {
-        Ok(text) => text,
-        Err(error) if error.starts_with("can't run docker: ") && !on_path("docker") => {
-            return Ok(None);
+/// What the Docker CLI reads to choose its endpoint, from this process's environment.
+pub struct Env {
+    pub docker_host: Option<String>,
+    pub docker_context: Option<String>,
+    /// `DOCKER_CONFIG`, else `~/.docker`.
+    pub config: PathBuf,
+}
+
+impl Env {
+    pub fn of_process(home: &Path) -> Env {
+        let var = |name| {
+            std::env::var(name)
+                .ok()
+                .filter(|value: &String| !value.is_empty())
+        };
+        Env {
+            docker_host: var("DOCKER_HOST"),
+            docker_context: var("DOCKER_CONTEXT"),
+            config: var("DOCKER_CONFIG").map_or_else(|| home.join(".docker"), PathBuf::from),
         }
-        Err(error) => return Err(format!("Docker didn't answer: {error}")),
+    }
+}
+
+/// None when `docker` isn't on PATH or its daemon doesn't run.
+pub fn read(home: &Path) -> Result<Option<Docker>> {
+    let Some(program) = on_path("docker") else {
+        return Ok(None);
     };
-    let mut ps = Command::new("docker");
-    ps.args(["ps", "--all", "--no-trunc", "--format", "{{json .}}"]);
-    let ps =
-        command::stdout(ps, LIMIT).map_err(|error| format!("Docker didn't answer: {error}"))?;
+    read_with(&program, &Env::of_process(home))
+}
+
+/// `read` with the `docker` program at `program` and the environment `env`.
+fn read_with(program: &Path, env: &Env) -> Result<Option<Docker>> {
+    let host = endpoint(env)?;
+    if !answers(&host) {
+        return Ok(None);
+    }
+    let docker = |args: &[&str]| {
+        let mut docker = Command::new(program);
+        docker
+            .args(args)
+            .env("DOCKER_HOST", &host)
+            .env_remove("DOCKER_CONTEXT");
+        command::stdout(docker, LIMIT).map_err(|error| format!("Docker didn't answer: {error}"))
+    };
+    let df = docker(&["system", "df", "-v", "--format", "{{json .}}"])?;
+    let ps = docker(&["ps", "--all", "--no-trunc", "--format", "{{json .}}"])?;
     parse(&df, &ps).map(Some)
 }
 
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|folder| folder.join(program).is_file())
-    })
+/// The endpoint the Docker CLI would use, such as `unix:///home/me/.orbstack/run/docker.sock`:
+/// `DOCKER_CONTEXT`'s, else `DOCKER_HOST`, else the current context's in `config.json`, else the
+/// default socket.
+fn endpoint(env: &Env) -> Result<String> {
+    let context = match &env.docker_context {
+        Some(context) => Some(context.clone()),
+        None if env.docker_host.is_some() => None,
+        None => current_context(&env.config),
+    };
+    match context.as_deref() {
+        None | Some("default") => Ok(env
+            .docker_host
+            .clone()
+            .unwrap_or_else(|| DEFAULT_HOST.into())),
+        Some(name) => context_host(&env.config, name),
+    }
+}
+
+fn current_context(config: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(rename = "currentContext")]
+        current_context: Option<String>,
+    }
+    let text = fs::read_to_string(config.join("config.json")).ok()?;
+    serde_json::from_str::<Config>(&text).ok()?.current_context
+}
+
+/// The Docker endpoint of context `name`, from `<config>/contexts/meta/*/meta.json`.
+fn context_host(config: &Path, name: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Meta {
+        name: String,
+        endpoints: Endpoints,
+    }
+    #[derive(Deserialize)]
+    struct Endpoints {
+        docker: Endpoint,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Endpoint {
+        host: String,
+    }
+    let folder = config.join("contexts/meta");
+    fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| fs::read_to_string(entry.path().join("meta.json")).ok())
+        .filter_map(|text| serde_json::from_str::<Meta>(&text).ok())
+        .find(|meta| meta.name == name)
+        .map(|meta| meta.endpoints.docker.host)
+        .ok_or_else(|| format!("Docker's context {name} isn't in {}", folder.display()))
+}
+
+/// Whether a daemon listens at `host`: it connects and gets any reply to `GET /_ping` within
+/// `PING`. A Unix socket nothing listens on refuses at once, and connecting starts nothing. An
+/// endpoint other than a Unix socket or TCP, such as `ssh://`, runs no VM here, so it counts as
+/// answering and the CLI says the rest.
+fn answers(host: &str) -> bool {
+    fn ping(mut stream: impl Read + Write) -> bool {
+        let mut reply = [0u8; 16];
+        stream
+            .write_all(b"GET /_ping HTTP/1.0\r\nHost: docker\r\n\r\n")
+            .is_ok()
+            && stream.read(&mut reply).is_ok_and(|read| read > 0)
+    }
+    if let Some(path) = host.strip_prefix("unix://") {
+        let Ok(stream) = UnixStream::connect(path) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(PING));
+        let _ = stream.set_write_timeout(Some(PING));
+        ping(stream)
+    } else if let Some(address) = host.strip_prefix("tcp://") {
+        let Some(address) = address
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut all| all.next())
+        else {
+            return false;
+        };
+        let Ok(stream) = TcpStream::connect_timeout(&address, PING) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(PING));
+        let _ = stream.set_write_timeout(Some(PING));
+        ping(stream)
+    } else {
+        true
+    }
+}
+
+fn on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|folder| folder.join(program))
+        .find(|candidate| candidate.is_file())
 }
 
 #[derive(Deserialize)]
@@ -187,7 +332,123 @@ fn time(text: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
     use super::*;
+
+    fn env(config: &Path) -> Env {
+        Env {
+            docker_host: None,
+            docker_context: None,
+            config: config.to_owned(),
+        }
+    }
+
+    /// A `~/.docker` whose current context is `orbstack`, at `socket`.
+    fn docker_config(root: &Path, socket: &Path) -> PathBuf {
+        let config = root.join("docker-config");
+        fs::create_dir_all(config.join("contexts/meta/0123abcd")).unwrap();
+        fs::write(
+            config.join("config.json"),
+            r#"{"auths": {}, "currentContext": "orbstack"}"#,
+        )
+        .unwrap();
+        fs::write(
+            config.join("contexts/meta/0123abcd/meta.json"),
+            format!(
+                r#"{{"Name":"orbstack","Metadata":{{}},"Endpoints":{{"docker":{{"Host":"unix://{}","SkipTLSVerify":false}}}}}}"#,
+                socket.display()
+            ),
+        )
+        .unwrap();
+        config
+    }
+
+    /// A stand-in `docker` that notes each call and its DOCKER_HOST in `calls`, and prints an empty
+    /// `docker system df -v` or `docker ps -a`.
+    fn fake_docker(root: &Path) -> (PathBuf, PathBuf) {
+        let (program, calls) = (root.join("docker"), root.join("calls"));
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho \"$1 $DOCKER_HOST\" >> '{}'\nif [ \"$1\" = system ]; then echo '{{\"Images\":[],\"Volumes\":[],\"BuildCache\":[]}}'; fi\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        (program, calls)
+    }
+
+    /// A short folder for sockets, whose paths may hold at most about 100 bytes.
+    fn short_folder() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("tb")
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+
+    #[test]
+    fn the_endpoint_is_the_one_the_cli_would_use() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = docker_config(folder.path(), Path::new("/run/orb.sock"));
+        let mut env = env(&config);
+        assert_eq!(endpoint(&env).unwrap(), "unix:///run/orb.sock");
+        env.docker_host = Some("tcp://127.0.0.1:2375".into());
+        assert_eq!(endpoint(&env).unwrap(), "tcp://127.0.0.1:2375");
+        env.docker_context = Some("orbstack".into());
+        assert_eq!(endpoint(&env).unwrap(), "unix:///run/orb.sock");
+        env.docker_context = Some("missing".into());
+        assert!(endpoint(&env).is_err());
+        let none = self::env(&folder.path().join("no-config"));
+        assert_eq!(endpoint(&none).unwrap(), DEFAULT_HOST);
+    }
+
+    /// A VM that is stopped leaves its socket file with nothing listening: Trubbish never runs
+    /// `docker`, which could start the VM, and reads Docker as not running.
+    #[test]
+    fn a_stopped_daemon_is_never_asked() {
+        let folder = short_folder();
+        let socket = folder.path().join("d.sock");
+        drop(UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists(), "the socket file outlives its listener");
+        let config = docker_config(folder.path(), &socket);
+        let (program, calls) = fake_docker(folder.path());
+        assert_eq!(read_with(&program, &env(&config)).unwrap(), None);
+        assert!(!calls.exists(), "docker ran");
+
+        fs::remove_file(&socket).unwrap();
+        assert_eq!(read_with(&program, &env(&config)).unwrap(), None);
+        assert!(!calls.exists(), "docker ran");
+    }
+
+    /// A daemon that answers its ping is asked, at the endpoint that answered.
+    #[test]
+    fn a_running_daemon_is_asked_at_the_endpoint_that_answered() {
+        let folder = short_folder();
+        let socket = folder.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let daemon = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 64];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+                .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let config = docker_config(folder.path(), &socket);
+        let (program, calls) = fake_docker(folder.path());
+        let docker = read_with(&program, &env(&config)).unwrap();
+        assert_eq!(docker, Some(Docker::default()));
+        assert!(daemon.join().unwrap().starts_with("GET /_ping"));
+        let host = format!("unix://{}", socket.display());
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            format!("system {host}\nps {host}\n")
+        );
+    }
 
     #[test]
     fn sizes_and_times_read_as_docker_prints_them() {

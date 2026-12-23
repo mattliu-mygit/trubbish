@@ -51,7 +51,7 @@ impl Disk for Direct {
     }
 
     fn docker(&self) -> Result<Option<Docker>> {
-        super::docker::read()
+        super::docker::read(&self.home)
     }
 
     fn free_space(&self) -> Result<Space> {
