@@ -1329,7 +1329,8 @@ mod tests {
     }
 
     /// A folder in build output is judged alone, by its own last write: `release` can go while
-    /// `debug` is written to, and the item names `debug` as what holds it.
+    /// `debug` is written to. With no process in it or its project, a recent write makes the
+    /// target and `debug` Check first, written recently, saying what cleaning them costs.
     #[test]
     fn each_folder_in_build_output_is_judged_by_its_own_last_write() {
         let scan = scan(
@@ -1339,26 +1340,22 @@ mod tests {
         );
         let target = &scan.items[0];
         assert_eq!(target.id, "/home/app/target");
-        let recent =
-            "written 1 h ago; wait until it's 24 h old, or lower the Written recently setting";
-        assert_eq!(
-            target.verdict,
-            Verdict::InUse {
-                reasons: vec![
-                    recent.into(),
-                    format!("holds debug, which is in use: {recent}")
-                ]
-            }
-        );
+        assert_eq!(target.verdict, Verdict::CheckFirst);
         assert!(target.written_recently.is_some());
-        let in_use = Verdict::InUse {
-            reasons: vec![recent.into()],
-        };
+        let recent = (target.checks.iter())
+            .find(|check| check.check == checks::RECENT_WRITES)
+            .unwrap();
+        assert!(recent.in_use);
+        assert_eq!(
+            recent.says,
+            "written 1 h ago — something may still be building here; cleaning means the next \
+             build starts from scratch"
+        );
         assert_eq!(
             parts(target),
             [
-                ("debug", &in_use),
-                ("debug/deps", &in_use),
+                ("debug", &Verdict::CheckFirst),
+                ("debug/deps", &Verdict::CheckFirst),
                 ("release", &Verdict::CanBeDeleted)
             ]
         );
@@ -1459,6 +1456,29 @@ mod tests {
                 ("release", &Verdict::CanBeDeleted),
             ]
         );
+    }
+
+    /// cargo working in the project above `target/` keeps it In use, written an hour ago or not:
+    /// a recent write makes build output Check first only when nothing else uses it.
+    #[test]
+    fn a_cargo_in_the_project_keeps_build_output_written_recently_in_use() {
+        let disk = build_output(
+            "app",
+            json!([{"pid": 7, "name": "cargo", "cwd": "/home/app", "files": []}]),
+        );
+        let scan = scan(&disk, &[PathBuf::from("/home")], 100 * MIB);
+        let target = &scan.items[0];
+        let Verdict::InUse { reasons } = &target.verdict else {
+            panic!("{:?}", target.verdict)
+        };
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.contains("cargo (process 7)")),
+            "{reasons:?}"
+        );
+        assert_eq!(target.written_recently, None);
+        assert!(crate::clean::old_files_offered(&scan, &target.id).is_none());
     }
 
     /// A process holding a file in `release`, working outside the project, holds only `release`.

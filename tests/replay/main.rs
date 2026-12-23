@@ -43,6 +43,9 @@ enum Want {
     InUse(&'static str),
     /// In use only by a recent write, a reason holding this.
     WrittenRecently(&'static str),
+    /// Check first only by a recent write, for what a command makes again, the recent-write
+    /// check's words holding this: offered to a clean the user confirms, never Can be deleted.
+    CheckFirstRecent(&'static str),
     /// Kept by the Keep list, its reason holding this.
     Kept(&'static str),
     /// No item: Trubbish doesn't recognize it, so it never offers it.
@@ -220,6 +223,15 @@ fn replay(trubbish: &Trubbish, scan: &Value, cases: &[Case]) {
                     && item["written_recently"].is_object()
                     && reasons.iter().any(|said| said.contains(reason))
             }
+            (CheckFirstRecent(says), Some(item)) => {
+                item["verdict"]["is"] == "check_first"
+                    && item["written_recently"].is_object()
+                    && (item["checks"].as_array().unwrap().iter()).any(|check| {
+                        check["check"] == "recent_writes"
+                            && check["in_use"] == true
+                            && check["says"].as_str().unwrap().contains(says)
+                    })
+            }
             (Kept(why), Some(item)) => {
                 item["verdict"]["is"] == "kept"
                     && item["verdict"]["why"].as_str().unwrap().contains(why)
@@ -272,6 +284,7 @@ fn describe(want: &Want) -> String {
         CheckFirst(why) => format!("Check first, why holding {why:?}"),
         InUse(reason) => format!("In use, a reason holding {reason:?}"),
         WrittenRecently(reason) => format!("Written recently, a reason holding {reason:?}"),
+        CheckFirstRecent(says) => format!("Check first, written recently, saying {says:?}"),
         Kept(why) => format!("Kept, why holding {why:?}"),
         NotAnItem => "no item".into(),
     }
@@ -354,13 +367,15 @@ fn session_one(helper: bool) {
                 WrittenRecently("wait until it's 7 days old"),
             ),
             kept("~/repos/app", InUse("wait until it's 7 days old")),
+            // Kept only for recent writes, with nothing building in them: Check first, for a
+            // clean the user confirms, which says what cleaning them now costs.
             kept(
                 "~/proj/viz/target",
-                WrittenRecently("wait until it's 7 days old"),
+                CheckFirstRecent("something may still be building here"),
             ),
             kept(
                 "~/repos/tool-ui/target",
-                WrittenRecently("written 5 days ago; wait until it's 7 days old"),
+                CheckFirstRecent("written 5 days ago — something may still be building here"),
             ),
             kept("~/repos/app-unpushed", InUse("4 commits on no remote")),
             kept("~/repos/app-dirty", InUse("6 uncommitted files")),

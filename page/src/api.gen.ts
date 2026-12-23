@@ -175,8 +175,9 @@ temporary: boolean,
  */
 why: string, verdict: Verdict, 
 /**
- * Set when only a recent write keeps it from being offered: In use, and each check that found
- * it in use, its own or one of an item inside it, is the recent-write check. None otherwise.
+ * Set when only a recent write holds it back, each check that found it in use, its own or one
+ * of an item inside it, being the recent-write check: In use for a kind holding work, Check
+ * first for one a command makes again (`checks::judge`). None otherwise.
  */
 written_recently?: WrittenRecently | null, 
 /**

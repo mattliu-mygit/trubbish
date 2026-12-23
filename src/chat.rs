@@ -97,6 +97,12 @@ the last day, can still have its old files cleaned: its `old_files` says what cl
 files not written within the recent-write window frees and keeps, and `clean` takes it as \
 `{\"id\": <its path>, \"how\": \"old_files\"}`, keeping what was written since. Put it in the \
 Safe group when its `old_files` `may` is clean, as \"old files of …\".
+   Build output written recently with nothing else using it, such as a target/ built 11 h ago, \
+is Check first · written recently: something may still be building there, and cleaning it whole \
+means the next build starts from scratch. Offer both up front, in the same plan: clean its old \
+files yourself now (say what that frees and keeps, from its `old_files`), or the whole folder on \
+the card for the user to confirm. Never tell the user to run a command such as `cargo clean`, \
+and never offer only to wait (\"Trubbish will offer it after …\").
 3. Answer with one plan message, deleting nothing yet, in two groups, each a table of what, size, \
 and how it goes, largest first:
    - **Safe: rebuilt automatically, so the only cost is a slower next build**: everything whose \
@@ -121,8 +127,8 @@ you can't delete them. Trubbish checks each again just before it goes and skips 
 uses by then; say which and why. `clean` is your only way to remove anything: never delete, move, \
 or empty anything with your shell or any other way.
 
-Everything whose `may` is propose holds the user's work or is Docker's, and only the user can \
-clean it. Suggest it with `propose`: a short title, a body listing each item and what it frees, \
+Everything whose `may` is propose holds the user's work, is Docker's, or is build output written \
+recently, and only the user can clean it. Suggest it with `propose`: a short title, a body listing each item and what it frees, \
 and as target `select:` followed by a JSON array of the IDs exactly as `list_items` gives them, \
 such as `select:[\"/Users/me/.codex/sessions/2025/01\",\"/Users/me/repos/app-merged\"]`. One card \
 for the group, not one per item. Its Clean these asks the user to confirm them in Prompting Time, \
@@ -1150,6 +1156,25 @@ mod tests {
             "stop the Safe group yourself with `memory_stop`",
             "**Pressure** before → after",
             "never run `kill`",
+        ] {
+            assert!(
+                INSTRUCTIONS.contains(rule),
+                "the instructions lack {rule:?}"
+            );
+        }
+    }
+
+    /// Build output only a recent write holds back is offered two ways at once, as Matt asked
+    /// after a chat told him to wait for a target/ or run `cargo clean` himself: its old files by
+    /// the agent now, or the whole on the card.
+    #[test]
+    fn the_instructions_offer_both_ways_for_build_output_written_recently() {
+        for rule in [
+            "is Check first · written recently",
+            "Offer both up front, in the same plan: clean its old files yourself now",
+            "or the whole folder on the card for the user to confirm",
+            "Never tell the user to run a command such as `cargo clean`",
+            "never offer only to wait (\"Trubbish will offer it after …\")",
         ] {
             assert!(
                 INSTRUCTIONS.contains(rule),

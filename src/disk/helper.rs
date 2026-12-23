@@ -19,8 +19,9 @@
 //!   or hold a file in it.
 //! - `remove` checks each item again and removes it with the helper's `remove`, which takes the
 //!   item's id and the fingerprint of the request Matt confirmed in Prompting Time; the helper
-//!   removes it only if that request's text names the id. `clean` offers only Can be deleted items
-//!   here: Check first ones would need a holding folder (`clean::plan`).
+//!   removes it only if that request's text names the id. A Check first item holding work it
+//!   holds for 7 days instead; one a command makes again, Check first only for a recent write, it
+//!   deletes (`clean::plan`).
 //! - git, Docker, and free space are read as Trubbish's own user, which fails closed: git runs only
 //!   in a checkout that user owns, and a Docker that refuses that user is an error, so the checks
 //!   count the item as in use and say why.

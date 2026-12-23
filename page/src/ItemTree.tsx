@@ -1,7 +1,8 @@
 import { For, onSettled, Show } from "solid-js";
 import { FolderIcon, FolderOpenIcon, ListRow } from "solid-ditto";
-import type { Item, TreeNode, Verdict } from "./api.gen";
+import type { Item, TreeNode } from "./api.gen";
 import { ago, size } from "./format";
+import { checkFirstRecent, chipWords } from "./verdict";
 import { OldFilesOption } from "./OldFiles";
 import type { PageStore } from "./store";
 
@@ -18,11 +19,11 @@ export function oldFilesNodes(tree: TreeNode): TreeNode[] {
   return tree.children.flatMap((child) => [...(child.old_files ? [child] : []), ...oldFilesNodes(child)]);
 }
 
-const CHIP: Record<Verdict["is"], string> = { can_be_deleted: "Can be deleted", check_first: "Check first", in_use: "In use", kept: "Kept" };
-
-/** Why a folder isn't offered, such as "written 11 h ago; …"; null when it is, or has no verdict. */
+/** Why a folder isn't offered, such as "written 11 h ago; …", or what cleaning one a recent write
+ * makes Check first costs; null when it is offered freely, or has no verdict. */
 function why(node: TreeNode): string | null {
   const verdict = node.verdict;
+  if (checkFirstRecent(node)) return "something may still be building here; cleaning means the next build starts from scratch";
   if (verdict?.is === "in_use") return verdict.reasons.join("; ");
   if (verdict?.is === "kept") return verdict.why;
   return null;
@@ -106,7 +107,7 @@ function TreeRow(props: { store: PageStore; node: TreeNode; item: string }) {
               <Show when={props.node.verdict}>
                 {(verdict) => (
                   <span class="t-chip" data-verdict={verdict().is}>
-                    {props.node.written_recently ? "Written recently" : CHIP[verdict().is]}
+                    {chipWords({ verdict: verdict(), written_recently: props.node.written_recently })}
                   </span>
                 )}
               </Show>

@@ -655,6 +655,35 @@ describe("the items", () => {
     await waitFor(() => expect(titles(container)).toHaveLength(2));
     expect(titles(container).some((row) => row.startsWith("/home/me/repos/hosted"))).toBe(false);
   });
+
+  it("offers build output a recent write makes Check first: listed under Written recently, saying what cleaning it costs, and selectable", async () => {
+    const cost = "written 1 h ago — something may still be building here; cleaning means the next build starts from scratch";
+    const id = "/home/me/repos/hosted/target";
+    const hosted = item(id, {
+      private: 161 * GIB,
+      verdict: { is: "check_first" },
+      written_recently: { offered_from: Date.parse("2026-12-23T20:30:00Z") / 1000, hours: 24 },
+      checks: [
+        { check: "processes", in_use: false, says: "no process works in it or holds a file in it" },
+        { check: "recent_writes", in_use: true, says: cost },
+      ],
+    });
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items: [...items, hosted] })));
+    const { container } = renderWithFakeHost({ actions, confirmActions: ["clean"], confirm: () => true });
+    await within(container).findByRole("region", { name: "Items" });
+    show(container, "written_recently");
+    await waitFor(() => expect(titles(container)).toHaveLength(1));
+    expect(titles(container)[0]).toContain(`Check first · written recently: ${cost}`);
+    show(container, "unused");
+    await waitFor(() => expect(within(region(container)).getByRole("checkbox", { name: id })).toBeInTheDocument());
+    const row = titles(container).find((title) => title.startsWith("~/repos/hosted/target"));
+    expect(row).toContain("Check first · written recently");
+    show(container, "written_recently");
+    check(container, id);
+    await waitFor(() => expect(selection(container)).toBe("1 selected · frees 161 GiB"));
+    fireEvent.click(within(region(container)).getByRole("button", { name: "Clean 1 item" }));
+    await waitFor(() => expect(fake.cleaned).toEqual([[id]]));
+  });
 });
 
 describe("an item's folders", () => {
@@ -713,6 +742,17 @@ describe("an item's folders", () => {
     expect(rowOf(folders, "release").textContent).toContain("2.0 GiB");
     expect(rowOf(folders, "release").textContent).toContain("written 3 weeks ago");
     expect(within(folders).getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"))).toEqual([`Select ${target}/release`]);
+  });
+
+  it("offers a folder a recent write makes Check first, with its chip and what cleaning it costs", async () => {
+    const checkFirst = structuredClone(tree);
+    const debug = checkFirst.tree!.children[0];
+    debug.verdict = { is: "check_first" };
+    debug.written_recently = { offered_from: now + 13 * 3600, hours: 24 };
+    const { folders } = await opened({ ...hosted, verdict: { is: "check_first" } }, checkFirst);
+    expect(rowOf(folders, "debug").textContent).toContain("Check first · written recently");
+    expect(rowOf(folders, "debug").textContent).toContain("something may still be building here; cleaning means the next build starts from scratch");
+    expect(within(folders).getByRole("checkbox", { name: `Select ${target}/debug` })).toBeInTheDocument();
   });
 
   it("opens a folder in it, at any depth", async () => {

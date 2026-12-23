@@ -93,6 +93,11 @@ pub struct Planned {
     /// again with the item's project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_of: Option<String>,
+    /// What cleaning it now costs, for one a command makes again that is Check first only for a
+    /// recent write (`checks::judge`), such as `written 1 h ago — something may still be building
+    /// here; cleaning means the next build starts from scratch`; None otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<String>,
 }
 
 impl Planned {
@@ -340,6 +345,31 @@ pub fn offered<'a>(scan: &'a Scan, id: &str) -> Result<(&'a Item, &'static str)>
     Ok((item, verdict))
 }
 
+/// What cleaning `verdict`, from `checks`, costs when it is Check first only for a recent write
+/// (`Planned::cost`): the recent-write check's words; else None. The page, `explain`, and the
+/// agent's tools say it with the verdict.
+pub fn recent_cost(
+    verdict: &Verdict,
+    recently: Option<&crate::page_types::WrittenRecently>,
+    checks: &[crate::page_types::CheckResult],
+) -> Option<String> {
+    if *verdict != Verdict::CheckFirst || recently.is_none() {
+        return None;
+    }
+    Some(
+        (checks.iter())
+            .find(|check| check.in_use && check.check == crate::checks::RECENT_WRITES)
+            .map_or_else(
+                || {
+                    "written recently — something may still be using it; cleaning means its tool \
+                     makes it again from scratch"
+                        .to_owned()
+                },
+                |check| check.says.clone(),
+            ),
+    )
+}
+
 /// What cleaning old files would take from an item or a folder in one (`old_files_offer`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OldFilesOffer {
@@ -511,14 +541,17 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
         // On the helper, the helper deletes the folder, whatever tool would on a Mac: Trubbish's
         // own user can't run one on files it can't write. A Check first one, which holds work no
         // command makes again, it holds for 7 days instead, which it can only on its holding
-        // folder's volume.
+        // folder's volume; one a command makes again, Check first only for a recent write, holds
+        // no work, so it goes.
+        let cost = recent_cost(&item.verdict, item.written_recently.as_ref(), &item.checks)
+            .filter(|_| kind.if_unused == Verdict::CanBeDeleted);
         let how = if let Some(disk::Identity {
             helper: Some(entry),
             dev,
             ..
         }) = found
         {
-            if item.verdict != Verdict::CheckFirst {
+            if item.verdict != Verdict::CheckFirst || cost.is_some() {
                 How::Helper { id: entry }
             } else if disk::holding_volume().is_some_and(|holding| holding != dev) {
                 return Err(format!(
@@ -603,6 +636,7 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             how,
             identity,
             part_of: None,
+            cost,
         });
     }
     // Inner items first, so a worktree's build output goes by its own command before the
@@ -692,6 +726,7 @@ fn plan_part(
         how,
         identity: Some((found.dev, found.ino)),
         part_of: Some(item.id.clone()),
+        cost: recent_cost(&part.verdict, part.written_recently.as_ref(), &part.in_use),
     })
 }
 
@@ -754,6 +789,7 @@ fn plan_old_files(
         },
         identity: Some((found.dev, found.ino)),
         part_of: (item.id != id).then(|| item.id.clone()),
+        cost: None,
     })
 }
 
@@ -941,10 +977,11 @@ pub fn render(request: &Request) -> String {
             continue;
         }
         text.push_str(&format!(
-            "- {} {} ({})\n",
+            "- {} {} ({}){}\n",
             what(planned),
             shown(&planned.name),
-            size_words(planned)
+            size_words(planned),
+            (planned.cost.as_ref()).map_or_else(String::new, |cost| format!("; {}", shown(cost)))
         ));
     }
     text.push_str(
@@ -958,10 +995,18 @@ pub fn render(request: &Request) -> String {
             text.push_str(&format!("  ID {}\n", shown(&planned.id)));
         }
         text.push_str(&format!(
-            "  {} · {}\n",
+            "  {} · {}{}\n",
             shown(&planned.label),
             shown(&planned.verdict),
+            if planned.cost.is_some() {
+                " · written recently"
+            } else {
+                ""
+            }
         ));
+        if let Some(cost) = &planned.cost {
+            text.push_str(&format!("  {}\n", shown(cost)));
+        }
         if let Some(item) = &planned.part_of {
             text.push_str(&format!(
                 "  a folder in {}, {}; the rest of it stays\n",
@@ -1515,6 +1560,7 @@ mod tests {
                 how,
                 identity: Some((metadata.dev(), metadata.ino())),
                 part_of: part_of.map(|item| item.display().to_string()),
+                cost: None,
             }],
         };
         let file = home.join("confirmed.json");
@@ -1540,6 +1586,7 @@ mod tests {
             how,
             identity: None,
             part_of: None,
+            cost: None,
         };
         let request = Request {
             date: "2026-12-23".into(),

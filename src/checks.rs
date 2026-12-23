@@ -70,56 +70,94 @@ pub enum Target {
     },
 }
 
-/// Runs `kind`'s checks on `target`, last written at `modified` (seconds since 1970).
+/// Runs `kind`'s checks on `target`, last written at `modified` (seconds since 1970). For a kind a
+/// command makes again, a recent write says what cleaning it now costs, as such an item is then
+/// Check first (`judge`), not In use.
 pub fn run(kind: &Kind, target: &Target, modified: i64, machine: &Machine) -> Vec<CheckResult> {
+    let rebuilt = kind.if_unused == Verdict::CanBeDeleted;
+    let builds = kind
+        .checks
+        .iter()
+        .any(|check| matches!(check, Check::ProjectProcesses));
     kind.checks
         .iter()
-        .map(|check| one(*check, target, modified, machine))
+        .map(|check| {
+            let mut result = one(*check, target, modified, machine);
+            if rebuilt && result.in_use && result.check == RECENT_WRITES {
+                result.says = recent_cost(machine.now - modified, builds);
+            }
+            result
+        })
         .collect()
 }
 
+/// What a recent write `age` seconds ago says of an item a command makes again, which a clean
+/// Matt confirms may still take: such as `written 12 h ago — something may still be building
+/// here; cleaning means the next build starts from scratch`; `builds` for build output.
+fn recent_cost(age: i64, builds: bool) -> String {
+    if builds {
+        format!(
+            "written {} ago — something may still be building here; cleaning means the next \
+             build starts from scratch",
+            ago(age)
+        )
+    } else {
+        format!(
+            "written {} ago — something may still be using it; cleaning means its tool makes \
+             it again from scratch",
+            ago(age)
+        )
+    }
+}
+
 /// The verdict for an item: Kept when the Keep list names it, else In use when a check found it
-/// in use, else the kind's verdict for an unused item.
+/// in use, else the kind's verdict for an unused item. But for a kind a command makes again
+/// (`if_unused` Can be deleted), a recent write alone, with no process, lock, or container, makes
+/// it Check first: offered to a clean Matt confirms, never to the agent's own; a kind holding
+/// work stays In use.
 pub fn judge(if_unused: &Verdict, checks: &[CheckResult], kept: Option<&str>) -> Verdict {
     if let Some(why) = kept {
         return Verdict::Kept { why: why.into() };
     }
-    let reasons: Vec<String> = checks
-        .iter()
-        .filter(|check| check.in_use)
-        .map(|check| check.says.clone())
-        .collect();
-    if reasons.is_empty() {
+    let using: Vec<&CheckResult> = checks.iter().filter(|check| check.in_use).collect();
+    if using.is_empty() {
         if_unused.clone()
+    } else if *if_unused == Verdict::CanBeDeleted
+        && using.iter().all(|check| check.check == RECENT_WRITES)
+    {
+        Verdict::CheckFirst
     } else {
-        Verdict::InUse { reasons }
+        Verdict::InUse {
+            reasons: using.iter().map(|check| check.says.clone()).collect(),
+        }
     }
 }
 
 /// Judges `item` alone, as `judge` does, from its checks and the Keep list's reason, and marks it
 /// written recently when the recent-write check, with a window of `recent_hours`, is the only check
-/// that found it in use.
+/// that found it in use: In use, or Check first for a kind a command makes again.
 pub fn judge_item(item: &mut Item, if_unused: &Verdict, kept: Option<&str>, recent_hours: u32) {
     item.verdict = judge(if_unused, &item.checks, kept);
     item.written_recently =
         written_recently(&item.verdict, &item.checks, item.modified, recent_hours);
 }
 
-/// When an In use verdict from `checks` will no longer hold, if the recent-write check is the only
-/// one that found it in use: its last write, `modified`, plus the window of `recent_hours`.
+/// When an In use or Check first verdict from `checks` will no longer hold, if the recent-write
+/// check is the only one that found it in use: its last write, `modified`, plus the window of
+/// `recent_hours`.
 fn written_recently(
     verdict: &Verdict,
     checks: &[CheckResult],
     modified: i64,
     recent_hours: u32,
 ) -> Option<WrittenRecently> {
-    let only_recent = checks
-        .iter()
-        .filter(|check| check.in_use)
-        .all(|check| check.check == RECENT_WRITES);
-    (matches!(verdict, Verdict::InUse { .. }) && only_recent).then(|| WrittenRecently {
-        offered_from: modified + i64::from(recent_hours) * 3600,
-        hours: recent_hours,
+    let mut using = checks.iter().filter(|check| check.in_use).peekable();
+    let only_recent = using.peek().is_some() && using.all(|check| check.check == RECENT_WRITES);
+    (matches!(verdict, Verdict::InUse { .. } | Verdict::CheckFirst) && only_recent).then(|| {
+        WrittenRecently {
+            offered_from: modified + i64::from(recent_hours) * 3600,
+            hours: recent_hours,
+        }
     })
 }
 
@@ -250,6 +288,18 @@ fn hold(
         }
         (verdict @ Verdict::CanBeDeleted, Some(Verdict::CheckFirst)) => {
             *verdict = Verdict::CheckFirst;
+            *recent = inner_recent;
+        }
+        // Check first both ways: written recently only when both are, so it is Check first
+        // only for a recent write.
+        (Verdict::CheckFirst, Some(Verdict::CheckFirst)) => {
+            *recent = match (recent.take(), inner_recent) {
+                (Some(own), Some(inside)) => Some(WrittenRecently {
+                    offered_from: own.offered_from.max(inside.offered_from),
+                    ..own
+                }),
+                _ => None,
+            };
         }
         _ => {}
     }
@@ -1031,6 +1081,48 @@ mod tests {
             Verdict::Kept {
                 why: "another agent reviews here".into()
             }
+        );
+    }
+
+    /// A recent write alone makes what a command makes again Check first, written recently, so a
+    /// clean Matt confirms may take it; anything else using it keeps it In use, and a kind holding
+    /// work, such as a worktree, stays In use for a recent write.
+    #[test]
+    fn a_recent_write_alone_makes_rebuildable_output_check_first_and_work_in_use() {
+        let recent = result(RECENT_WRITES, true, "written 1 h ago".into());
+        let busy = result(
+            "project_processes",
+            true,
+            "cargo (process 7) works in its project".into(),
+        );
+        let judged = |if_unused: &Verdict, checks: Vec<CheckResult>| {
+            let mut item = item("/r/x", Verdict::CanBeDeleted);
+            item.modified = NOW - 3600;
+            item.checks = checks;
+            judge_item(&mut item, if_unused, None, 24);
+            item
+        };
+        let target = judged(&Verdict::CanBeDeleted, vec![recent.clone()]);
+        assert_eq!(target.verdict, Verdict::CheckFirst);
+        assert_eq!(
+            target.written_recently.map(|recent| recent.offered_from),
+            Some(NOW + 23 * 3600)
+        );
+        let building = judged(&Verdict::CanBeDeleted, vec![recent.clone(), busy]);
+        assert!(matches!(building.verdict, Verdict::InUse { .. }));
+        assert_eq!(building.written_recently, None);
+        let worktree = judged(&Verdict::CheckFirst, vec![recent]);
+        assert_eq!(
+            worktree.verdict,
+            Verdict::InUse {
+                reasons: vec!["written 1 h ago".into()]
+            }
+        );
+        assert!(worktree.written_recently.is_some());
+        // Unused, nothing is written recently.
+        assert_eq!(
+            judged(&Verdict::CanBeDeleted, vec![]).written_recently,
+            None
         );
     }
 

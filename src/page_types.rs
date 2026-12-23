@@ -37,14 +37,15 @@ pub struct ViewResponse {
 pub enum ItemView {
     /// Temporary, and nothing uses it.
     CanBeDeleted,
-    /// It holds your work, and nothing uses it.
+    /// It holds your work, or a command makes it again but it was written recently, and nothing
+    /// else uses it.
     CheckFirst,
     /// Nothing uses it: Can be deleted or Check first.
     Unused,
     /// A command makes it again, used or not.
     Temporary,
-    /// Nothing uses it, but something in it was written within the Written recently setting's
-    /// window (`Item::written_recently`).
+    /// Only a recent write, within the Written recently setting's window, holds it back
+    /// (`Item::written_recently`): In use, or Check first for what a command makes again.
     WrittenRecently,
     /// In use, such as by a process, a lock, a container, or work git holds nowhere else, or on
     /// the Keep list.
@@ -180,8 +181,9 @@ pub struct Item {
     /// Why it is or isn't temporary, such as `cargo build makes it again`.
     pub why: String,
     pub verdict: Verdict,
-    /// Set when only a recent write keeps it from being offered: In use, and each check that found
-    /// it in use, its own or one of an item inside it, is the recent-write check. None otherwise.
+    /// Set when only a recent write holds it back, each check that found it in use, its own or one
+    /// of an item inside it, being the recent-write check: In use for a kind holding work, Check
+    /// first for one a command makes again (`checks::judge`). None otherwise.
     #[serde(default)]
     #[ts(optional = nullable)]
     pub written_recently: Option<WrittenRecently>,
@@ -278,7 +280,8 @@ pub struct TreeNode {
     pub children: Vec<TreeNode>,
 }
 
-/// When an item that only a recent write keeps from being offered will be offered.
+/// When an item that only a recent write holds back will be offered (In use) or Can be deleted
+/// (Check first).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WrittenRecently {
     /// When nothing in it is newer than the window, seconds since 1970: its last write, or the

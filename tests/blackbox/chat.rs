@@ -492,8 +492,8 @@ fn agent_calls(trubbish: &Trubbish, chat: &str, turn: usize, tool: &str, input: 
 }
 
 /// The cleanup's reads and acts, as a chat of tool calls: the agent finds the scan fresh, reads
-/// the free space, opens a Rust `target/` in use as a whole because `debug/` was written an hour
-/// ago, and cleans the 60-day-old `release/` inside it by its path, with `release/deps` too, of
+/// the free space, opens a Rust `target/` Check first as a whole because `debug/` was written an
+/// hour ago, and cleans the 60-day-old `release/` inside it by its path, with `release/deps` too, of
 /// which only the outer goes. Its answer gives free space before and after.
 #[test]
 fn the_agent_reads_free_space_and_an_items_folders_and_cleans_an_old_folder_in_it() {
@@ -554,10 +554,12 @@ fn the_agent_reads_free_space_and_an_items_folders_and_cleans_an_old_folder_in_i
         .find(|item| item["id"] == target.as_str())
         .unwrap_or_else(|| panic!("{listed:#}"));
     assert!(
-        item["verdict"].as_str().unwrap().starts_with("In use"),
+        item["verdict"].as_str().unwrap().starts_with(
+            "Check first · written recently: written 1 h ago — something may still be building here"
+        ),
         "{item:#}"
     );
-    assert_eq!(item["may"], Value::Null);
+    assert_eq!(item["may"], "propose");
     assert!(listed["scanned_hours_ago"].as_f64().unwrap() < 1.0);
 
     let tree = agent_calls(&trubbish, &chat, 3, "item_tree", json!({"item": target}));
@@ -574,10 +576,10 @@ fn the_agent_reads_free_space_and_an_items_folders_and_cleans_an_old_folder_in_i
         in_debug["verdict"]
             .as_str()
             .unwrap()
-            .starts_with("In use: written"),
+            .starts_with("Check first · written recently: written 1 h ago"),
         "{in_debug:#}"
     );
-    assert_eq!(in_debug["may"], Value::Null);
+    assert_eq!(in_debug["may"], "propose");
     assert_eq!(
         (
             &in_release["verdict"],
@@ -633,7 +635,7 @@ fn the_agent_reads_free_space_and_an_items_folders_and_cleans_an_old_folder_in_i
         skipped[0]["why"]
             .as_str()
             .unwrap()
-            .contains("written recently"),
+            .contains("is Check first, written recently: written 1 h ago — something may still be building here; cleaning means the next build starts from scratch. Only a clean the user confirms takes it whole"),
         "{cleaned:#}"
     );
     // The fake disk's free space stays, so before and after are the same.
@@ -851,7 +853,7 @@ fn the_agent_cleans_the_old_files_of_a_folder_a_recent_write_holds_back() {
     let item = (listed["items"].as_array().unwrap().iter())
         .find(|item| item["id"] == target.as_str())
         .unwrap_or_else(|| panic!("{listed:#}"));
-    assert_eq!(item["may"], Value::Null, "{item:#}");
+    assert_eq!(item["may"], "propose", "{item:#}");
     assert_eq!(item["old_files"], offer, "{item:#}");
 
     let tree = agent_calls(&trubbish, &chat, 1, "item_tree", json!({"item": target}));
@@ -859,7 +861,7 @@ fn the_agent_cleans_the_old_files_of_a_folder_a_recent_write_holds_back() {
     let node = (tree["inside"].as_array().unwrap().iter())
         .find(|node| node["path"] == in_deps.as_str())
         .unwrap_or_else(|| panic!("{tree:#}"));
-    assert_eq!(node["may"], Value::Null, "{node:#}");
+    assert_eq!(node["may"], "propose", "{node:#}");
     assert_eq!(node["old_files"], offer, "{node:#}");
 
     let cleaned = agent_calls(

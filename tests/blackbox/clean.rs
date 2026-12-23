@@ -1486,27 +1486,19 @@ fn a_folder_in_build_output_goes_on_its_own() {
     );
     let view = trubbish.json(&["view"]);
     let item = Trubbish::item(&view["scan"], &target);
-    assert_eq!(item["verdict"]["is"], "in_use", "{item:#}");
-    assert!(
-        item["verdict"]["reasons"][1]
-            .as_str()
-            .unwrap()
-            .starts_with("holds debug, which is in use: written 1 h ago"),
-        "{item:#}"
-    );
+    assert_eq!(item["verdict"]["is"], "check_first", "{item:#}");
+    assert!(item["written_recently"].is_object(), "{item:#}");
     // The page reads the parts with `item-tree` as a row opens, not with every view.
     assert_eq!(item.get("parts"), None);
     assert_eq!(
         tree_verdicts(&trubbish, &target),
         [
-            (debug.clone(), "in_use".to_owned()),
+            (debug.clone(), "check_first".to_owned()),
             (release.clone(), "can_be_deleted".to_owned()),
             (format!("{release}/deps"), "can_be_deleted".to_owned()),
         ]
     );
 
-    let error = trubbish.refused(&["clean", &debug, "--print"]);
-    assert!(error.contains("was written recently"), "{error}");
     let text = confirm(&trubbish, &[&release]);
     assert!(
         text.contains(&format!(
@@ -1532,8 +1524,50 @@ fn a_folder_in_build_output_goes_on_its_own() {
     );
     assert_eq!(
         tree_verdicts(&trubbish, &target),
-        [(debug, "in_use".to_owned())]
+        [(debug, "check_first".to_owned())]
     );
+}
+
+/// Build output written an hour ago, with nothing working in it or its project, is Check first:
+/// `clean --print` offers it, naming what cleaning it now costs, and once Matt confirms, the
+/// remover takes it by `cargo clean` though its last write is still recent.
+#[test]
+fn build_output_written_recently_is_check_first_and_goes_once_confirmed() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(build_output(&trubbish)));
+    let bin = trubbish.home.join(".cargo/bin");
+    fs::create_dir_all(&bin).unwrap();
+    // Cleans what CARGO_TARGET_DIR names, as `cargo clean` does.
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\n[ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _running = scanned(&trubbish, false);
+    let target = trubbish.path("~/app/target");
+    let cost = "written 1 h ago — something may still be building here; cleaning means the next \
+                build starts from scratch";
+    let text = confirm(&trubbish, &[&target]);
+    assert!(
+        text.contains(&format!("- Delete {target} (frees 4.0 GiB); {cost}\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "  Rust build output · Check first · written recently\n  {cost}\n"
+        )),
+        "{text}"
+    );
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(target.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    assert!(!Path::new(&target).exists());
+    assert!(trubbish.home.join("app/Cargo.toml").exists());
 }
 
 /// A selection holding a folder and one in it takes the outer, which takes the inner with it.
@@ -1614,14 +1648,12 @@ fn old_files_in_build_output_go_and_new_ones_stay() {
     let target = trubbish.path("~/app/target");
     let debug = trubbish.home.join("app/target/debug");
     let item = Trubbish::item(&trubbish.json(&["view"])["scan"], &target);
-    assert_eq!(item["verdict"]["is"], "in_use", "{item:#}");
+    assert_eq!(item["verdict"]["is"], "check_first", "{item:#}");
     assert_eq!(
         item["old_files"],
         json!({"private": 6 * GIB, "files": 3}),
         "{item:#}"
     );
-    let error = trubbish.refused(&["clean", &target, "--print"]);
-    assert!(error.contains("was written recently"), "{error}");
 
     // Cargo never writes the tag again, so it stays however old it is.
     written(&trubbish.home.join("app/target/CACHEDIR.TAG"), old());

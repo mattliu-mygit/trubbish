@@ -56,6 +56,14 @@ pub fn may(planned: &Planned) -> Result<()> {
             "{id} is Docker's; only a clean Matt confirms removes Docker's items"
         ));
     }
+    if planned.cost.is_some() {
+        return Err(format!(
+            "{id} is Check first, written recently: {}. Only a clean the user confirms takes it \
+             whole; you may clean its old files yourself, as {{\"id\": its path, \"how\": \
+             \"old_files\"}}",
+            clean::shown(planned.cost.as_deref().unwrap_or_default())
+        ));
+    }
     if planned.verdict != "Can be deleted" {
         return Err(format!(
             "{id} is {}: it holds work no command makes again, so only a clean Matt confirms \
@@ -378,6 +386,7 @@ mod tests {
             how,
             identity: Some((1, 2)),
             part_of: None,
+            cost: None,
         }
     }
 

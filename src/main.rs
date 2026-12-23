@@ -446,8 +446,12 @@ fn view() -> Result<()> {
     Ok(())
 }
 
-/// Such as `In use: written 11 h ago`, as `explain` says a verdict.
-fn verdict_words(verdict: &page_types::Verdict) -> String {
+/// Such as `In use: written 11 h ago`, or `Check first · written recently: written 1 h ago — …`
+/// when `cost` says what cleaning it costs (`clean::recent_cost`), as `explain` says a verdict.
+fn verdict_words(verdict: &page_types::Verdict, cost: Option<String>) -> String {
+    if let Some(cost) = cost {
+        return format!("Check first · written recently: {cost}");
+    }
     match verdict {
         page_types::Verdict::CanBeDeleted => "Can be deleted".to_string(),
         page_types::Verdict::CheckFirst => "Check first".to_string(),
@@ -529,7 +533,14 @@ fn explain(item: &str) -> Result<String> {
             status::gib(node.map_or(0, |node| node.blocks)),
             status::local_seconds(part.modified)
         );
-        let _ = writeln!(out, "Verdict: {}", verdict_words(&part.verdict));
+        let _ = writeln!(
+            out,
+            "Verdict: {}",
+            verdict_words(
+                &part.verdict,
+                clean::recent_cost(&part.verdict, part.written_recently.as_ref(), &part.in_use)
+            )
+        );
         old_files_words(&mut out, &scan, &wanted);
         let _ = writeln!(
             out,
@@ -556,7 +567,18 @@ fn explain(item: &str) -> Result<String> {
             String::new()
         }
     );
-    let _ = writeln!(out, "Verdict: {}", verdict_words(&found.verdict));
+    let _ = writeln!(
+        out,
+        "Verdict: {}",
+        verdict_words(
+            &found.verdict,
+            clean::recent_cost(
+                &found.verdict,
+                found.written_recently.as_ref(),
+                &found.checks
+            )
+        )
+    );
     if found.id == wanted {
         old_files_words(&mut out, &scan, &wanted);
     }

@@ -5,6 +5,7 @@ import { shortTime, signedSize, size } from "./format";
 import { fromHome, middleTruncate } from "./paths";
 import { ItemTree } from "./ItemTree";
 import { OldFilesOption } from "./OldFiles";
+import { checkFirstRecent, chipWords } from "./verdict";
 import { gone, MAX_CLEAN, OLD_FILES, type PageStore, type View } from "./store";
 
 /** The views: filters over the one list of items, so an item can be in several. Written recently
@@ -19,14 +20,23 @@ export const VIEWS: { value: View; label: string; shows: (item: Item) => boolean
   { value: "in_use", label: "In use or kept", shows: (item) => (item.verdict.is === "in_use" || item.verdict.is === "kept") && !item.written_recently },
 ];
 
+/** What cleaning a Check first item written recently costs, from its recent-write check, such as
+ * "written 1 h ago — something may still be building here; cleaning means the next build starts
+ * from scratch". */
+function recentCost(item: Item): string {
+  return item.checks.find((check) => check.in_use && check.check === "recent_writes")?.says ?? "written recently — something may still be using it";
+}
+
 /** The verdict in words, with why: such as "In use: cargo (process 41) works in it", or for an item
- * only a recent write holds back, "Written recently, offered after 8:30 PM: written 10 h ago; …". */
+ * only a recent write holds back, "Written recently, offered after 8:30 PM: written 10 h ago; …",
+ * or for build output it makes Check first, "Check first · written recently: written 1 h ago — …". */
 export function verdictWords(item: Item): string {
   const verdict: Verdict = item.verdict;
   switch (verdict.is) {
     case "can_be_deleted":
       return `Can be deleted: nothing uses it; ${item.why}`;
     case "check_first":
+      if (item.written_recently) return `Check first · written recently: ${recentCost(item)}`;
       return `Check first: nothing uses it; ${item.why}`;
     case "in_use":
       if (item.written_recently) {
@@ -86,9 +96,6 @@ const EMPTY_ELSE = "Nothing here right now.";
 
 /** The views that mix verdicts, whose rows each say theirs. */
 const MIXED: View[] = ["unused", "temporary"];
-
-/** A verdict as a row's chip says it. */
-const VERDICT_CHIP: Record<Verdict["is"], string> = { can_be_deleted: "Can be deleted", check_first: "Check first", in_use: "In use", kept: "Kept" };
 
 /** The items Trubbish recognized, in one view at a time, each with its size and why. What the
  * view offers for cleaning has a checkbox; checked rows stay checked in every view, and the header
@@ -204,7 +211,7 @@ export function Items(props: { store: PageStore; items: Item[]; home?: string })
 function Row(props: { store: PageStore; item: Item; home?: string; chip?: boolean }) {
   const open = () => props.store.state.openItem === props.item.id;
   const [why, setWhy] = createSignal("");
-  const reason = () => (offered(props.item) ? props.item.why : verdictWords(props.item));
+  const reason = () => (offered(props.item) && !checkFirstRecent(props.item) ? props.item.why : verdictWords(props.item));
   return (
     <div class="t-item" title={props.item.name} data-suggested={props.store.state.highlighted.includes(props.item.id) ? "" : undefined}>
       <ListRow
@@ -214,7 +221,7 @@ function Row(props: { store: PageStore; item: Item; home?: string; chip?: boolea
           <>
             <Show when={props.chip}>
               <span class="t-chip" data-verdict={props.item.verdict.is}>
-                {props.item.written_recently ? "Written recently" : VERDICT_CHIP[props.item.verdict.is]}
+                {chipWords(props.item)}
               </span>
             </Show>
             <span class="t-size">{size(props.item.private)}</span>

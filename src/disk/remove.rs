@@ -392,12 +392,17 @@ pub(super) fn recheck(
         now: jiff::Timestamp::now().as_second(),
         recent_hours,
     };
-    // Cleaning old files keeps what was written recently, so a recent write doesn't hold it back.
+    // Cleaning old files keeps what was written recently, so a recent write doesn't hold it back;
+    // nor does it hold back what a command makes again that Matt confirmed as Check first, which
+    // a recent write alone makes it (`checks::judge`). One confirmed as Can be deleted and written
+    // since is skipped: he didn't confirm that cost.
     let old_files = matches!(planned.how, How::OldFiles { .. });
+    let confirmed_recent =
+        planned.verdict == "Check first" && kind.if_unused == Verdict::CanBeDeleted;
     let reasons: Vec<String> = checks::run(kind, &target, modified, &machine)
         .into_iter()
         .filter(|check| check.in_use)
-        .filter(|check| !(old_files && check.check == checks::RECENT_WRITES))
+        .filter(|check| !((old_files || confirmed_recent) && check.check == checks::RECENT_WRITES))
         .map(|check| check.says)
         .collect();
     Ok((!reasons.is_empty()).then(|| reasons.join("; ")))

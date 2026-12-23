@@ -51,7 +51,10 @@ rewrites it, and `cargo test` fails while it is stale.
   would be removed, and its verdict when unused. Only what a command makes again may be Can be
   deleted; a kind holding the user's work is at most Check first.
 - `src/checks.rs`: the in-use checks and the verdict; a check that can't read what it needs counts
-  the item as in use. `judge_parts` judges each folder in a kind whose folders go on their own
+  the item as in use. For a kind a command makes again, a recent write alone (no process, project
+  process, lock, or container) makes it Check first, written recently, saying what cleaning it now
+  costs (`checks::judge`, `clean::recent_cost`): a clean Matt confirms takes it, the agent's never
+  whole; a kind holding work stays In use. `judge_parts` judges each folder in a kind whose folders go on their own
   (`Kind::parts`, Rust's `target/`), from the checks `scan.rs` ran on it alone (`Item::parts`, which
   `view` leaves out and `item-tree` prints with the tree); `clean.rs`'s `offered_as` is the one rule
   for whether a clean takes an item or such a folder. A kind with `Kind::old_files` (Rust's

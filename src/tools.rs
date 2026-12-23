@@ -115,9 +115,20 @@ fn parse_view(input: &Value) -> std::result::Result<ItemView, String> {
     serde_json::from_value(input["view"].clone()).map_err(|error| error.to_string())
 }
 
-/// The verdict in words, such as `In use: cargo (process 41) works in it`.
+/// The verdict in words, such as `In use: cargo (process 41) works in it`, or for an item a command
+/// makes again held back only by a recent write, `Check first · written recently: written 1 h ago —
+/// something may still be building here; …` (`clean::recent_cost`).
 fn verdict_words(item: &Item) -> String {
-    words(&item.verdict)
+    cost_words(clean::recent_cost(
+        &item.verdict,
+        item.written_recently.as_ref(),
+        &item.checks,
+    ))
+    .unwrap_or_else(|| words(&item.verdict))
+}
+
+fn cost_words(cost: Option<String>) -> Option<String> {
+    cost.map(|cost| format!("Check first · written recently: {cost}"))
 }
 
 fn words(verdict: &Verdict) -> String {
@@ -252,9 +263,11 @@ fn list_items(input: &Value) -> std::result::Result<Value, String> {
 /// What `may` says in `list_items` and `item_tree`.
 const MAY_MEANS: &str = "clean: your clean tool takes it; propose: only the user's confirmed \
     clean takes it, so put it on a card; null: nothing cleans it now (in use or kept, or a file \
-    or folder that goes only with its whole item). old_files, on build output held back only by \
-    a recent write: cleaning only its files not written within the recent-write window frees \
-    frees and keeps keeps; its may says who may, and your clean tool takes it as \
+    or folder that goes only with its whole item). Build output or a cache written recently, \
+    with nothing else using it, is Check first · written recently: may propose for the whole, as \
+    something may still be building there. old_files, on build output held back only by a recent \
+    write: cleaning only its files not written within the recent-write window frees frees and \
+    keeps keeps; its may says who may, and your clean tool takes it as \
     {\"id\": <its ID or path>, \"how\": \"old_files\"}";
 
 /// What cleaning only the old files of `id`, an item of `kind` or a folder in one, would free and
@@ -357,7 +370,21 @@ fn listed(
         "last_written": status::local_seconds(node.modified),
     });
     if let Some(verdict) = &node.verdict {
-        entry["verdict"] = words(verdict).into();
+        let cost = match scan::part_of(item, &node.path) {
+            Some(part) => {
+                clean::recent_cost(&part.verdict, part.written_recently.as_ref(), &part.in_use)
+            }
+            None => (scan.items.iter())
+                .find(|inner| inner.id == node.path)
+                .and_then(|inner| {
+                    clean::recent_cost(
+                        &inner.verdict,
+                        inner.written_recently.as_ref(),
+                        &inner.checks,
+                    )
+                }),
+        };
+        entry["verdict"] = cost_words(cost).unwrap_or_else(|| words(verdict)).into();
         entry["may"] = json!(may_clean(&node.path, verdict, kind));
     }
     if node.old_files.is_some()
@@ -761,7 +788,9 @@ pub fn served() -> Vec<Tool> {
                 before it goes, through the same sandboxed remover as the page's Clean, and \
                 skips one something uses by then. It skips, saying why, anything Check first, In \
                 use (but for old files, as above), or Kept, Docker's items, and anything the newest scan doesn't offer: propose \
-                Check first items instead, for the user to confirm. Returns once the clean ends, or \
+                Check first items instead, for the user to confirm, including build output \
+                Check first only because it was written recently, whose old files you may \
+                still clean yourself. Returns once the clean ends, or \
                 after 45 s with what it has done so far: what was removed, what was skipped and \
                 why, what it freed, and free space before and after. The page shows the clean \
                 as the agent's.",
