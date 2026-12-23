@@ -98,8 +98,9 @@ pub struct ChatResponse {
     /// What a new chat starts with: the last AI, model, effort, and context budget chosen, else
     /// Devin.
     pub next: ChatChoice,
-    /// The `chat_level` setting, which the composer's chip shows; None while settings.toml can't
-    /// be read.
+    /// The level the chat's agent runs at, which the composer's chip shows: the chat's own, else,
+    /// before a chat or for one from before chats kept one, the `chat_level` setting; None while
+    /// settings.toml can't be read.
     #[ts(type = "\"ask\" | \"auto\" | null")]
     pub level: Option<String>,
     /// The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come

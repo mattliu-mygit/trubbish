@@ -13,9 +13,9 @@ clap = { version = "4", features = ["derive"] }
 # host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
 # pinned by one rev; bump every rev together to take a new eevee. eevee-os holds the mark an agent's
 # processes carry (`eevee_os::agent::started_by_agent`).
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "3db1c757d5f593a1f013e235d38ecc0e19c63d9e" }
-eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "3db1c757d5f593a1f013e235d38ecc0e19c63d9e" }
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "3db1c757d5f593a1f013e235d38ecc0e19c63d9e" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "f51938880422f0551d2bbac593c863861546197b" }
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "f51938880422f0551d2bbac593c863861546197b" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "f51938880422f0551d2bbac593c863861546197b" }
 jiff = "1"
 jsonschema = { version = "0.63", default-features = false }
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
@@ -32,7 +32,7 @@ ts-rs = { version = "12", default-features = false, features = ["serde-compat"] 
 
 [dev-dependencies]
 # eevee's stand-in CLIs (`eevee::fake`), which the chat's blackbox tests put on the PATH.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "3db1c757d5f593a1f013e235d38ecc0e19c63d9e", features = ["fake"] }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "f51938880422f0551d2bbac593c863861546197b", features = ["fake"] }
 tempfile = "3"
 
 [profile.release]

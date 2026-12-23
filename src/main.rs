@@ -277,9 +277,18 @@ fn main() -> ExitCode {
         {
             Err("a chat's agent started this; only you change chat_level, in Settings or on the chat's chip".into())
         }
-        Command::SaveSettings { settings } => {
-            state::dir().and_then(|state| print_json(&settings::save(&state, &settings)?))
-        }
+        // A chat_level saved, as the chat's chip saves ask, is the current chat's from its next
+        // message too.
+        Command::SaveSettings { settings } => state::dir().and_then(|state| {
+            let saved = settings::save(&state, &settings)?;
+            let changes: serde_json::Value = serde_json::from_str(&settings).unwrap_or_default();
+            if changes.get("chat_level").is_some()
+                && let Some(level) = saved["chat_level"].as_str()
+            {
+                chat::level_of_current(&state, level)?;
+            }
+            print_json(&saved)
+        }),
         Command::Explain { item } => explain(&item).map(|text| print!("{text}")),
         Command::ItemTree { item } => item_tree(&item),
         Command::Keep { path, why } => state::dir().and_then(|state| {

@@ -13,7 +13,7 @@
 //! | | Claude Code | Devin | Codex CLI |
 //! | --- | --- | --- | --- |
 //! | AI, model, effort, context budget | the chat's choice from its composer's picker (`chat-choose`, applied with `eevee_chat::choice::apply`); a new chat starts with the last ([`next_choice`]); without a budget, a model whose window is 1M tokens or more compacts at 500k (the host's `choice::default_budget`, from the lists `Plan::choices` names) | the same, the effort in the model's id | the same |
-//! | level | `chat_level`: auto (default: Claude Code's auto mode) or ask, which the composer's chip switches (`chat-level`, confirmed going to auto); a session keeps the level it opened with | the same (smart mode at auto) | the same (its sandbox at auto) |
+//! | level | the chat's own `level` setting, which a new chat takes from `chat_level`: auto (default: Claude Code's auto mode) or ask; the composer's chip switches both (`chat-level`, confirmed going to auto), and the chat's session opens again with it, resuming, at its next message (`eevee_chat::actions::set_setting`); a chat without one, from before, runs at `chat_level` | the same (smart mode at auto) | the same (its sandbox at auto) |
 //! | Matt's settings | none at ask: no MCP server but Trubbish's; his at auto, which eevee requires | his (eevee runs Devin at ask only with them) | none |
 //! | network | on | on (Devin can't turn it off) | off: at auto its sandbox is what holds the deny list |
 //! | deny list | eevee-chat's, with Trubbish's state folder, none of it writable, and the shell's deletes ([`deletes`]: `rm`, `find * -delete*`, `git clean`, `cargo clean`, `docker * prune*`, ...) | the same, as reject rules, which match only a command's first words, so `find` and `mv` are refused whole | none by name: Codex asks at ask, and at auto its sandbox keeps its writes in the chat's folder |
@@ -188,6 +188,20 @@ fn chat_choice(settings: &serde_json::Value) -> Result<Choice> {
         .ok_or_else(|| format!("the chat's settings {settings} choose no AI Trubbish knows"))
 }
 
+/// The key of a chat's settings holding the level its agent runs at, `ask` or `auto`, which a new
+/// chat takes from `chat_level` and `chat-level` sets ([`set_level`]).
+const LEVEL: &str = "level";
+
+/// The level a chat's `settings` hold ([`LEVEL`]); None for a chat from before chats kept one,
+/// which runs at `chat_level`.
+fn chat_level(settings: &serde_json::Value) -> Option<Level> {
+    match settings[LEVEL].as_str()? {
+        "ask" => Some(Level::Ask),
+        "auto" => Some(Level::Auto),
+        _ => None,
+    }
+}
+
 /// What `<state>/chat-choice.json` holds: the AI a new chat runs, the last one chosen, and the
 /// model and effort last chosen for each AI.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -289,7 +303,10 @@ pub fn serve(state: PathBuf, home: PathBuf) {
 impl Product for Trubbish {
     fn open(&self, opening: &Opening) -> std::result::Result<Plan, String> {
         let choice = chat_choice(opening.settings)?;
-        let level = settings::load(&self.state)?.chat_level;
+        let level = match chat_level(opening.settings) {
+            Some(level) => level,
+            None => settings::load(&self.state)?.chat_level,
+        };
         let workdir = workdir(&self.home, opening.chat);
         let transcripts = self.store.folder(opening.chat).join("transcript");
         for folder in [&workdir, &transcripts] {
@@ -726,7 +743,9 @@ fn response(state: &Path, store: &FileStore, chat: &ChatId) -> Result<ChatRespon
         effort: choice.as_ref().and_then(|choice| choice.effort.clone()),
         context_budget: choice.and_then(|choice| choice.context_budget),
         next: next_choice(state)?.into(),
-        level: level(state),
+        level: (stored.head.settings[LEVEL].as_str())
+            .map(str::to_owned)
+            .or_else(|| level(state)),
         chat: Some(read),
     })
 }
@@ -777,7 +796,9 @@ pub fn send(id: Option<&str>, new: bool, with: Option<Choice>, text: &str) -> Re
                 }
                 None => next_choice(&state)?,
             };
-            let settings = serde_json::to_value(&choice).expect("a choice is JSON");
+            let mut settings = serde_json::to_value(&choice).expect("a choice is JSON");
+            let level = settings::load(&state)?.chat_level;
+            settings[LEVEL] = level.name().into();
             let chat = actions::new_chat(&store, settings, Some(CONTEXT))
                 .map_err(|error| error.to_string())?;
             make_current(&state, &chat)?;
@@ -885,16 +906,15 @@ pub fn queue_resume(id: Option<&str>) -> Result<ChatResponse> {
 /// Where `chat-level --print` saves the request Prompting Time shows.
 const LEVEL_SHOWN: &str = "requests/chat-level.txt";
 
-/// When a chat's agent takes a new level: its session keeps the level it opened with, and opens
-/// again only for a new chat, a new choice of model, effort, or context size
-/// (`eevee_chat::Closed::Rechosen`), or a new `trubbish run`.
-const LEVEL_APPLIES: &str = "a chat's agent takes it when it next starts: in a new chat, after \
-                             you choose another model, effort, or context size, or once Trubbish \
-                             restarts";
+/// When a chat's agent takes a new level: the chat's session opens again with it, resuming, at
+/// its next message (`eevee_chat::Closed::Rechosen`); a message the agent is answering keeps the
+/// level it started with.
+const LEVEL_APPLIES: &str = "it applies from the chat's next message, and new chats start at it";
 
 /// `chat-level <ask|auto> (--print | --expect <fingerprint>)`, which Prompting Time confirms, as
 /// the composer's chip switches it: sets `chat_level` in settings.toml, keeping its comments
-/// (`settings::save`). Going to auto lets the AI's own judgment run commands without asking, so
+/// (`settings::save`), which new chats start at, and the current chat's own level
+/// (`eevee_chat::actions::set_setting`), which its next message runs at. Going to auto lets the AI's own judgment run commands without asking, so
 /// only Matt confirms it: refused when the chat's agent started it.
 pub fn set_level(level: &str, mode: &Mode) -> std::result::Result<(), crate::clean::Error> {
     use crate::clean::Error;
@@ -939,6 +959,7 @@ pub fn set_level(level: &str, mode: &Mode) -> std::result::Result<(), crate::cle
                 &state,
                 &serde_json::json!({ "chat_level": level }).to_string(),
             )?;
+            level_of_current(&state, level)?;
             println!("The chat's agent runs at {level}; {LEVEL_APPLIES}.");
             Ok(())
         }
@@ -951,6 +972,16 @@ pub fn set_level(level: &str, mode: &Mode) -> std::result::Result<(), crate::cle
             file.display()
         ))),
     }
+}
+
+/// Sets the current chat's own level, if there is a chat, to `level`, which its next message runs
+/// at, as `chat-level` and `save-settings` do when they save `chat_level`.
+pub fn level_of_current(state: &Path, level: &str) -> Result<()> {
+    let Some(chat) = current(state) else {
+        return Ok(());
+    };
+    actions::set_setting(&store(state)?, &chat, LEVEL, level.into())
+        .map_err(|error| error.to_string())
 }
 
 /// Why `chat-answer` answered nothing.

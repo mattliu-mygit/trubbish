@@ -876,6 +876,67 @@ fn chat_level_is_confirmed_and_refused_to_the_agent() {
     assert_eq!(trubbish.json(&["chat-read"])["level"], "auto");
 }
 
+/// A level changed mid-chat applies from the chat's next message, on the chip's Auto
+/// (`chat-level`, confirmed) and its Ask (`save-settings`) alike: the session, which stays open
+/// between messages, opens again at the new level, resuming the conversation; a new chat starts at
+/// `chat_level`.
+#[test]
+fn a_level_changed_mid_chat_runs_from_the_chats_next_message() {
+    let (trubbish, _running) = scanned();
+    std::fs::write(
+        trubbish.state.join("settings.toml"),
+        "chat_level = \"ask\"\n",
+    )
+    .unwrap();
+    let sent = trubbish.json(&["chat-send", "--new", "--ai", "claude", "Hi"]);
+    assert_eq!(sent["level"], "ask");
+    let id = sent["chat_id"].as_str().unwrap().to_owned();
+    ended(&trubbish, 1);
+
+    let printed = trubbish.ok(&["chat-level", "auto", "--print"]);
+    let shown = std::fs::read_to_string(printed.lines().next().unwrap()).unwrap();
+    assert!(
+        shown.contains("it applies from the chat's next message"),
+        "{shown}"
+    );
+    let fingerprint = printed.lines().last().unwrap();
+    let fingerprint = fingerprint.strip_prefix("fingerprint: ").unwrap();
+    trubbish.ok(&["chat-level", "auto", "--expect", fingerprint]);
+    assert_eq!(trubbish.json(&["chat-read"])["level"], "auto");
+    trubbish.ok(&["chat-send", "Again"]);
+    ended(&trubbish, 2);
+
+    trubbish.ok(&["save-settings", r#"{"chat_level": "ask"}"#]);
+    assert_eq!(trubbish.json(&["chat-read"])["level"], "ask");
+    trubbish.ok(&["chat-send", "Once more"]);
+    ended(&trubbish, 3);
+
+    let argvs: Vec<Vec<String>> = (agent_log(&trubbish, &id).into_iter())
+        .filter(|entry| entry["event"] == "started")
+        .map(|entry| serde_json::from_value(entry["argv"].clone()).unwrap())
+        .collect();
+    let mode = |argv: &Vec<String>| {
+        let at = argv.iter().position(|arg| arg == "--permission-mode");
+        at.map(|at| argv[at + 1].clone())
+    };
+    let modes: Vec<_> = argvs.iter().map(mode).collect();
+    assert_eq!(
+        modes,
+        [
+            Some("default".into()),
+            Some("auto".into()),
+            Some("default".into())
+        ],
+        "{argvs:?}"
+    );
+    for argv in &argvs[1..] {
+        assert!(
+            argv.iter().any(|arg| arg.starts_with("--resume")),
+            "{argv:?}"
+        );
+    }
+}
+
 /// The agent cleans only the old files of a folder a recent write holds back: `item_tree` and
 /// `list_items` give what that frees and keeps, and the `clean` tool takes it as `{"id": …, "how":
 /// "old_files"}`, deleting the 60-day-old file and keeping the one written an hour ago.

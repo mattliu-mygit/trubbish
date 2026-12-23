@@ -31,7 +31,8 @@ pub struct Settings {
     pub scan_every_hours: u32,
     /// Below this many free bytes, `status` adds Disk almost full (`status.rs`).
     pub low_disk: u64,
-    /// The level the chat's agent runs at from its next message: ask or auto (`chat.rs`).
+    /// The level a new chat's agent runs at, ask or auto; `chat-level` sets it with the current
+    /// chat's own, which applies from its next message (`chat.rs`).
     pub chat_level: Level,
 }
 

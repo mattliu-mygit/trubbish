@@ -35,11 +35,11 @@ const FIRST: ChatChoice = { ai: "devin" };
 const LEVELS = {
   auto: {
     word: "Auto",
-    says: "Auto: the AI's own judgment runs what it judges safe without asking; Claude Code and Devin are still refused every shell command that deletes. Click to have it ask first. A chat's agent takes a change when it next starts.",
+    says: "Auto: the AI's own judgment runs what it judges safe without asking; Claude Code and Devin are still refused every shell command that deletes. Click to have it ask first. It applies from the chat's next message.",
   },
   ask: {
     word: "Ask",
-    says: "Ask: the agent runs Trubbish's tools and read-only commands on its own and asks you before anything else. Click to let it run on its own, which Prompting Time asks you to confirm. A chat's agent takes a change when it next starts.",
+    says: "Ask: the agent runs Trubbish's tools and read-only commands on its own and asks you before anything else. Click to let it run on its own, which Prompting Time asks you to confirm. It applies from the chat's next message.",
   },
 } as const;
 

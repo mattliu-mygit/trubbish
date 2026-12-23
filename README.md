@@ -183,8 +183,8 @@ words, is refused `find` and `mv` whole. Codex has no rules by name: at auto its
 write only in the chat's folder. At `chat_level = "ask"` anything else waits in the chat for your
 answer, which Prompting Time confirms (`chat-answer`). The chip left of the composer's row shows
 the level, **Auto** or **Ask**, and switches it: to Ask at once, to Auto through Prompting Time's
-confirmation (`chat-level`), which a chat's agent can't give. A chat's agent takes a new level when
-it next starts: in a new chat, after a new model, effort, or size, or once Trubbish restarts.
+confirmation (`chat-level`), which a chat's agent can't give. A new level applies from the chat's
+next message, and new chats start at it.
 
 The agent cleans what Trubbish rates **Can be deleted** itself, with its `clean` tool (see
 Cleaning): whole items, or a folder inside one that goes on its own, such as an old
