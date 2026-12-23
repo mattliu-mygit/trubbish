@@ -148,7 +148,11 @@ fn only_the_confirmed_items_go_and_check_first_goes_to_the_trash() {
 
     let text = confirm(&trubbish, &[&a, &sessions_id]);
     assert!(
-        text.starts_with("Clean 2 items, freeing up to 3.0 GiB"),
+        text.starts_with("Clean 2 items, 3.0 GiB by Trubbish's newest scan:\n- "),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("- Delete {a} (frees 2.0 GiB)\n")),
         "{text}"
     );
     assert!(text.contains(&format!("Delete {a}\n")), "{text}");

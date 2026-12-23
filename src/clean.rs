@@ -32,7 +32,7 @@ use crate::disk::{self, Disk, RemoveEvent};
 use crate::kinds::{self, Remove};
 use crate::page_types::{CleanProgressResponse, Cleaning, CleaningItem, CleaningState, Verdict};
 use crate::scan_progress::size;
-use crate::{Result, run, scan, state, status};
+use crate::{Result, run, scan, state};
 
 /// The folder in the state folder that holds a clean's files.
 pub const FOLDER: &str = "clean";
@@ -578,33 +578,44 @@ fn with_program(id: &str, argv: &[&str], home: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The text Prompting Time shows, which the fingerprint covers: every field of the request.
+/// The text Prompting Time shows, which the fingerprint covers: every field of the request. It
+/// leads with the items, each with its size, and their total; then how each goes.
 pub fn render(request: &Request) -> String {
     let count = request.items.len();
-    let frees: u64 = request.items.iter().map(|planned| planned.private).sum();
+    let total: u64 = request.items.iter().map(|planned| planned.private).sum();
+    let what = |planned: &Planned| match &planned.how {
+        How::Trash { .. } => "Move to the Trash",
+        How::Hold { .. } => "Hold",
+        How::Worktree { .. } => "Remove the worktree",
+        _ => "Delete",
+    };
     let mut text = format!(
-        "Clean {count} {}, freeing up to {} by Trubbish's newest scan.\n\
-         Trubbish checks each again just before it goes and skips one that something uses by then.\n",
+        "Clean {count} {}, {} by Trubbish's newest scan:\n",
         if count == 1 { "item" } else { "items" },
-        status::gib(frees)
+        size(total)
+    );
+    for planned in &request.items {
+        text.push_str(&format!(
+            "- {} {} ({})\n",
+            what(planned),
+            shown(&planned.name),
+            size_words(planned)
+        ));
+    }
+    text.push_str(
+        "Trubbish checks each again just before it goes and skips one that something uses by \
+         then.\n\nHow each goes:\n",
     );
     for planned in &request.items {
         text.push('\n');
-        let what = match &planned.how {
-            How::Trash { .. } => "Move to the Trash",
-            How::Hold { .. } => "Hold",
-            How::Worktree { .. } => "Remove the worktree",
-            _ => "Delete",
-        };
-        text.push_str(&format!("{what} {}\n", shown(&planned.name)));
+        text.push_str(&format!("{} {}\n", what(planned), shown(&planned.name)));
         if planned.name != planned.id {
             text.push_str(&format!("  ID {}\n", shown(&planned.id)));
         }
         text.push_str(&format!(
-            "  {} · {} · frees {}\n",
+            "  {} · {}\n",
             shown(&planned.label),
             shown(&planned.verdict),
-            status::gib(planned.private)
         ));
         match &planned.how {
             How::Command { argv, cwd, env } => text.push_str(&format!(
@@ -614,10 +625,7 @@ pub fn render(request: &Request) -> String {
                 shown(env)
             )),
             How::Rm => text.push_str("  deleted file by file\n"),
-            How::Trash { trash } => text.push_str(&format!(
-                "  moved into {}; the space comes back once you empty the Trash\n",
-                shown_path(trash)
-            )),
+            How::Trash { trash } => text.push_str(&format!("  moved into {}\n", shown_path(trash))),
             How::Worktree {
                 admin,
                 archive,
@@ -675,7 +683,7 @@ pub fn render(request: &Request) -> String {
             How::Hold { id } => {
                 text.push_str(&format!(
                     "  moved to Prompting Time's holding folder, deleted after 7 days unless you put it \
-                     back, as its entry {}; its space comes back only once it's deleted\n",
+                     back, as its entry {}\n",
                     shown(id)
                 ));
             }
@@ -694,6 +702,19 @@ pub fn render(request: &Request) -> String {
         text.push_str(&format!("\nArchive day: {}\n", shown(&request.date)));
     }
     text
+}
+
+/// An item's size as the request's list says it: "frees" only for what removing it frees at once,
+/// such as `frees 41.0 MiB`, not for what the Trash, Prompting Time's holding folder, or Docker's
+/// disk image keeps.
+fn size_words(planned: &Planned) -> String {
+    let bytes = size(planned.private);
+    match &planned.how {
+        How::Trash { .. } => format!("{bytes}, freed once you empty the Trash"),
+        How::Hold { .. } => format!("{bytes}, freed once Prompting Time deletes it after 7 days"),
+        How::Docker { .. } => format!("{bytes}, inside Docker's disk image until it compacts"),
+        _ => format!("frees {bytes}"),
+    }
 }
 
 /// `text` as the confirmation shows it, each character that shows as nothing or changes how the
@@ -1058,6 +1079,63 @@ mod tests {
         };
         fs::write(&file, serde_json::to_string(&saved).unwrap()).unwrap();
         file
+    }
+
+    /// The request leads with its items and their total, each size as the page writes it, and
+    /// says "frees" only for what goes at once; then how each goes.
+    #[test]
+    fn the_request_lists_its_items_and_total_first_in_the_page_s_sizes() {
+        let planned = |id: &str, private: u64, how: How| Planned {
+            id: id.into(),
+            name: id.into(),
+            kind: String::new(),
+            label: "JavaScript packages".into(),
+            verdict: "Can be deleted".into(),
+            private,
+            how,
+            identity: None,
+        };
+        let request = Request {
+            date: "2026-12-23".into(),
+            items: vec![
+                planned("/home/me/app/node_modules", 41 << 20, How::Rm),
+                planned(
+                    "/home/me/.codex/sessions/2025/01",
+                    6 << 30,
+                    How::Trash {
+                        trash: "/home/me/.Trash".into(),
+                    },
+                ),
+                planned(
+                    "docker:volume:app_db",
+                    140 << 30,
+                    How::Docker {
+                        argv: vec!["docker".into(), "volume".into(), "rm".into()],
+                    },
+                ),
+            ],
+        };
+        let text = render(&request);
+        assert!(
+            text.starts_with(
+                "Clean 3 items, 146 GiB by Trubbish's newest scan:\n\
+                 - Delete /home/me/app/node_modules (frees 41.0 MiB)\n\
+                 - Move to the Trash /home/me/.codex/sessions/2025/01 (6.0 GiB, freed once you \
+                 empty the Trash)\n\
+                 - Delete docker:volume:app_db (140 GiB, inside Docker's disk image until it \
+                 compacts)\n\
+                 Trubbish checks each again"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("How each goes:\n\nDelete /home/me/app/node_modules\n  JavaScript packages · Can be deleted\n  deleted file by file\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("GiB · frees") && !text.contains("0.0 GiB"),
+            "{text}"
+        );
     }
 
     #[test]

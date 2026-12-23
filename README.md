@@ -125,7 +125,7 @@ keeps its session while Trubbish runs; **New chat** starts another.
 ## Cleaning
 
 Trubbish deletes only what you check and confirm. **Clean** runs the `clean` action, which
-Prompting Time confirms: it shows the request, each item with what deleting it frees, how it goes,
+Prompting Time confirms: it shows the request, first the items and their total, then how each goes
 and the folder's device and inode, and runs it only if the request built again is the one you saw.
 `clean --expect` also refuses a run the chat's agent started, which it knows by eevee-chat's
 `EEVEE_CHAT_AGENT` variable. That stops an agent that runs it by mistake or because text it read
