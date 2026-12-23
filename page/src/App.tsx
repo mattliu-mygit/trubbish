@@ -1,13 +1,14 @@
 import { flush, Show } from "solid-js";
 import { Chat } from "./Chat";
 import { DiskMap } from "./DiskMap";
+import { Held } from "./Held";
 import { Items } from "./Items";
 import { Sizes } from "./Sizes";
 import type { PageStore } from "./store";
 import { Summary } from "./Summary";
 
-/** Trubbish's page: the summary, the disk map, the items Trubbish recognized by view, then what
- * uses the disk folder by folder; and beside them the chat with Trubbish's agent. */
+/** Trubbish's page: the summary, the disk map, the items Trubbish recognized by view, what Prompting
+ * Time holds on its cloud instance, then what uses the disk folder by folder; and beside them the chat with Trubbish's agent. */
 export function App(props: { store: PageStore }) {
   let page: HTMLElement | undefined;
 
@@ -41,6 +42,7 @@ export function App(props: { store: PageStore }) {
                   <>
                     <DiskMap scan={scan()} current={props.store.state.current} cleaning={props.store.state.cleaning} onSelect={find} />
                     <Items store={props.store} items={scan().items} />
+                    <Held store={props.store} />
                     <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
                   </>
                 )}

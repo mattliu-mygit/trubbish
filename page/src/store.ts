@@ -1,7 +1,7 @@
 import { createSignal, createStore } from "solid-js";
 import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { ChatReply } from "solid-ditto/chat";
-import type { ChatResponse, CleanProgressResponse, Cleaning, Item, ItemView, ViewResponse } from "./api.gen";
+import type { ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemView, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
 
 /** The views of the items, filters over one list (Items.tsx). */
@@ -52,6 +52,10 @@ export interface PageState {
   chatError: string | null;
   /** The items Add to selection just checked, highlighted for a moment. */
   highlighted: string[];
+  /** What Prompting Time's storage helper holds for Trubbish, or null until first read. */
+  held: HeldResponse | null;
+  /** What became of the last Put back, or of reading what's held, or null. */
+  heldAction: { state: "running" | "failed"; words: string } | null;
 }
 
 /** The most items one clean takes: Prompting Time passes a page's call at most 64 arguments. */
@@ -59,7 +63,7 @@ export const MAX_CLEAN = 64;
 
 /** Whether the item left the disk in this clean, so its row leaves the list. */
 export const gone = (cleaning: Cleaning | null, id: string) =>
-  cleaning?.items.some((item) => item.id === id && (item.state === "deleted" || item.state === "trashed")) ?? false;
+  cleaning?.items.some((item) => item.id === id && (item.state === "deleted" || item.state === "trashed" || item.state === "held")) ?? false;
 
 export type PageStore = ReturnType<typeof createPageStore>;
 
@@ -72,7 +76,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [] });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null });
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   let started = 0;
@@ -81,6 +85,8 @@ export function createPageStore(link: HostLink) {
   let cleaningShown = 0;
   let chatStarted = 0;
   let chatShown = 0;
+  let heldStarted = 0;
+  let heldShown = 0;
   /** The agent's last view change the page has seen, so each one switches the list once; the one
    * the first read finds is from before the page opened. */
   let agentViewSeen: string | null | undefined = undefined;
@@ -148,6 +154,8 @@ export function createPageStore(link: HostLink) {
         setState((s) => {
           s.cleaning = cleaning;
         });
+        // A finished clean may have held items.
+        if (cleaning?.finished_at) readHeld();
         // An item this clean removed leaves the selection; the rest stay selected.
         const kept = [...selected()].filter((id) => !gone(cleaning, id));
         if (kept.length < selected().size) setSelected(new Set(kept));
@@ -155,6 +163,25 @@ export function createPageStore(link: HostLink) {
       (error) =>
         setState((s) => {
           s.loadError = message(error);
+        }),
+    );
+  }
+
+  /** Reads what Prompting Time's storage helper holds, which no file of Trubbish's says, so after a
+   * clean and a Put back rather than on its files' changes. */
+  function readHeld() {
+    const number = ++heldStarted;
+    (host.call("held") as Promise<HeldResponse>).then(
+      (held) => {
+        if (number < heldShown) return;
+        heldShown = number;
+        setState((s) => {
+          s.held = held;
+        });
+      },
+      (error) =>
+        setState((s) => {
+          s.heldAction = { state: "failed", words: message(error) };
         }),
     );
   }
@@ -254,6 +281,24 @@ export function createPageStore(link: HostLink) {
         }
         readCleaning();
       }),
+    /** Asks Prompting Time to confirm putting back what it holds as `heldId`, then moves it back. A
+     * cancelled confirmation leaves it held. */
+    putBack: async (heldId: string) => {
+      setState((s) => {
+        s.heldAction = { state: "running", words: "Asking Prompting Time to confirm…" };
+      });
+      try {
+        await host.call("put-back", [heldId]);
+        setState((s) => {
+          s.heldAction = null;
+        });
+      } catch (error) {
+        setState((s) => {
+          s.heldAction = error instanceof CallError && error.failure.stage === "cancelled" ? null : { state: "failed", words: message(error) };
+        });
+      }
+      readHeld();
+    },
     /** Asks the clean to stop once the item it's on is done. */
     stopClean: () => act("Stopping once this item is done…", () => host.call("clean-stop").then(readCleaning)),
     /** Clears a finished clean's summary. */
@@ -306,6 +351,7 @@ export function createPageStore(link: HostLink) {
       read();
       readCleaning();
       readChat();
+      readHeld();
     },
     dispose: () => {
       clearTimeout(unhighlight);

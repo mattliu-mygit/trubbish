@@ -210,6 +210,28 @@ ul {
   gap: var(--s-space-4);
 }
 
+/* What Prompting Time holds: each entry's path and when it goes, with Put back at the end. */
+.t-held {
+  display: grid;
+  gap: var(--s-space-8);
+}
+
+.t-held ul {
+  display: grid;
+  gap: var(--s-space-4);
+}
+
+.t-held-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-space-12);
+}
+
+.t-held-path {
+  overflow-wrap: anywhere;
+}
+
 /* A row's checks and its Keep form, stepped in under the row. */
 .t-detail {
   display: grid;

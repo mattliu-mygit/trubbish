@@ -1,14 +1,15 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ChatResponse, Cleaning, CleaningItem, ViewResponse } from "./api.gen";
+import { CallError } from "solid-ditto/plugin-page";
+import type { ChatResponse, Cleaning, CleaningItem, Held, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime } from "./format";
 import { renderWithFakeHost } from "./test/host";
 
-/** A fake Trubbish whose `view` answers `views.current` and `clean-progress` `cleaning`, counting
- * its calls and keeping the arguments of each keep, unkeep, and clean. */
+/** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
+ * `held`, counting its calls and keeping the arguments of each keep, unkeep, clean, and put-back. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, chat: null } as ChatResponse, sent: [] as string[][] };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, chat: null } as ChatResponse, sent: [] as string[][], held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null };
   const actions = {
     view: () => (fake.views++, fake.current),
     "chat-read": () => fake.chat,
@@ -20,6 +21,13 @@ function trubbish(view: ViewResponse) {
     "scan-now": () => (fake.scans++, "Trubbish is scanning now.\n"),
     keep: (args: string[]) => (fake.kept.push(args), `Trubbish keeps ${args[0]}`),
     unkeep: (args: string[]) => (fake.unkept.push(args), `Trubbish no longer keeps ${args[0]}`),
+    held: () => fake.held,
+    "put-back": (args: string[]) => {
+      fake.putBack.push(args);
+      if (fake.putBackRefuses) throw new CallError(fake.putBackRefuses, { stage: "run", exit_code: 1, stderr: fake.putBackRefuses });
+      fake.held = { available: true, entries: fake.held.entries.filter((entry) => entry.held_id !== args[0]) };
+      return "Put back.";
+    },
   };
   return { fake, actions };
 }
@@ -362,8 +370,66 @@ describe("the items", () => {
   });
 });
 
+describe("what Prompting Time holds", () => {
+  const DAY = 86_400_000;
+  const entry = (held_id: string, path: string, bytes: number, held_at: number): Held => ({ held_id, path, lossy: false, bytes, files: 3, held_at, deletes_at: held_at + 7 * DAY });
+
+  it("says a clean held an item, which frees nothing until Prompting Time deletes it", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.cleaning = cleaningOf([cleaningItem("/data/state/.codex/sessions/2025/01", 6 * GIB, { state: "held", to_hold: true, says: "held as held-1-1" })], {
+      finished_at: "2026-12-23T10:05:00Z",
+      free_before: 358 * GIB,
+      free_after: 358 * GIB,
+    });
+    const { container } = renderWithFakeHost({ actions });
+    const summary = await within(container).findByText("Deleted 0 bytes · Held 6.0 GiB, freed only when Prompting Time deletes it after 7 days · Freed 0 bytes");
+    expect(summary.parentElement?.textContent).toContain("1 held by Prompting Time");
+  });
+
+  it("lists each held entry with when it goes, and Put back sends its held ID", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const at = Date.UTC(2026, 11, 20, 9, 0);
+    fake.held = { available: true, entries: [entry("held-1-1", "/data/state/.codex/sessions/2025/01", 6 * GIB, at), entry("held-1-2", "/data/state/.codex/sessions/2025/02", 2 * GIB, at)] };
+    const { container } = renderWithFakeHost({ actions, confirmActions: ["put-back"], confirm: () => true });
+    const held = await within(container).findByRole("region", { name: "Held" });
+    expect(held.textContent).toContain(`6.0 GiB · 3 files · deleted ${localTime(new Date(at + 7 * 86_400_000).toISOString())}`);
+    fireEvent.click(within(held).getByRole("button", { name: "Put back /data/state/.codex/sessions/2025/01" }));
+    await waitFor(() => expect(fake.putBack).toEqual([["held-1-1"]]));
+    await waitFor(() => expect(within(held).queryByText("/data/state/.codex/sessions/2025/01")).toBeNull());
+    expect(held.textContent).toContain("/data/state/.codex/sessions/2025/02");
+  });
+
+  it("says why Put back failed, and a cancelled confirmation leaves it held", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.held = { available: true, entries: [entry("held-1-1", "/data/state/notes", GIB, Date.UTC(2026, 11, 20))] };
+    let confirms = false;
+    let asked = 0;
+    const { container } = renderWithFakeHost({ actions, confirmActions: ["put-back"], confirm: () => (asked++, confirms) });
+    const held = await within(container).findByRole("region", { name: "Held" });
+    const putBack = within(held).getByRole("button", { name: "Put back /data/state/notes" });
+    fireEvent.click(putBack);
+    await waitFor(() => expect(asked).toBe(1));
+    await waitFor(() => expect(putBack).toBeEnabled());
+    expect(fake.putBack).toEqual([]);
+    expect(within(held).queryByRole("alert")).toBeNull();
+
+    confirms = true;
+    fake.putBackRefuses = "something is at /data/state/notes now, so it stays held";
+    fireEvent.click(putBack);
+    expect((await within(held).findByRole("alert")).textContent).toContain("something is at /data/state/notes now, so it stays held");
+    expect(held.textContent).toContain("/data/state/notes");
+  });
+
+  it("shows nothing where Prompting Time holds nothing", async () => {
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    expect(within(container).queryByRole("region", { name: "Held" })).toBeNull();
+  });
+});
+
 function cleaningItem(id: string, bytes: number, extra: Partial<CleaningItem> = {}): CleaningItem {
-  return { id, name: id, private: bytes, to_trash: false, state: "waiting", step: null, done: null, total: null, says: null, ...extra };
+  return { id, name: id, private: bytes, to_trash: false, to_hold: false, state: "waiting", step: null, done: null, total: null, says: null, ...extra };
 }
 
 function cleaningOf(items: CleaningItem[], extra: Partial<Cleaning> = {}): Cleaning {
