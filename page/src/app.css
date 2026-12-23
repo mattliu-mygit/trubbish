@@ -1,0 +1,73 @@
+/* Trubbish's page. Every value is a Sigil variable from Ditto's styles.css; color appears only for
+   what failed. */
+html,
+body,
+#root {
+  block-size: 100%;
+  margin: 0;
+}
+
+body {
+  font-size: var(--s-size-sm);
+  line-height: var(--s-leading-relaxed);
+  background: var(--s-background);
+  color: var(--s-text);
+}
+
+h1,
+p {
+  margin: 0;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.t-page {
+  box-sizing: border-box;
+  display: grid;
+  gap: var(--s-space-16);
+  max-inline-size: var(--s-content-max);
+  margin-inline: auto;
+  padding: var(--s-space-12) var(--s-space-16) var(--s-space-24);
+}
+
+.t-summary {
+  display: grid;
+  gap: var(--s-space-8);
+}
+
+.t-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-space-12);
+}
+
+.t-heading h1 {
+  font-size: var(--s-size-lg);
+}
+
+.t-quiet {
+  color: var(--s-text-secondary);
+}
+
+.t-error {
+  color: var(--s-error);
+}
+
+/* Each level of the tree steps in under its folder. */
+.t-row > ul {
+  padding-inline-start: var(--s-space-16);
+}
+
+.t-rest {
+  padding: var(--s-space-4) var(--s-space-8);
+}
+
+.t-file {
+  display: inline-block;
+  inline-size: 1em;
+}

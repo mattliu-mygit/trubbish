@@ -1,0 +1,19 @@
+const MIB = 2 ** 20;
+const GIB = 2 ** 30;
+
+/** Bytes as the page shows them, such as "34.5 MiB", "2.0 GiB", or "358 GiB". */
+export function size(bytes: number): string {
+  if (bytes === 0) return "0 bytes";
+  if (bytes < MIB) return "under 1 MiB";
+  if (bytes < GIB) return `${(bytes / MIB).toFixed(1)} MiB`;
+  const gib = bytes / GIB;
+  return gib < 100 ? `${gib.toFixed(1)} GiB` : `${Math.round(gib)} GiB`;
+}
+
+const DATE_TIME: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
+
+/** An RFC 3339 time in local time, such as "Dec 23, 2026, 1:56 AM"; the text itself when it isn't one. */
+export function localTime(at: string): string {
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? at : date.toLocaleString(undefined, DATE_TIME);
+}

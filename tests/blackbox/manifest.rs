@@ -74,6 +74,11 @@ fn the_files_the_manifest_names_are_there() {
         start.permissions().mode() & 0o111 != 0,
         "bin/trubbish is executable"
     );
+    // The page is built into page/dist, which git ignores, as libexec/trubbish is: `npm ci && npm
+    // run build` in page/ makes it from page/index.html.
+    assert_eq!(manifest["page"]["entry"], "page/dist/index.html");
+    assert!(folder.join("page/index.html").is_file());
+    assert!(folder.join("page/package.json").is_file());
     let settings = fs::read_to_string(folder.join(manifest["settings"].as_str().unwrap())).unwrap();
     assert!(
         serde_json::from_str::<Value>(&settings)

@@ -1,0 +1,3 @@
+node_modules/
+# Built by `npm ci && npm run build`; Prompting Time loads dist/index.html from the installed folder.
+dist/

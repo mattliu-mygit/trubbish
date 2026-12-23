@@ -1,0 +1,33 @@
+{
+  "name": "trubbish-page",
+  "private": true,
+  "description": "Trubbish's page in Prompting Time: what uses the disk, from the newest scan, through page protocol 2.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "generate:types": "cd .. && TRUBBISH_WRITE_PAGE_TYPES=1 cargo test --locked --bin trubbish page_types",
+    "check:types": "cd .. && cargo test --locked --bin trubbish page_types"
+  },
+  "dependencies": {
+    "@solidjs/web": "2.0.1",
+    "solid-ditto": "0.9.3",
+    "solid-js": "2.0.1"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "@testing-library/dom": "10.4.1",
+    "@testing-library/jest-dom": "6.10.0",
+    "jsdom": "30.0.1",
+    "typescript": "5.9.3",
+    "vite": "8.2.6",
+    "vitest": "4.1.12"
+  },
+  "overrides": {
+    "@solidjs/compiler": "2.0.1",
+    "@solidjs/signals": "2.0.1"
+  }
+}
