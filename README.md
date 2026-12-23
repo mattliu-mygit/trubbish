@@ -38,7 +38,8 @@ Each item is checked against the machine, not any app's records:
 What a command makes again and nothing uses is **Can be deleted**; what holds your work and nothing
 uses, such as a clean worktree or old transcripts, is **Check first**; anything a check finds in
 use is **In use**, with the reason. A check that can't read what it needs counts the item as in
-use. `explain <path>` prints all of it for one item. Trubbish only reads; it deletes nothing yet
+use. An item is no safer than anything inside it: a repository holding a worktree with unpushed
+commits is In use too, its reason naming the worktree. `explain <path>` prints all of it for one item. Trubbish only reads; it deletes nothing yet
 but its own scans older than 30 days.
 
 ## The Keep list

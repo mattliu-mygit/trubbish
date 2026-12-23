@@ -2,7 +2,8 @@
 //! tree of the folders and files at or above a size floor, the rest counted in their folder. Hard
 //! links count once in the whole scan, by device and inode. Then it recognizes items in the tree
 //! and in Docker (`kinds.rs`), runs each one's in-use checks (`checks.rs`), and judges it, the Keep
-//! list first. Each scan is one file, `<state>/scans/<time>.json`, which `view` prints for the page.
+//! list first, then no safer than any item inside it. Each scan is one file,
+//! `<state>/scans/<time>.json`, which `view` prints for the page.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -170,6 +171,7 @@ fn items(
             .cmp(&(a.private, a.blocks))
             .then_with(|| a.id.cmp(&b.id))
     });
+    checks::judge_nested(&mut items);
     items
 }
 
@@ -458,6 +460,7 @@ pub fn newest_judged(state: &Path, home: &Path) -> Result<Option<Scan>> {
             item.verdict = checks::judge(&kind.if_unused, &item.checks, keep.why(&item.id));
         }
     }
+    checks::judge_nested(&mut scan.items);
     Ok(Some(scan))
 }
 

@@ -4,11 +4,12 @@
 //! runs per checkout. A check that can't read what it needs, such as git failing, counts the item
 //! as in use, so a failure never makes something look deletable.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::disk::{Disk, Docker, Holder, Holders, How};
 use crate::kinds::{Kind, Tool};
-use crate::page_types::{CheckResult, Verdict};
+use crate::page_types::{CheckResult, Item, Verdict};
 
 #[derive(Clone, Copy)]
 pub enum Check {
@@ -84,6 +85,64 @@ pub fn judge(if_unused: &Verdict, checks: &[CheckResult], kept: Option<&str>) ->
         if_unused.clone()
     } else {
         Verdict::InUse { reasons }
+    }
+}
+
+/// Makes each item no safer than anything inside it, once `judge` has judged each alone. An item
+/// holding one In use is In use too, and one holding a Kept item is Kept, each with a reason
+/// naming the item inside, such as `holds .worktrees/b, which is in use: holds 2 commits on no
+/// remote`; one that would be Can be deleted holding one to Check first is Check first. Items are
+/// taken deepest first, so a verdict passes up through every item holding it. Docker's items hold
+/// no path and nest in nothing.
+pub fn judge_nested(items: &mut [Item]) {
+    let by_path: HashMap<PathBuf, usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.id.starts_with('/'))
+        .map(|(at, item)| (PathBuf::from(&item.id), at))
+        .collect();
+    let mut deepest_first: Vec<(&PathBuf, usize)> =
+        by_path.iter().map(|(path, &at)| (path, at)).collect();
+    deepest_first.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+    for (path, inner) in deepest_first {
+        let Some((outer_path, outer)) = path
+            .ancestors()
+            .skip(1)
+            .find_map(|folder| by_path.get_key_value(folder))
+        else {
+            continue;
+        };
+        let name = path
+            .strip_prefix(outer_path)
+            .expect("an ancestor holds the path")
+            .display();
+        let held = match &items[inner].verdict {
+            Verdict::InUse { reasons } => Some(Verdict::InUse {
+                reasons: vec![format!(
+                    "holds {name}, which is in use: {}",
+                    reasons.join("; ")
+                )],
+            }),
+            Verdict::Kept { why } => Some(Verdict::Kept {
+                why: format!("holds {name}, which is kept: {why}"),
+            }),
+            Verdict::CheckFirst => Some(Verdict::CheckFirst),
+            Verdict::CanBeDeleted => None,
+        };
+        match (&mut items[*outer].verdict, held) {
+            (Verdict::InUse { reasons }, Some(Verdict::InUse { reasons: more })) => {
+                reasons.extend(more);
+            }
+            (Verdict::InUse { reasons }, Some(Verdict::Kept { why })) => reasons.push(why),
+            (
+                outer @ (Verdict::CanBeDeleted | Verdict::CheckFirst),
+                Some(held @ (Verdict::InUse { .. } | Verdict::Kept { .. })),
+            ) => *outer = held,
+            (outer @ Verdict::CanBeDeleted, Some(Verdict::CheckFirst)) => {
+                *outer = Verdict::CheckFirst;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -701,6 +760,117 @@ mod tests {
         assert_eq!(
             check(Check::ContainerUses, &path("/a"), 0, &none),
             (false, "Docker isn't running".into())
+        );
+    }
+
+    fn item(id: &str, verdict: Verdict) -> Item {
+        Item {
+            id: id.into(),
+            name: id.into(),
+            kind: "git-clone".into(),
+            label: String::new(),
+            private: 1,
+            blocks: 1,
+            modified: 0,
+            temporary: false,
+            why: String::new(),
+            verdict,
+            checks: Vec::new(),
+            change: None,
+        }
+    }
+
+    fn in_use(reason: &str) -> Verdict {
+        Verdict::InUse {
+            reasons: vec![reason.into()],
+        }
+    }
+
+    /// Each outer item ends no safer than what it holds, through every level.
+    #[test]
+    fn an_item_is_no_safer_than_anything_inside_it() {
+        let mut items = vec![
+            // A clone that holds a worktree that holds build output cargo works in.
+            item("/r/main", Verdict::CheckFirst),
+            item("/r/main/.worktrees/b", Verdict::CheckFirst),
+            item(
+                "/r/main/.worktrees/b/target",
+                in_use("cargo (process 7) works in it"),
+            ),
+            // In use already: the inner reason joins its own.
+            item("/r/busy", in_use("holds 1 uncommitted file")),
+            item(
+                "/r/busy/node_modules",
+                in_use("node (process 9) works in it"),
+            ),
+            // Kept inside.
+            item("/r/kept", Verdict::CheckFirst),
+            item(
+                "/r/kept/.worktrees/k",
+                Verdict::Kept {
+                    why: "a review runs here".into(),
+                },
+            ),
+            // Can be deleted holding Check first.
+            item("/r/cache", Verdict::CanBeDeleted),
+            item("/r/cache/clone", Verdict::CheckFirst),
+            // A name that starts like another's path isn't inside it.
+            item("/r/main-old", Verdict::CanBeDeleted),
+            item("docker:volume:main", Verdict::CanBeDeleted),
+        ];
+        judge_nested(&mut items);
+        let verdicts: Vec<(&str, &Verdict)> = items
+            .iter()
+            .map(|item| (item.id.as_str(), &item.verdict))
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                (
+                    "/r/main",
+                    &in_use(
+                        "holds .worktrees/b, which is in use: holds target, which is in use: cargo (process 7) works in it"
+                    )
+                ),
+                (
+                    "/r/main/.worktrees/b",
+                    &in_use("holds target, which is in use: cargo (process 7) works in it")
+                ),
+                (
+                    "/r/main/.worktrees/b/target",
+                    &in_use("cargo (process 7) works in it")
+                ),
+                (
+                    "/r/busy",
+                    &Verdict::InUse {
+                        reasons: vec![
+                            "holds 1 uncommitted file".into(),
+                            "holds node_modules, which is in use: node (process 9) works in it"
+                                .into()
+                        ]
+                    }
+                ),
+                (
+                    "/r/busy/node_modules",
+                    &in_use("node (process 9) works in it")
+                ),
+                (
+                    "/r/kept",
+                    &Verdict::Kept {
+                        why: "holds .worktrees/k, which is kept: a review runs here".into()
+                    }
+                ),
+                (
+                    "/r/kept/.worktrees/k",
+                    &Verdict::Kept {
+                        why: "a review runs here".into()
+                    }
+                ),
+                ("/r/cache", &Verdict::CheckFirst),
+                ("/r/cache/clone", &Verdict::CheckFirst),
+                ("/r/main-old", &Verdict::CanBeDeleted),
+                ("docker:volume:main", &Verdict::CanBeDeleted),
+            ]
         );
     }
 

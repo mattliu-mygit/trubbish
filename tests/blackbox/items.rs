@@ -223,3 +223,54 @@ fn a_running_container_that_mounts_the_project_uses_its_build_output() {
         "a stopped container uses nothing"
     );
 }
+
+/// A main checkout holding a worktree with unpushed commits is In use too, naming the worktree,
+/// in `view`, `explain`, and the totals; a clean one beside it stays Check first.
+#[test]
+fn a_checkout_holding_an_item_in_use_is_in_use() {
+    let trubbish = Trubbish::new();
+    let old = now() - 5 * 86_400;
+    trubbish.machine(
+        358 * GIB,
+        json!([
+            folder("~/repos"),
+            folder("~/repos/main"),
+            folder("~/repos/main/.git"),
+            file("~/repos/main/data.bin", GIB, old),
+            folder("~/repos/main/.worktrees"),
+            folder("~/repos/main/.worktrees/b"),
+            file("~/repos/main/.worktrees/b/.git", 1, old),
+            file("~/repos/main/.worktrees/b/data.bin", GIB, old),
+            folder("~/repos/clean"),
+            folder("~/repos/clean/.git"),
+            file("~/repos/clean/data.bin", GIB, old),
+        ]),
+        json!({"git": {
+            "~/repos/main": {},
+            "~/repos/main/.worktrees/b": {"unpushed": 2},
+            "~/repos/clean": {}
+        }}),
+    );
+    let scan = trubbish.scan_once();
+    let main = trubbish.path("~/repos/main");
+    assert_eq!(
+        Trubbish::item(&scan, &main)["verdict"],
+        json!({"is": "in_use", "reasons": [
+            "holds .worktrees/b, which is in use: holds 2 commits on no remote"
+        ]})
+    );
+    assert_eq!(
+        Trubbish::item(&scan, &trubbish.path("~/repos/clean"))["verdict"],
+        json!({"is": "check_first"})
+    );
+    assert!(
+        trubbish
+            .ok(&["explain", &main])
+            .contains("Verdict: In use: holds .worktrees/b, which is in use"),
+    );
+    // Only the clean checkout counts as Check first.
+    assert_eq!(
+        trubbish.json(&["view"])["totals"],
+        json!({"can_be_deleted": 0, "check_first": GIB})
+    );
+}
