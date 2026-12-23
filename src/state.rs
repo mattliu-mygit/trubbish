@@ -12,8 +12,11 @@ pub const NAME: &str = "trubbish";
 pub const SCAN_NOW: &str = "scan-now";
 /// Present while a scan runs: when it started, RFC 3339 in UTC.
 pub const SCANNING: &str = "scanning";
-/// One JSON file per scan, `scans/<time>.json` (`scan.rs`).
+/// One JSON file per scan, `scans/<time>.json` (`scan.rs`), and `scans/history.jsonl`
+/// (`history.rs`).
 pub const SCANS: &str = "scans";
+/// One line per scan of the last 30 days, in `scans/` (`history.rs`).
+pub const HISTORY: &str = "history.jsonl";
 pub const SETTINGS: &str = "settings.toml";
 
 pub fn dir() -> crate::Result<PathBuf> {

@@ -34,8 +34,10 @@ rewrites it, and `cargo test` fails while it is stale.
 - `src/scan.rs`: walks the home folder and the temporary folder, counts hard links once, folds items
   under the size floor into their folder, recognizes and checks items, and saves
   `scans/<time>.json` in the state folder.
-- `src/run.rs`: the start command and `scan-now`; `src/status.rs`: status format 2;
-  `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
+- `src/history.rs`: `scans/history.jsonl`, pruning after each scan, each item's size a day
+  before, and the totals rule: each byte counts once, in the innermost item that holds it.
+- `src/run.rs`: the start command, its schedule, and `scan-now`; `src/status.rs`: status format 2
+  with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
 - `tests/blackbox/`: the real binary against a throwaway `XDG_STATE_HOME` and `HOME`.
 - `tests/replay/`: each kept or removed item of three past cleanup sessions, as a synthetic fixture
   with the session's reason. Trubbish must never rate an item a session kept as Can be deleted.
@@ -47,7 +49,8 @@ rewrites it, and `cargo test` fails while it is stale.
 - **This repository is public** (github.com/mattliu-mygit/trubbish). Commit nothing that isn't:
   no personal paths, no employer names or hosts, no real IDs. Fixtures use neutral stand-ins such as
   `/home/me` and `repos/app`.
-- **Only the confirmed clean deletes.** Nothing in Trubbish removes a file except the `clean` action
+- **Only the confirmed clean deletes.** Nothing in Trubbish removes a file outside its own state
+  folder (where `history.rs` deletes scans older than 30 days) except the `clean` action
   after Prompting Time's confirmation (`--print`, then `--expect <fingerprint>`), through the
   sandboxed remover. Scans, status, the page, and the agent only read; the agent gets no delete tool
   and suggests items for Matt to select. Keep every new path that could delete behind that one

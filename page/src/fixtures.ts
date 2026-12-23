@@ -44,7 +44,7 @@ export function scanOf(roots: Node[], extra: Partial<Scan> = {}): Scan {
 }
 
 export function viewOf(scan: Scan | null, extra: Partial<ViewResponse> = {}): ViewResponse {
-  return { format: 1, scan, running: true, scanning_since: null, ...extra };
+  return { format: 1, scan, totals: null, history: [], running: true, scanning_since: null, ...extra };
 }
 
 export function item(id: string, extra: Partial<Item> = {}): Item {
@@ -63,6 +63,7 @@ export function item(id: string, extra: Partial<Item> = {}): Item {
       { check: "processes", in_use: false, says: "no process works in it or holds a file in it" },
       { check: "recent_writes", in_use: false, says: "last written 5 days ago" },
     ],
+    change: null,
     ...extra,
   };
 }

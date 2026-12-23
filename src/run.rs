@@ -1,9 +1,11 @@
 //! `trubbish run`, Prompting Time's start command, and `scan-now`, which asks it to scan now.
 //!
-//! `trubbish run` holds `<state>/run.lock`, scans once when it starts, and again each time
-//! `scan-now` writes `scan-now`, one scan at a time: a request while a scan runs counts that scan.
+//! `trubbish run` holds `<state>/run.lock` and scans when it starts, each time `scan-now` writes
+//! `scan-now`, and once `scan_every_hours` (6 by default) have passed since the last scan started,
+//! one scan at a time: a request while a scan runs counts that scan. The schedule counts clock
+//! time, not the process's, so a Mac that slept past a scan's time scans within a minute of waking.
 //! A scan runs on a thread of its own, so SIGTERM ends `run` within a tick even mid-scan; the scan
-//! file is written whole or not at all. Phase 3 adds the schedule.
+//! file is written whole or not at all, then its line in the history (`history.rs`).
 
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -13,12 +15,15 @@ use std::{env, fs};
 use jiff::Timestamp;
 use prompting_time_plugin::{progress, run_lock};
 
-use crate::{Result, disk, keep, scan, settings, signals, state};
+use crate::{Result, disk, history, keep, scan, settings, signals, state};
 
 /// How often the loop looks at the stop flag, `scan-now`, and the running scan.
 const TICK: Duration = Duration::from_millis(200);
 /// How long `scan-now` waits for `trubbish run` to take its request.
 const SCAN_NOW_WAIT: Duration = Duration::from_secs(10);
+/// How often the loop reads the settings to see whether a scan is due, so a changed
+/// `scan_every_hours` applies within this.
+const SCHEDULE_CHECK: Duration = Duration::from_secs(30);
 
 pub fn run() -> Result<()> {
     let state = state::dir()?;
@@ -47,9 +52,19 @@ pub fn run() -> Result<()> {
     println!("{} running, state in {}", Timestamp::now(), state.display());
     let mut due = true;
     let mut scanning: Option<JoinHandle<()>> = None;
+    // When the last scan started, which the schedule counts from.
+    let mut last_started = Timestamp::now();
+    let mut checked = Instant::now();
     while !signals::stopping() {
         if fs::remove_file(state.join(state::SCAN_NOW)).is_ok() {
             due = true;
+        }
+        if !due && scanning.is_none() && checked.elapsed() >= SCHEDULE_CHECK {
+            checked = Instant::now();
+            // A settings file that doesn't load fails the scan with why; the default keeps the
+            // schedule going meanwhile.
+            let every = settings::load(&state).unwrap_or_default().scan_every_hours;
+            due = is_due(last_started, every, Timestamp::now());
         }
         if scanning.as_ref().is_some_and(JoinHandle::is_finished)
             && scanning.take().is_some_and(|scan| scan.join().is_err())
@@ -59,6 +74,7 @@ pub fn run() -> Result<()> {
         if due {
             due = false;
             if scanning.is_none() {
+                last_started = Timestamp::now();
                 let (state, home) = (state.clone(), home.clone());
                 scanning = Some(
                     thread::Builder::new()
@@ -72,6 +88,13 @@ pub fn run() -> Result<()> {
     }
     println!("{} stopped", Timestamp::now());
     Ok(())
+}
+
+/// Whether a scan is due `every_hours` after the last one started at `last`: also when the clock
+/// is now before `last`, having been set back, rather than waiting for it to catch up.
+fn is_due(last: Timestamp, every_hours: u32, now: Timestamp) -> bool {
+    let since = now.as_second() - last.as_second();
+    since < 0 || since >= i64::from(every_hours) * 60 * 60
 }
 
 pub fn home() -> Result<PathBuf> {
@@ -95,8 +118,14 @@ fn scan_once(state: &Path, home: &Path) {
     let result = settings::load(state).and_then(|settings| {
         let disk = disk::choose(home)?;
         let keep = keep::load(state, home, &keep::shared_file(home))?;
-        let scan = scan::scan(disk.as_ref(), home, &scan::roots(home), &settings, &keep);
+        let mut scan = scan::scan(disk.as_ref(), home, &scan::roots(home), &settings, &keep);
+        history::compare(state, &mut scan);
         let path = scan::save(state, &scan)?;
+        // The scan is saved; a history that can't be written is logged with its problems, and
+        // the chart goes without this scan's point.
+        if let Err(error) = history::record(state, &scan) {
+            scan.problems.push(format!("the history: {error}"));
+        }
         Ok((scan, path))
     });
     let _ = fs::remove_file(&scanning);
@@ -136,4 +165,31 @@ pub fn scan_now() -> Result<()> {
     }
     println!("Trubbish is scanning now.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: i64 = 60 * 60;
+
+    #[test]
+    fn a_scan_is_due_once_the_hours_have_passed_since_the_last_started() {
+        let last = Timestamp::from_second(1_800_000_000).unwrap();
+        let at = |hours: f64| {
+            Timestamp::from_second(last.as_second() + (hours * 3600.0) as i64).unwrap()
+        };
+        assert!(!is_due(last, 6, at(0.0)));
+        assert!(!is_due(last, 6, at(5.99)));
+        assert!(is_due(last, 6, at(6.0)));
+        // A Mac that slept 9 hours: due as soon as the loop looks.
+        assert!(is_due(last, 6, at(9.0)));
+        assert!(!is_due(last, 12, at(9.0)));
+        // The clock set back an hour.
+        assert!(is_due(
+            last,
+            6,
+            Timestamp::from_second(last.as_second() - HOUR).unwrap()
+        ));
+    }
 }

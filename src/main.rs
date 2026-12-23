@@ -4,6 +4,7 @@
 
 mod checks;
 mod disk;
+mod history;
 mod keep;
 mod kinds;
 mod page_types;
@@ -104,22 +105,6 @@ fn print_json(value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-/// The newest scan, its verdicts judged again with the Keep list as it is now, so `keep` and
-/// `unkeep` show at once rather than at the next scan.
-fn newest_judged(state: &std::path::Path) -> Result<Option<page_types::Scan>> {
-    let Some(mut scan) = scan::newest(state)? else {
-        return Ok(None);
-    };
-    let home = run::home()?;
-    let keep = keep::load(state, &home, &keep::shared_file(&home))?;
-    for item in &mut scan.items {
-        if let Some(kind) = kinds::by_id(&item.kind) {
-            item.verdict = checks::judge(&kind.if_unused, &item.checks, keep.why(&item.id));
-        }
-    }
-    Ok(Some(scan))
-}
-
 fn view() -> Result<()> {
     let state = state::dir()?;
     let running = run_lock::holder(&state, state::NAME).is_some();
@@ -127,9 +112,12 @@ fn view() -> Result<()> {
         .then(|| fs::read_to_string(state.join(state::SCANNING)).ok())
         .flatten()
         .map(|since| since.trim().to_owned());
+    let scan = scan::newest_judged(&state, &run::home()?)?;
     let view = ViewResponse {
         format: 1,
-        scan: newest_judged(&state)?,
+        totals: scan.as_ref().map(|scan| history::totals(&scan.items)),
+        history: history::read(&state)?,
+        scan,
         running,
         scanning_since,
     };
@@ -142,7 +130,7 @@ fn view() -> Result<()> {
 fn explain(item: &str) -> Result<()> {
     let state = state::dir()?;
     let home = run::home()?;
-    let Some(scan) = newest_judged(&state)? else {
+    let Some(scan) = scan::newest_judged(&state, &home)? else {
         return Err("Trubbish hasn't scanned yet".into());
     };
     let wanted = keep::absolute(item, &home).ok_or_else(|| {

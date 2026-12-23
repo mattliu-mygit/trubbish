@@ -1,52 +1,109 @@
-//! `status`: Prompting Time's status format 2. Trubbish's row says how much space is free and when
-//! it last scanned, such as `358 GiB free · scanned 00:52`, which the menu bar shows. It reads files
-//! only, since Prompting Time runs it often. Phase 3 adds the low-disk item.
+//! `status`: Prompting Time's status format 2. Trubbish's row says how much space is free and how
+//! much its newest scan found can be deleted, such as `358 GiB free · 150 GiB can be deleted`,
+//! which the menu bar shows. Below the `low_disk_gib` setting (50 GiB by default) it adds one item
+//! to Needs you, `Disk almost full: 41 GiB free · 150 GiB can be deleted`, which goes once there is
+//! more free again. Free space is read from the volume each time, one `statfs`, so the warning
+//! doesn't wait for a scan; the rest is read from files, since Prompting Time runs `status` often.
 
 use std::path::Path;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use prompting_time_plugin::run_lock;
-use prompting_time_plugin::status::{Agent, Blocker, Dot, Status};
+use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, Status};
 
-use crate::page_types::Scan;
-use crate::{Result, scan, settings, state};
+use crate::page_types::Totals;
+use crate::settings::Settings;
+use crate::{Result, disk, history, run, scan, settings, state};
+
+/// The status group of the low-disk item, as `prompting-time-plugin.json` declares it.
+const LOW_DISK: &str = "low-disk";
 
 pub fn print() -> Result<()> {
     let state = state::dir()?;
+    let home = run::home()?;
     println!(
         "{}",
-        serde_json::to_string(&status(&state)).expect("a status is JSON")
+        serde_json::to_string(&status(&state, &home)).expect("a status is JSON")
     );
     Ok(())
 }
 
-fn status(state: &Path) -> Status {
+fn status(state: &Path, home: &Path) -> Status {
     let mut blockers = Vec::new();
-    if let Err(error) = settings::load(state) {
+    let settings = settings::load(state).unwrap_or_else(|error| {
         blockers.push(blocker(
             "settings",
             format!("Trubbish can't read its settings: {error}"),
         ));
-    }
-    let newest = scan::newest(state).unwrap_or_else(|error| {
+        Settings::default()
+    });
+    let newest = scan::newest_judged(state, home).unwrap_or_else(|error| {
         blockers.push(blocker(
             "scan",
             format!("Trubbish can't read its newest scan: {error}"),
         ));
         None
     });
+    // The volume now, else as the newest scan ended.
+    let free = disk::choose(home)
+        .and_then(|disk| disk.free_space())
+        .map(|space| space.free)
+        .ok()
+        .or(newest.as_ref().map(|scan| scan.space.free));
+    let totals = newest.as_ref().map(|scan| history::totals(&scan.items));
     let running = run_lock::holder(state, state::NAME).is_some();
     let scanning = running && state.join(state::SCANNING).exists();
-    let words = match (running, &newest) {
-        (false, _) => "Not running".to_string(),
-        (true, None) if scanning => "Scanning…".to_string(),
-        (true, None) => "No scan yet".to_string(),
-        (true, Some(scan)) if scanning => format!("{} · scanning…", summary(scan)),
-        (true, Some(scan)) => summary(scan),
+    let words = if running {
+        let mut words = vec![match free {
+            Some(free) => format!("{} free", gib(free)),
+            None => "Free space unknown".into(),
+        }];
+        match totals {
+            Some(totals) => words.push(deletable(totals)),
+            None if !scanning => words.push("no scan yet".into()),
+            None => {}
+        }
+        if scanning {
+            words.push("scanning…".into());
+        }
+        words.join(" · ")
+    } else {
+        "Not running".into()
     };
     let dot = if scanning { Dot::Running } else { Dot::Idle };
-    Status::new(Some(Agent { words, dot }), blockers, Vec::new())
+    let mut items = Vec::new();
+    if let Some(free) = free.filter(|&free| free < settings.low_disk) {
+        let mut title = format!("Disk almost full: {} free", gib(free));
+        if let Some(totals) = totals {
+            title = format!("{title} · {}", deletable(totals));
+        }
+        items.push(Item {
+            id: LOW_DISK.into(),
+            group: LOW_DISK.into(),
+            title,
+            detail: Some(format!(
+                "Trubbish warns below {} free, the low_disk_gib setting.",
+                gib(settings.low_disk)
+            )),
+            dot: Dot::Attention,
+            project: None,
+            // Hide keeps the item out of Needs you until this changes: until the next scan.
+            updated_at: newest
+                .as_ref()
+                .and_then(|scan| scan.finished_at.parse::<Timestamp>().ok())
+                .unwrap_or_else(Timestamp::now)
+                .to_string(),
+            route: "/".into(),
+            actions: Vec::new(),
+        });
+    }
+    Status::new(Some(Agent { words, dot }), blockers, items)
+}
+
+/// Such as `150 GiB can be deleted`.
+fn deletable(totals: Totals) -> String {
+    format!("{} can be deleted", gib(totals.can_be_deleted))
 }
 
 fn blocker(id: &str, title: String) -> Blocker {
@@ -56,26 +113,6 @@ fn blocker(id: &str, title: String) -> Blocker {
         dot: Dot::Error,
         route: "/".into(),
         action: None,
-    }
-}
-
-/// Such as `358 GiB free · scanned 00:52`, or `· scanned Dec 22 23:10` for a scan before today.
-fn summary(scan: &Scan) -> String {
-    let free = gib(scan.space.free);
-    match scan.finished_at.parse::<Timestamp>() {
-        Ok(at) => {
-            let at = at.to_zoned_datetime(TimeZone::system());
-            let today = Timestamp::now()
-                .to_zoned_datetime(TimeZone::system())
-                .date();
-            let format = if at.date() == today {
-                "%H:%M"
-            } else {
-                "%b %-d %H:%M"
-            };
-            format!("{free} free · scanned {}", at.strftime(format))
-        }
-        Err(_) => format!("{free} free"),
     }
 }
 

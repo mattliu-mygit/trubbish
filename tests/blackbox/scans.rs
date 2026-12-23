@@ -1,5 +1,5 @@
 //! `run`, `scan-now`, `view`, and `status`: a scan when Trubbish starts and on Scan now, the newest
-//! scan for the page, and the words on Trubbish's row.
+//! scan for the page, and the words on Trubbish's row. The schedule's timing is `run.rs`'s unit test.
 
 use std::time::Duration;
 
@@ -99,7 +99,7 @@ fn run_scans_when_it_starts_and_view_shows_the_largest_items() {
 }
 
 #[test]
-fn status_says_how_much_is_free_and_when_trubbish_scanned() {
+fn status_says_how_much_is_free_and_that_a_scan_runs() {
     let trubbish = Trubbish::new();
     let stopped = trubbish.checked_status();
     assert_eq!(stopped["agent"]["words"], "Not running");
@@ -112,13 +112,18 @@ fn status_says_how_much_is_free_and_when_trubbish_scanned() {
         !trubbish.state.join("scanning").exists()
     });
     let status = trubbish.checked_status();
-    let words = status["agent"]["words"].as_str().unwrap();
-    // Such as "358 GiB free · scanned 00:52".
-    let time = words
-        .strip_prefix("358 GiB free · scanned ")
-        .unwrap_or_else(|| panic!("{words}"));
-    assert!(time.len() == 5 && time.as_bytes()[2] == b':', "{words}");
-    assert_eq!(status["agent"]["dot"], "idle");
+    assert_eq!(
+        status["agent"],
+        json!({"words": "358 GiB free · 0.0 GiB can be deleted", "dot": "idle"})
+    );
+
+    // As `trubbish run` writes it while a scan runs.
+    std::fs::write(trubbish.state.join("scanning"), "2026-12-23T10:00:00Z\n").unwrap();
+    let status = trubbish.checked_status();
+    assert_eq!(
+        status["agent"],
+        json!({"words": "358 GiB free · 0.0 GiB can be deleted · scanning…", "dot": "running"})
+    );
 }
 
 #[test]

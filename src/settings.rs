@@ -24,6 +24,10 @@ pub struct Settings {
     pub smallest: u64,
     /// What was written to within this many hours is in use (`checks.rs`).
     pub recent_hours: u32,
+    /// How long after a scan starts `trubbish run` scans again (`run.rs`).
+    pub scan_every_hours: u32,
+    /// Below this many free bytes, `status` adds Disk almost full (`status.rs`).
+    pub low_disk: u64,
 }
 
 impl Default for Settings {
@@ -56,13 +60,20 @@ fn from_values(values: &Map<String, Value>) -> Settings {
     let mib = values["smallest_mib"]
         .as_u64()
         .expect("the schema makes smallest_mib a positive integer");
-    let recent_hours = values["recent_hours"]
+    let hours = |key: &str| {
+        values[key]
+            .as_u64()
+            .and_then(|hours| u32::try_from(hours).ok())
+            .unwrap_or_else(|| panic!("the schema makes {key} an integer in hours"))
+    };
+    let low_disk_gib = values["low_disk_gib"]
         .as_u64()
-        .and_then(|hours| u32::try_from(hours).ok())
-        .expect("the schema makes recent_hours an integer from 1 to 720");
+        .expect("the schema makes low_disk_gib a positive integer");
     Settings {
         smallest: mib << 20,
-        recent_hours,
+        recent_hours: hours("recent_hours"),
+        scan_every_hours: hours("scan_every_hours"),
+        low_disk: low_disk_gib << 30,
     }
 }
 
@@ -226,12 +237,14 @@ mod tests {
             load(state).unwrap(),
             Settings {
                 smallest: 100 << 20,
-                recent_hours: 48
+                recent_hours: 48,
+                scan_every_hours: 6,
+                low_disk: 50 << 30,
             }
         );
         assert_eq!(
             read(state).unwrap(),
-            serde_json::json!({"smallest_mib": 100, "recent_hours": 48})
+            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 6, "low_disk_gib": 50})
         );
 
         let saved = save(state, r#"{"recent_hours": 12.0}"#).unwrap();

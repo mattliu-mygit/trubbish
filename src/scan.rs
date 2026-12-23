@@ -188,6 +188,7 @@ fn check(candidate: &Candidate, machine: &Machine, keep: &Keep) -> Item {
         why: kind.why.into(),
         verdict: checks::judge(&kind.if_unused, &checks, keep.why(&candidate.id)),
         checks,
+        change: None,
     }
 }
 
@@ -388,8 +389,11 @@ fn name_of(path: &Path) -> String {
     )
 }
 
-/// Saves `scan` as `<state>/scans/<started_at>.json`, such as `2026-12-23T06-00-12Z.json`, whose
-/// names sort as their times do.
+/// How a scan file is named by when the scan started, such as `2026-12-23T06-00-12Z`; names sort
+/// as their times do.
+const FILE_TIME: &str = "%Y-%m-%dT%H-%M-%SZ";
+
+/// Saves `scan` as `<state>/scans/<started_at>.json`, such as `2026-12-23T06-00-12Z.json`.
 pub fn save(state: &Path, scan: &Scan) -> Result<PathBuf> {
     let started: Timestamp = scan
         .started_at
@@ -397,37 +401,64 @@ pub fn save(state: &Path, scan: &Scan) -> Result<PathBuf> {
         .map_err(|error| format!("the scan's start {} isn't a time: {error}", scan.started_at))?;
     let path = state
         .join(state::SCANS)
-        .join(format!("{}.json", started.strftime("%Y-%m-%dT%H-%M-%SZ")));
+        .join(format!("{}.json", started.strftime(FILE_TIME)));
     let text = serde_json::to_string(scan).expect("a scan is JSON");
     state::write_atomic(&path, &text)
         .map_err(|error| format!("can't write {}: {error}", path.display()))?;
     Ok(path)
 }
 
-/// The newest scan, or None before the first.
-pub fn newest(state: &Path) -> Result<Option<Scan>> {
+/// The scan files with when each scan started, read from its name, oldest first. A file whose
+/// name isn't a time is left out.
+pub fn files(state: &Path) -> Result<Vec<(Timestamp, PathBuf)>> {
     let folder = state.join(state::SCANS);
     let names = match fs::read_dir(&folder) {
         Ok(names) => names,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(format!("can't read {}: {error}", folder.display())),
     };
-    let Some(newest) = names
+    let mut files: Vec<(Timestamp, PathBuf)> = names
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.strip_suffix(".json")?;
+            let time = jiff::civil::DateTime::strptime(FILE_TIME, name)
+                .ok()?
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .ok()?
+                .timestamp();
+            Some((time, path))
         })
-        .max()
-    else {
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+pub fn read(path: &Path) -> Result<Scan> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("can't read {}: {error}", path.display()))?;
+    serde_json::from_str(&text)
+        .map_err(|error| format!("{} is not a scan: {error}", path.display()))
+}
+
+/// The newest scan, or None before the first.
+pub fn newest(state: &Path) -> Result<Option<Scan>> {
+    files(state)?.last().map(|(_, path)| read(path)).transpose()
+}
+
+/// The newest scan, its verdicts judged again with the Keep list as it is now, so `keep` and
+/// `unkeep` show at once rather than at the next scan.
+pub fn newest_judged(state: &Path, home: &Path) -> Result<Option<Scan>> {
+    let Some(mut scan) = newest(state)? else {
         return Ok(None);
     };
-    let text = fs::read_to_string(&newest)
-        .map_err(|error| format!("can't read {}: {error}", newest.display()))?;
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|error| format!("{} is not a scan: {error}", newest.display()))
+    let keep = crate::keep::load(state, home, &crate::keep::shared_file(home))?;
+    for item in &mut scan.items {
+        if let Some(kind) = kinds::by_id(&item.kind) {
+            item.verdict = checks::judge(&kind.if_unused, &item.checks, keep.why(&item.id));
+        }
+    }
+    Ok(Some(scan))
 }
 
 #[cfg(test)]

@@ -7,6 +7,15 @@ export type ViewResponse = { format: 1,
  */
 scan: Scan | null, 
 /**
+ * The newest scan's totals by verdict, the Keep list applied as it is now; None before the
+ * first scan.
+ */
+totals: Totals | null, 
+/**
+ * One line per scan of the last 30 days, oldest first, for the chart.
+ */
+history: Array<HistoryLine>, 
+/**
  * Whether `trubbish run` runs, so Scan now can work.
  */
 running: boolean, 
@@ -118,7 +127,12 @@ why: string, verdict: Verdict,
 /**
  * Each in-use check and what it found, in the kind's order.
  */
-checks: Array<CheckResult>, };
+checks: Array<CheckResult>, 
+/**
+ * Its size in the scan nearest 24 hours before this one; None when no scan 12 to 36 hours
+ * before this one is kept.
+ */
+change: Change | null, };
 
 export type Verdict = { "is": "can_be_deleted" } | { "is": "check_first" } | { "is": "in_use", reasons: Array<string>, } | { "is": "kept", why: string, };
 
@@ -131,3 +145,22 @@ check: string, in_use: boolean,
  * What it found, such as `last written 3 h ago` or `no process works in it or holds a file in it`.
  */
 says: string, };
+
+export type Change = { 
+/**
+ * When that scan finished, RFC 3339.
+ */
+since: string, 
+/**
+ * What the item would have freed then, in bytes; None when that scan didn't list it, being
+ * new or under the size floor.
+ */
+was: number | null, };
+
+export type Totals = { can_be_deleted: number, check_first: number, };
+
+export type HistoryLine = { 
+/**
+ * When the scan finished, RFC 3339.
+ */
+at: string, free: number, used: number, can_be_deleted: number, check_first: number, };

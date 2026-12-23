@@ -1,6 +1,6 @@
 {
   "title": "Trubbish settings",
-  "description": "Saved in $XDG_STATE_HOME/trubbish/settings.toml (default ~/.local/state/trubbish/settings.toml), which keeps the comments you write there. A change applies from the next scan.",
+  "description": "Saved in $XDG_STATE_HOME/trubbish/settings.toml (default ~/.local/state/trubbish/settings.toml), which keeps the comments you write there. A change applies from the next scan; the schedule and the warning take it within a minute.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -19,6 +19,22 @@
       "minimum": 1,
       "maximum": 720,
       "default": 24
+    },
+    "scan_every_hours": {
+      "title": "Scan every (hours)",
+      "description": "How long after a scan starts Trubbish scans again, counted in clock time, so a Mac that slept through it scans soon after it wakes. Trubbish also scans when it starts and when you choose Scan now. From 1 to 168 hours (a week).",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 168,
+      "default": 6
+    },
+    "low_disk_gib": {
+      "title": "Warn below (GiB free)",
+      "description": "When the disk has less free than this, Trubbish puts Disk almost full in Needs you until it has more again. From 1 to 10000 GiB.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "default": 50
     }
   }
 }

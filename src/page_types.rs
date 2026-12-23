@@ -9,13 +9,19 @@ use ts_rs::TS;
 
 use crate::disk::Space;
 
-/// `view`: the newest scan, and whether Trubbish runs and scans now.
+/// `view`: the newest scan, its totals, the last 30 days of scans, and whether Trubbish runs and
+/// scans now.
 #[derive(Serialize, TS)]
 pub struct ViewResponse {
     #[ts(type = "1")]
     pub format: u32,
     /// None before the first scan.
     pub scan: Option<Scan>,
+    /// The newest scan's totals by verdict, the Keep list applied as it is now; None before the
+    /// first scan.
+    pub totals: Option<Totals>,
+    /// One line per scan of the last 30 days, oldest first, for the chart.
+    pub history: Vec<HistoryLine>,
     /// Whether `trubbish run` runs, so Scan now can work.
     pub running: bool,
     /// When the scan that runs now started, RFC 3339; None when none runs.
@@ -75,6 +81,44 @@ pub struct Item {
     pub verdict: Verdict,
     /// Each in-use check and what it found, in the kind's order.
     pub checks: Vec<CheckResult>,
+    /// Its size in the scan nearest 24 hours before this one; None when no scan 12 to 36 hours
+    /// before this one is kept.
+    #[serde(default)]
+    pub change: Option<Change>,
+}
+
+/// An item's size in an earlier scan (`history.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Change {
+    /// When that scan finished, RFC 3339.
+    pub since: String,
+    /// What the item would have freed then, in bytes; None when that scan didn't list it, being
+    /// new or under the size floor.
+    #[ts(type = "number | null")]
+    pub was: Option<u64>,
+}
+
+/// What a scan's items would free, by verdict, each byte counted once (`history::totals`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Totals {
+    #[ts(type = "number")]
+    pub can_be_deleted: u64,
+    #[ts(type = "number")]
+    pub check_first: u64,
+}
+
+/// One scan in `scans/history.jsonl`: the disk's free and used bytes and its totals as it ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct HistoryLine {
+    /// When the scan finished, RFC 3339.
+    pub at: String,
+    #[ts(type = "number")]
+    pub free: u64,
+    #[ts(type = "number")]
+    pub used: u64,
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub totals: Totals,
 }
 
 /// What Trubbish makes of an item.
@@ -150,6 +194,9 @@ fn render() -> String {
         Item::decl(&config),
         Verdict::decl(&config),
         CheckResult::decl(&config),
+        Change::decl(&config),
+        Totals::decl(&config),
+        HistoryLine::decl(&config),
     ];
     let mut out = HEADER.to_string();
     for declaration in declarations {
