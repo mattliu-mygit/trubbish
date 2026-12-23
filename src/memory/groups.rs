@@ -81,6 +81,10 @@ const INTERPRETERS: [&str; 6] = ["node", "bun", "deno", "python", "python3", "ru
 /// The bundle names that are Docker's VM.
 const DOCKER: [&str; 2] = ["OrbStack.app", "Docker.app"];
 
+/// Shells, which run a script named by their first argument that isn't a flag, such as `sh
+/// /tmp/x/run.sh`.
+const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "ksh", "fish"];
+
 /// The system's own programs.
 const SYSTEM: [&str; 5] = [
     "/System/",
@@ -124,6 +128,33 @@ pub fn programs(proc: &Proc) -> Vec<String> {
         }
     }
     names
+}
+
+/// The script an interpreter or a shell runs, such as `/tmp/x/run.sh` for `sh /tmp/x/run.sh
+/// build`, from its working folder when relative; None for a program that runs no script, or one
+/// given a command or module (`sh -c …`, `python -m …`).
+pub fn script_path(proc: &Proc) -> Option<PathBuf> {
+    let program = base(proc.args.first()?).to_lowercase();
+    if !is_interpreter(&program) && !SHELLS.contains(&program.as_str()) {
+        return None;
+    }
+    let arg = proc.args[1..]
+        .iter()
+        .find(|arg| !arg.starts_with('-') || is_command(arg))?;
+    if is_command(arg) {
+        return None;
+    }
+    let path = Path::new(arg);
+    if path.is_absolute() {
+        Some(path.to_owned())
+    } else {
+        proc.cwd.as_ref().map(|cwd| cwd.join(path))
+    }
+}
+
+/// Whether `arg` gives an interpreter or a shell a command or module rather than a script.
+fn is_command(arg: &str) -> bool {
+    matches!(arg, "-c" | "-m" | "-e" | "--eval")
 }
 
 /// Whether `program`, lowercase, runs a script its first argument names.
@@ -326,6 +357,32 @@ fn key(procs: &[Proc], by_pid: &HashMap<u32, usize>, at: usize) -> Key {
     Key::Other(*chain.last().expect("the chain holds the process itself"))
 }
 
+/// A group's ID: its kind, its first process's ID, and that process's start time, such as
+/// `build:41234:1798040000`; `system` for the system's.
+pub fn id(group: &Group, procs: &[Proc]) -> String {
+    match (group.kind, group.root.map(|at| &procs[at])) {
+        (MemoryKind::System, _) | (_, None) => "system".to_string(),
+        (kind, Some(root)) => format!(
+            "{}:{}:{}",
+            super::sample::kind_word(kind),
+            root.pid,
+            root.start
+        ),
+    }
+}
+
+/// Each process's group's ID in `groups`, `group(procs)`, by the process's ID: what a stop of
+/// `pid:<pid>` names.
+pub fn ids(groups: &[Group], procs: &[Proc]) -> HashMap<u32, String> {
+    groups
+        .iter()
+        .flat_map(|group| {
+            let id = id(group, procs);
+            (group.members.iter()).map(move |&at| (procs[at].pid, id.clone()))
+        })
+        .collect()
+}
+
 /// A group's label and folder: a command such as `cargo test` and `~/repos/app`, an agent's CLI
 /// and its folder, an app's name.
 pub fn label(group: &Group, procs: &[Proc], home: &Path) -> (String, Option<String>) {
@@ -412,6 +469,7 @@ pub mod tests {
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             footprint: 100,
             cpu_ns: 0,
+            gone: false,
         }
     }
 

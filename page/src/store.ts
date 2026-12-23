@@ -3,7 +3,7 @@ import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { AgentChoices, ChatList, ChatReply } from "solid-ditto/chat";
 import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemTreeResponse, ItemView, ScanProgress, ScanProgressResponse, TreeNode, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
-import type { MemoryResponse, MemoryStopping } from "./memoryTypes";
+import type { MemoryGroup, MemoryResponse, MemoryStopping } from "./memoryTypes";
 import { offeredNodes, oldFilesNodes } from "./ItemTree";
 
 /** The views of the items, filters over one list (Items.tsx). */
@@ -49,8 +49,18 @@ function saveTab(tab: Tab) {
   }
 }
 
-/** The proposal target of the agent's memory card: `memory:` and a JSON array of group IDs. */
+/** The proposal target of the agent's memory card: `memory:` and a JSON array of group IDs, or of
+ * `pid:<pid>` for the group a process is in. */
 export const MEMORY_TARGET = "memory:";
+
+const PID = "pid:";
+
+/** The group in `groups` a memory card's `id` names: by its ID, or for `pid:<pid>` the group
+ * listing that process, as the 20 largest of each group are listed. */
+export function proposedGroup(groups: MemoryGroup[], id: string): MemoryGroup | undefined {
+  const pid = id.startsWith(PID) ? Number(id.slice(PID.length)) : null;
+  return groups.find((group) => group.id === id || (pid !== null && group.processes.some((process) => process.pid === pid)));
+}
 
 /** The group IDs a memory card's target names; null for any other target. */
 export function proposedGroups(target: string): string[] | null {

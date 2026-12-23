@@ -1,6 +1,8 @@
 //! Stopping groups: `memory-stop <group id>… (--print | --expect <fingerprint>)`, which Matt
 //! confirms in Prompting Time, and the agent's `memory_stop`, which stops only groups rated Can be
-//! stopped. Nothing else in Trubbish signals a process.
+//! stopped. Nothing else in Trubbish signals a process. Either takes a group by its ID, or by
+//! `pid:<pid>` the group a process is in, however small, which `memory_list` may not list:
+//! `memory-stop` finds it in the processes now, the agent's in the sampler's last sample.
 //!
 //! The agent's `memory_stop` runs in `trubbish mcp`, which the agent's CLI starts, so it stops
 //! nothing itself and never reads a verdict from a file: the agent's shell could rewrite
@@ -116,6 +118,33 @@ fn verdict_words(is: StopVerdict) -> &'static str {
         StopVerdict::CheckFirst => "Check first",
         StopVerdict::Never => "Never",
     }
+}
+
+/// How a stop names a process rather than a group: `pid:<process ID>`, which names the group that
+/// process is in, however small, such as a script holding a folder the agent would clean.
+pub const PID: &str = "pid:";
+
+/// The group `id` names: itself, or for `pid:<pid>` the group `group_of` says that process is in.
+fn group_named(id: &str, group_of: &impl Fn(u32) -> Option<String>) -> Result<String> {
+    let Some(pid) = id.strip_prefix(PID) else {
+        return Ok(id.to_owned());
+    };
+    let pid: u32 =
+        (pid.parse()).map_err(|_| format!("{id} names no process; give pid:<process ID>"))?;
+    group_of(pid).ok_or_else(|| format!("process {pid} isn't running"))
+}
+
+/// `ids` with each `pid:<pid>` replaced by the ID of the group that process is in now, by the
+/// processes now: for `memory-stop`, which runs apart from `trubbish run`'s sampler.
+fn named_now(ids: &[String]) -> Result<Vec<String>> {
+    if !ids.iter().any(|id| id.starts_with(PID)) {
+        return Ok(ids.to_vec());
+    }
+    let procs = machine::processes()?;
+    let by_pid = groups::ids(&groups::group(&procs), &procs);
+    (ids.iter())
+        .map(|id| group_named(id, &|pid| by_pid.get(&pid).cloned()))
+        .collect()
 }
 
 /// The request for the groups `ids` names in `current`; refused for a group the reading doesn't
@@ -235,15 +264,17 @@ pub fn confirmed(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> 
     let shown = state.join(SHOWN);
     let saved_file = folder.join(REQUEST);
     let request = match mode {
-        Mode::Print => plan(&super::fresh(&state, super::now())?, ids)?,
+        Mode::Print => plan(&super::fresh(&state, super::now())?, &named_now(ids)?)?,
         Mode::Expect(_) => {
             let saved: Saved = fs::read_to_string(&saved_file)
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .ok_or(Error::Changed)?;
             let named: Vec<&str> = saved.request.groups.iter().map(|g| g.id.as_str()).collect();
+            // A process named by its ID must still be in the group the request names.
+            let ids = named_now(ids).map_err(|_| Error::Changed)?;
             let mut asked: Vec<&str> = Vec::new();
-            for id in ids {
+            for id in &ids {
                 if !asked.contains(&id.as_str()) {
                     asked.push(id);
                 }
@@ -409,16 +440,25 @@ pub fn answer(state: &Path, ask: &Ask, result: Result<Value>) {
 
 /// For `trubbish run`'s sampler: stops the groups `ids` names that `current`, its sample just
 /// now, rates Can be stopped, and `may_stop`, the sampler, says the samples before did too; skips
-/// the rest saying why.
+/// the rest saying why. A `pid:<pid>` names the group `group_of`, the sampler, says that process
+/// was in at that sample.
 pub fn for_agent(
     state: &Path,
     current: &Current,
     may_stop: impl Fn(&str) -> bool,
+    group_of: impl Fn(u32) -> Option<String>,
     ids: &[String],
 ) -> Result<Value> {
     let mut skipped = Vec::new();
-    let mut take = Vec::new();
+    let mut named = Vec::new();
     for id in once_each(ids) {
+        match group_named(id, &group_of) {
+            Ok(group) => named.push(group),
+            Err(why) => skipped.push(json!({"id": id, "why": why})),
+        }
+    }
+    let mut take = Vec::new();
+    for id in once_each(&named) {
         match current.group(id) {
             None => skipped.push(
                 json!({"id": id, "why": "no such group in the newest reading; call memory_list"}),

@@ -46,13 +46,16 @@ pub struct Machine {
 impl Machine {
     pub fn read(&mut self) -> Result<Reading> {
         if let Some(path) = fixture() {
-            let reading = read_fixture(&path)?;
+            let mut reading = read_fixture(&path)?;
+            mark_gone(&mut reading.processes);
             self.fixture_bundles = reading.bundle_ids.clone();
             return Ok(reading);
         }
         #[cfg(target_os = "macos")]
         {
-            Ok(mac::read(&mut self.known))
+            let mut reading = mac::read(&mut self.known);
+            mark_gone(&mut reading.processes);
+            Ok(reading)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -82,16 +85,42 @@ impl Machine {
 /// The processes now, for a stop's checks: the machine's, or the fixture's.
 pub fn processes() -> Result<Vec<Proc>> {
     if let Some(path) = fixture() {
-        return Ok(read_fixture(&path)?.processes);
+        let mut procs = read_fixture(&path)?.processes;
+        mark_gone(&mut procs);
+        return Ok(procs);
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(mac::read(&mut Default::default()).processes)
+        let mut procs = mac::read(&mut Default::default()).processes;
+        mark_gone(&mut procs);
+        Ok(procs)
     }
     #[cfg(not(target_os = "macos"))]
     {
         Err(UNSUPPORTED.into())
     }
+}
+
+/// Marks each process of the user's that launchd holds whose working folder, or its script's
+/// folder, no longer exists (`Proc::gone`), from the disk now: a deleted folder can come back by
+/// name, so it is never kept from one reading to the next.
+fn mark_gone(procs: &mut [Proc]) {
+    for proc in procs.iter_mut().filter(|proc| proc.mine && proc.ppid <= 1) {
+        proc.gone = folder_gone(proc);
+    }
+}
+
+fn folder_gone(proc: &Proc) -> bool {
+    let missing = |path: &Path| {
+        path.is_absolute()
+            && std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    proc.cwd.as_deref().is_some_and(missing)
+        || super::groups::script_path(proc)
+            .as_deref()
+            .and_then(Path::parent)
+            .is_some_and(missing)
 }
 
 /// `pid` as `kill` takes it, if it names one process: 0 names the caller's process group, and an
@@ -451,5 +480,32 @@ mod tests {
         .unwrap();
         assert_eq!(started_in(Some(&file), 4_294_967_295), None);
         assert_eq!(started_in(Some(&file), 0), None);
+    }
+    #[test]
+    fn a_process_launchd_holds_is_gone_once_its_folder_or_its_scripts_folder_is_deleted() {
+        use crate::memory::groups::tests::proc;
+        let folder = tempfile::tempdir().unwrap();
+        let here = folder.path().join("work");
+        std::fs::create_dir(&here).unwrap();
+        let here = here.to_str().unwrap();
+        let script = format!("{here}/stand-in");
+        let mut procs = vec![
+            proc(10, 1, &["/bin/sleep", "600"], here),
+            proc(11, 1, &["/bin/sh", &script, "store"], "/"),
+            // A login daemon working in `/`, and a shell given a command, not a script.
+            proc(12, 1, &["/usr/local/bin/syncd"], "/"),
+            proc(13, 1, &["/bin/sh", "-c", "sleep 600"], "/"),
+            // Not launchd's: a terminal's shell still holds it.
+            proc(14, 20, &["/bin/sleep", "600"], here),
+        ];
+        mark_gone(&mut procs);
+        assert!(procs.iter().all(|proc| !proc.gone), "{procs:?}");
+        std::fs::remove_dir(here).unwrap();
+        mark_gone(&mut procs);
+        let gone: Vec<u32> = (procs.iter())
+            .filter(|proc| proc.gone)
+            .map(|proc| proc.pid)
+            .collect();
+        assert_eq!(gone, [10, 11]);
     }
 }

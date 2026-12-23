@@ -192,6 +192,37 @@ describe("the Memory tab", () => {
     expect(SUGGESTED).toContain("What's using memory?");
   });
 
+  it("the agent's memory card names a group by a process in it, such as one holding a folder", async () => {
+    const script = group("other:25854:1798040000", "sh", 2e6, "can_be_stopped", { kind: "other", processes: [{ pid: 25854, name: "sh", footprint: 2e6, cpu_percent: 0 }, { pid: 25900, name: "sleep", footprint: 1e5, cpu_percent: 0 }] });
+    const { fake, actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, script] }));
+    fake.chat = {
+      format: 1,
+      chat_id: "0123456789abcdef0123456789abcdef",
+      ai: "devin",
+      model: null,
+      effort: null,
+      context_budget: null,
+      next: { ai: "devin" },
+      level: "auto",
+      chat: {
+        format: 1,
+        id: "0123456789abcdef0123456789abcdef",
+        status: "idle",
+        items: [{ kind: "proposal", id: "p1", title: "Stop what holds the target", body: "A script.", target: `memory:${JSON.stringify(["pid:25854", "pid:25900", "pid:7", cargo.id])}` }],
+        queue: [],
+        queue_held: false,
+        context: null,
+      },
+    };
+    const { container } = renderWithFakeHost({ actions });
+    const card = await within(container).findByRole("region", { name: "Stop what holds the target" });
+    await waitFor(() => expect(card.querySelectorAll(".t-proposal-items li")).toHaveLength(2));
+    expect(card).toHaveTextContent("sh in ~/repos/app");
+    expect(card).toHaveTextContent("1 no longer running or not stoppable");
+    fireEvent.click(within(card).getByRole("button", { name: "Stop these" }));
+    await waitFor(() => expect(fake.stopped).toEqual([[script.id, cargo.id]]));
+  });
+
   it("puts a dot on the Memory tab while pressure is a warning or critical", async () => {
     const { fake, actions } = trubbish(memoryOf({ pressure: "normal" }));
     const { host, container } = renderWithFakeHost({ actions });

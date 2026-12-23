@@ -6,7 +6,7 @@ import { size } from "./format";
 import { offered } from "./Items";
 import { fromHome, middleTruncate } from "./paths";
 import type { MemoryGroup } from "./memoryTypes";
-import { MAX_CLEAN, proposedGroups, proposedIds, stoppedIds, stopRuns, type PageStore } from "./store";
+import { MAX_CLEAN, proposedGroup, proposedGroups, proposedIds, stoppedIds, stopRuns, type PageStore } from "./store";
 
 /** The chat before the first message: empty, its composer starting one. */
 const NONE: ChatState = { format: 1, id: "", status: "idle", items: [], queue: [], queue_held: false, context: null };
@@ -311,20 +311,24 @@ function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
   );
 }
 
-/** The agent's suggestion to free memory: the groups it names, each with where it works and its
- * memory, up to three and then a count; and Stop these, which asks Prompting Time to confirm
- * stopping, or quitting, exactly those groups. A group that ended, or that Trubbish never stops,
+/** The agent's suggestion to free memory: the groups it names, by ID or by a process in one, each
+ * with where it works and its memory, up to three and then a count; and Stop these, which asks
+ * Prompting Time to confirm stopping, or quitting, exactly those groups. A group that ended, or that Trubbish never stops,
  * is said so and left out. */
 function MemoryProposal(props: { store: PageStore; proposal: ChatProposal }) {
   const ids = () => proposedGroups(props.proposal.target) ?? [];
-  const found = () => {
+  /** Each ID's group, if it still runs and may be stopped. */
+  const named = () => {
     const memory = props.store.state.memory;
     const stopped = stoppedIds(memory?.stopping ?? null);
-    return ids()
-      .map((id) => memory?.groups.find((group) => group.id === id))
-      .filter((group): group is MemoryGroup => group !== undefined && group.verdict.is !== "never" && !stopped.includes(group.id));
+    return ids().map((id) => {
+      const group = proposedGroup(memory?.groups ?? [], id);
+      return group !== undefined && group.verdict.is !== "never" && !stopped.includes(group.id) ? group : undefined;
+    });
   };
-  const missing = () => ids().length - found().length;
+  /** Each group once, though two of its processes, or its ID and a process, name it. */
+  const found = () => named().filter((group, at, all): group is MemoryGroup => group !== undefined && all.indexOf(group) === at);
+  const missing = () => named().filter((group) => group === undefined).length;
   const busy = () => stopRuns(props.store.state.memory?.stopping ?? null) || props.store.state.memoryAction?.state === "running";
   return (
     <section class="t-proposal" aria-label={props.proposal.title}>

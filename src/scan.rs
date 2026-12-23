@@ -1082,15 +1082,137 @@ pub fn newest_judged(state: &Path, home: &Path) -> Result<Option<Scan>> {
         return Ok(None);
     };
     let keep = crate::keep::load(state, home, &crate::keep::shared_file(home))?;
+    judge(&mut scan, &keep);
+    Ok(Some(scan))
+}
+
+/// Judges every item of `scan` again from its checks, with the Keep list `keep`.
+fn judge(scan: &mut Scan, keep: &Keep) {
     for item in &mut scan.items {
         if let Some(kind) = kinds::by_id(&item.kind) {
             let kept = keep.why(&item.id);
             checks::judge_item(item, &kind.if_unused, kept, scan.recent_hours);
-            checks::judge_parts(item, &kind.if_unused, &keep, scan.recent_hours);
+            checks::judge_parts(item, &kind.if_unused, keep, scan.recent_hours);
         }
     }
     checks::judge_nested(&mut scan.items);
-    Ok(Some(scan))
+}
+
+/// The folder `id` names in `scan`, an item or a folder judged in one (`Item::parts`): its item's
+/// index, the item's kind, and what its checks look at, in the project the scan found the item in.
+/// Docker's items hold no folder.
+pub fn checked_at(scan: &Scan, id: &str) -> Result<(usize, &'static Kind, Target)> {
+    let at = (scan.items.iter())
+        .position(|item| item.id == id)
+        .or_else(|| (scan.items.iter()).position(|item| part_of(item, id).is_some()))
+        .ok_or_else(|| {
+            format!(
+                "{id} isn't an item in Trubbish's newest scan, nor a folder judged in one; \
+                 list_items and item_tree name them"
+            )
+        })?;
+    let item = &scan.items[at];
+    if !item.id.starts_with('/') {
+        return Err(format!(
+            "{id} is Docker's, which only a scan checks again; call scan_now"
+        ));
+    }
+    let kind = kinds::by_id(&item.kind)
+        .ok_or_else(|| format!("{id} is of a kind this Trubbish doesn't know; scan again"))?;
+    let target = Target::Path {
+        path: PathBuf::from(id),
+        project: project_of(scan, Path::new(&item.id)),
+        main_checkout: id == item.id && matches!(kind.matches, kinds::Match::GitClone),
+    };
+    Ok((at, kind, target))
+}
+
+/// The project of the item at `path`, as `kinds::recognize` found it: the checkout above it, which
+/// is always an item, else the folder holding it.
+fn project_of(scan: &Scan, path: &Path) -> PathBuf {
+    let checkout = |folder: &Path| {
+        (scan.items.iter()).any(|item| {
+            Path::new(&item.id) == folder
+                && kinds::by_id(&item.kind).is_some_and(|kind| kind.is_checkout())
+        })
+    };
+    (path.ancestors().skip(1))
+        .find(|folder| checkout(folder))
+        .or(path.parent())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+/// Runs again, against `machine` now, the checks of the item of `scan` that is, or holds, the folder
+/// `id` names, and of every folder judged in that item, keeping what a clean refuses of each
+/// (`checks::UNOFFERED`), which the machine doesn't change; then judges `scan` again with `keep`.
+/// Nothing is walked or measured again, so a recent write counts from the scan's last write.
+pub fn recheck_in(scan: &mut Scan, id: &str, machine: &Machine, keep: &Keep) -> Result<()> {
+    let (at, kind, _) = checked_at(scan, id)?;
+    let path = PathBuf::from(&scan.items[at].id);
+    let project = project_of(scan, &path);
+    let target = Target::Path {
+        path: path.clone(),
+        project: project.clone(),
+        main_checkout: matches!(kind.matches, kinds::Match::GitClone),
+    };
+    let refused = |checks: &[CheckResult]| -> Vec<CheckResult> {
+        (checks.iter())
+            .filter(|check| check.check == checks::UNOFFERED)
+            .cloned()
+            .collect()
+    };
+    let item = &mut scan.items[at];
+    let mut checked = checks::run(kind, &target, item.modified, machine);
+    checked.extend(refused(&item.checks));
+    item.checks = checked;
+    for part in &mut item.parts {
+        let target = Target::Path {
+            path: path.join(&part.path),
+            project: project.clone(),
+            main_checkout: false,
+        };
+        let mut in_use: Vec<CheckResult> = checks::run(kind, &target, part.modified, machine)
+            .into_iter()
+            .filter(|check| check.in_use)
+            .collect();
+        in_use.extend(refused(&part.in_use));
+        part.in_use = in_use;
+    }
+    judge(scan, keep);
+    Ok(())
+}
+
+/// `recheck`: `recheck_in` on the newest scan with the machine now, saved in place in that scan's
+/// file, as a clean's `drop_removed` is, rather than scanning again. Returns the scan.
+///
+/// It takes no lock: a clean finishing at the same moment rewrites the same file, and one of the
+/// two writes is lost until the next scan. The agent rechecks and cleans one after the other; if a
+/// lost write is ever seen, take a lock both hold.
+pub fn recheck(state: &Path, home: &Path, id: &str) -> Result<Scan> {
+    let (file, mut scan) = newest_file(state)?
+        .ok_or_else(|| "Trubbish hasn't scanned yet; call scan_now".to_string())?;
+    let keep = crate::keep::load(state, home, &crate::keep::shared_file(home))?;
+    let (_, kind, _) = checked_at(&scan, id)?;
+    let disk = crate::disk::choose(home)?;
+    let needs_docker =
+        (kind.checks.iter()).any(|check| matches!(check, checks::Check::ContainerUses));
+    let machine = Machine {
+        disk: disk.as_ref(),
+        holders: disk.holders(),
+        docker: if needs_docker {
+            disk.docker()
+        } else {
+            Ok(None)
+        },
+        now: Timestamp::now().as_second(),
+        recent_hours: scan.recent_hours,
+    };
+    recheck_in(&mut scan, id, &machine, &keep)?;
+    let text = serde_json::to_string(&scan).expect("a scan is JSON");
+    state::write_atomic(&file, &text)
+        .map_err(|error| format!("can't write {}: {error}", file.display()))?;
+    Ok(scan)
 }
 
 #[cfg(test)]
@@ -1479,6 +1601,62 @@ mod tests {
         );
         assert_eq!(target.written_recently, None);
         assert!(crate::clean::old_files_offered(&scan, &target.id).is_none());
+    }
+
+    /// Once the cargo in the project ends, a recheck runs the target's checks and its folders'
+    /// again without scanning: the target becomes Check first, written recently, with its old files
+    /// offered; `holding` names the cargo while it runs.
+    #[test]
+    fn a_recheck_judges_an_item_again_from_the_processes_now() {
+        let cargo = json!([{"pid": 7, "name": "cargo", "cwd": "/home/app/crates/x", "files": []}]);
+        let busy = build_output("app", cargo);
+        let mut scan = scan(&busy, &[PathBuf::from("/home")], 100 * MIB);
+        let id = scan.items[0].id.clone();
+        assert!(matches!(scan.items[0].verdict, Verdict::InUse { .. }));
+        let recent_hours = scan.recent_hours;
+        fn machine(disk: &Fake, recent_hours: u32) -> Machine<'_> {
+            Machine {
+                disk,
+                holders: disk.holders(),
+                docker: Ok(None),
+                now: Timestamp::now().as_second(),
+                recent_hours,
+            }
+        }
+        let (_, kind, target) = checked_at(&scan, &id).unwrap();
+        let held = checks::holding(kind, &target, &busy.holders().unwrap()).unwrap();
+        assert_eq!(
+            held.iter().map(|holder| holder.pid).collect::<Vec<_>>(),
+            [7]
+        );
+
+        let ended = build_output("app", json!([]));
+        let release = format!("{id}/release");
+        recheck_in(
+            &mut scan,
+            &release,
+            &machine(&ended, recent_hours),
+            &Keep::default(),
+        )
+        .unwrap();
+        let target = &scan.items[0];
+        assert_eq!(target.verdict, Verdict::CheckFirst, "{target:?}");
+        assert!(target.written_recently.is_some());
+        assert!(crate::clean::old_files_offered(&scan, &id).is_some());
+        assert_eq!(
+            part_of(target, &release).unwrap().verdict,
+            Verdict::CanBeDeleted
+        );
+        assert!(
+            checked_at(&scan, "docker:volume:db").is_err()
+                && recheck_in(
+                    &mut scan,
+                    "/home/nowhere",
+                    &machine(&ended, recent_hours),
+                    &Keep::default()
+                )
+                .is_err()
+        );
     }
 
     /// A process holding a file in `release`, working outside the project, holds only `release`.

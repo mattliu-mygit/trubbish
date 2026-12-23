@@ -79,7 +79,8 @@ Every product moves to the same eevee commit and Ditto version in one pass.
   `~/.config/trubbish/keep`, whose line format README.md gives).
 - `src/scan.rs`: walks the home folder and the temporary folder, counts hard links once, folds items
   under the size floor into their folder, recognizes and checks items, and saves
-  `scans/<time>.json` in the state folder. `src/scan_progress.rs`: what a running scan has counted,
+  `scans/<time>.json` in the state folder; `recheck` runs one item's checks again into the newest
+  scan's file, as `drop_removed` rewrites it. `src/scan_progress.rs`: what a running scan has counted,
   its steps, the disk map so far (at most 150 tiles), and the last 50 lines of its log,
   `scan-progress.json`, written at most once a second, which `scan-progress` prints for the page.
 - `src/history.rs`: `scans/history.jsonl`, pruning after each scan, each item's size a day
@@ -100,7 +101,8 @@ Every product moves to the same eevee commit and Ditto version in one pass.
   Never); `sample.rs`, a thread of `trubbish run`, samples every 10 s into `memory/now.json` and
   `ring.rs`'s `memory/samples.jsonl` (24 h, at most 1 MiB), and carries out the agent's
   `memory_stop`; `stop.rs` is `memory-stop --print`/`--expect` and the agent's `memory_stop`, which
-  asks `trubbish run` through `memory/agent-stop.json`; `mod.rs` the `memory` action. `status.rs`
+  asks `trubbish run` through `memory/agent-stop.json`, either taking `pid:<pid>` for the group a
+  process is in; `mod.rs` the `memory` action. `status.rs`
   adds the memory item beside the low-disk one.
 - `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
   default), and `scan-now`; `src/status.rs`: status format 2
@@ -140,7 +142,9 @@ Every product moves to the same eevee commit and Ditto version in one pass.
   shell. Keep every new path that could delete behind one of these two, and never widen what
   `agent_clean::may` allows without Matt's decision.
 - **Only a confirmed `memory-stop`, or the agent's stop of Can be stopped groups, signals a
-  process.** Matt decided on 2026-12-23 that the chat's agent may stop leftovers by itself. Nothing
+  process.** Matt decided on 2026-12-23 that the chat's agent may stop leftovers by itself, and
+  that a process launchd holds whose folder (or its script's) was deleted, idle 10 minutes, is one,
+  stopped by `pid:<pid>` however small. Nothing
   in Trubbish sends a signal or quits an app except `memory/stop.rs`, on two paths: the
   `memory-stop` action after Prompting Time's confirmation (`--print`, then `--expect
   <fingerprint>`, refused from a process the agent started), and the agent's `memory_stop` tool,

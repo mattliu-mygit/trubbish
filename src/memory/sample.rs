@@ -62,6 +62,9 @@ pub struct Sampler {
     before: HashMap<String, (MemoryVerdict, f64)>,
     /// How many samples in a row, none a baseline, have rated each group Can be stopped.
     stoppable: HashMap<String, u32>,
+    /// Each process's group's ID at the last sample, by the process's ID, every process of the
+    /// user's however small: what the agent's `memory_stop` of `pid:<pid>` names.
+    members: HashMap<u32, String>,
 }
 
 impl Sampler {
@@ -77,7 +80,13 @@ impl Sampler {
             last_at: None,
             before: HashMap::new(),
             stoppable: HashMap::new(),
+            members: HashMap::new(),
         }
+    }
+
+    /// The ID of the group process `pid` was in at the last sample.
+    pub fn group_of(&self, pid: u32) -> Option<String> {
+        self.members.get(&pid).cloned()
     }
 
     /// Whether the agent's `memory_stop` may stop group `id`: the last `STOPPABLE_IN_A_ROW`
@@ -143,7 +152,9 @@ impl Sampler {
             _ => Some(self.elevated_since.unwrap_or(now)),
         };
 
-        let mut tracked: Vec<Tracked> = groups::group(procs)
+        let grouped = groups::group(procs);
+        self.members = groups::ids(&grouped, procs);
+        let mut tracked: Vec<Tracked> = grouped
             .iter()
             .map(|group| {
                 let at = Sample {
@@ -264,10 +275,7 @@ impl Sampler {
         } = *at;
         let procs = &reading.processes;
         let root = group.root.map(|at| &procs[at]);
-        let id = match (group.kind, root) {
-            (MemoryKind::System, _) | (_, None) => "system".to_string(),
-            (kind, Some(root)) => format!("{}:{}:{}", kind_word(kind), root.pid, root.start),
-        };
+        let id = groups::id(group, procs);
         let (label, place) = groups::label(group, procs, &self.home);
         let (label, place) = (super::cap(label), place.map(super::cap));
         let footprint = group.members.iter().map(|&at| procs[at].footprint).sum();
@@ -298,6 +306,7 @@ impl Sampler {
             protected: verdict::protected(group, procs, by_pid, self.me),
             left_behind: moved && origin.is_some() && !agent_runs,
             from_launchd: moved && origin.is_none(),
+            abandoned: moved && root.is_some_and(|root| root.gone) && !agent_runs,
             origin,
             cpu_percent: cpu,
             idle_seconds,
@@ -418,7 +427,13 @@ fn run(state: &Path, home: PathBuf) {
             if let Some(ask) = stop::take(state) {
                 let answer =
                     sample(state, &mut machine, &mut sampler, &mut said).and_then(|current| {
-                        stop::for_agent(state, &current, |id| sampler.may_stop(id), &ask.ids)
+                        stop::for_agent(
+                            state,
+                            &current,
+                            |id| sampler.may_stop(id),
+                            |pid| sampler.group_of(pid),
+                            &ask.ids,
+                        )
                     });
                 stop::answer(state, &ask, answer);
             }
@@ -637,6 +652,57 @@ mod tests {
                 "{group:?}"
             );
         }
+    }
+
+    #[test]
+    fn what_launchd_holds_whose_folder_was_deleted_is_a_leftover_and_a_login_daemon_is_not() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        // A test's stand-in script, left looping on `sleep` once its test and temporary folder
+        // ended; launchd was its parent from the first sample.
+        let mut script = proc(
+            70,
+            1,
+            &["/bin/sh", "/tmp/.tmpQ0/stand-in", "store", "build"],
+            "/home/me/repos/app/crates/server",
+        );
+        script.gone = true;
+        let sleep = proc(
+            71,
+            70,
+            &["/bin/sleep", "0.05"],
+            "/home/me/repos/app/crates/server",
+        );
+        let daemon = proc(
+            60,
+            1,
+            &[
+                "/opt/homebrew/bin/node",
+                "/home/me/.local/share/sync/daemon.js",
+            ],
+            "/",
+        );
+        let first = sampler.step(
+            &reading(vec![script.clone(), sleep.clone(), daemon.clone()]),
+            START * 1000,
+            |_| None,
+        );
+        assert_eq!(group(&first, "sh").verdict.is, StopVerdict::CheckFirst);
+        assert_eq!(sampler.group_of(71).as_deref(), Some("other:70:700"));
+        let later = every_10_s(&mut sampler, &[script, sleep, daemon], 10, 3600);
+        let left = group(&later, "sh");
+        assert_eq!(left.id, "other:70:700");
+        assert_eq!(left.verdict.is, StopVerdict::CanBeStopped, "{left:?}");
+        assert_eq!(
+            left.verdict.reasons,
+            ["its folder was deleted and whatever started it has exited; idle 1 h"]
+        );
+        assert!(sampler.may_stop("other:70:700"));
+        let daemon = group(&later, "daemon");
+        assert_eq!(daemon.verdict.is, StopVerdict::CheckFirst, "{daemon:?}");
+        assert!(
+            daemon.verdict.reasons[0].ends_with("launchd started it, not a terminal or an agent"),
+            "{daemon:?}"
+        );
     }
 
     #[test]

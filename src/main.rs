@@ -73,6 +73,13 @@ enum Command {
         /// The item's path or Docker ID.
         item: String,
     },
+    /// Runs the in-use checks of one item of the newest scan again now, or of the item holding a
+    /// folder judged in one, saves the verdicts in that scan without scanning again, and prints
+    /// the folder's verdict before and now as JSON.
+    Recheck {
+        /// The item's path, or a folder's in it.
+        item: String,
+    },
     /// Puts a path or Docker item on the Keep list, so Trubbish never offers it.
     Keep {
         path: String,
@@ -98,7 +105,7 @@ enum Command {
     /// Stops the groups named, after Prompting Time's confirmation: `--print` saves the request
     /// and prints its fingerprint, `--expect <fingerprint>` stops them.
     MemoryStop {
-        /// Each group's ID, from `memory`.
+        /// Each group's ID, from `memory`, or `pid:<pid>` for the group a process is in.
         #[arg(required = true)]
         groups: Vec<String>,
         #[command(flatten)]
@@ -291,6 +298,7 @@ fn main() -> ExitCode {
         }),
         Command::Explain { item } => explain(&item).map(|text| print!("{text}")),
         Command::ItemTree { item } => item_tree(&item),
+        Command::Recheck { item } => tools::rechecked(&item).map(|out| println!("{out}")),
         Command::Keep { path, why } => state::dir().and_then(|state| {
             let home = run::home()?;
             println!("{}", keep::add(&state, &home, &path, &why)?);

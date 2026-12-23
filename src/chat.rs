@@ -28,7 +28,9 @@
 //! It is told not to delete with its shell. Asked about memory, it answers from `memory_list` in
 //! the same two groups, stops the leftovers rated Can be stopped itself with `memory_stop`, which
 //! Matt decided on 2026-12-23 it may, and proposes the rest on a card with target
-//! `memory:[<group IDs>]`, which runs the `memory-stop` action Matt confirms. Check first items it
+//! `memory:[<group IDs>]`, which runs the `memory-stop` action Matt confirms. When a process holds
+//! an item it would clean, it asks `holders`, stops or proposes those processes the same way by
+//! `pid:<pid>`, then `recheck`s the item and cleans it by the new verdict. Check first items it
 //! suggests with `propose`, whose card's Clean these runs the `clean` action Matt confirms, and
 //! whose Add to selection checks them on the page. `clean --expect` and `memory-stop --expect`
 //! refuse a process the agent started (`eevee_os::agent::started_by_agent`).
@@ -75,8 +77,9 @@ Your tools: `list_items` lists what the newest scan found, each item with its ve
 deleted, Check first, In use, Kept) and `may`, what a clean may do with it, and says how old the \
 scan is. `item_tree` shows the folders inside one item, each judged on its own. \
 `age_breakdown` says how much of a folder was last written under a day, 1 to 3, 3 to 7, 7 to \
-30, and over 30 days ago. `explain` says why for one item. `free_space` reads the free space \
-now. `history` shows growth over 30 days. `scan_now` starts a scan and `scan_progress` waits for \
+30, and over 30 days ago. `explain` says why for one item. `holders` names the processes that \
+hold one item now, and `recheck` runs its checks again without a scan. `free_space` reads the \
+free space now. `history` shows growth over 30 days. `scan_now` starts a scan and `scan_progress` waits for \
 it. `filter_view` switches the page's list. `keep` puts something on the Keep list. `clean` \
 deletes. Read-only commands such as `du`, `ls`, `stat`, `df`, `ps`, `lsof`, `git status`, and \
 `docker system df` run without asking. Never run `sleep` or any other command to wait: \
@@ -135,8 +138,20 @@ such as `select:[\"/Users/me/.codex/sessions/2025/01\",\"/Users/me/repos/app-mer
 for the group, not one per item. Its Clean these asks the user to confirm them in Prompting Time, \
 which moves them to the Trash or saves a worktree's work first; Add to selection checks them in \
 the page's list. In use and Kept items (`may` null) have no checkbox on the page and no card \
-cleans them: never tell the user to check or select one. Say why it is in use (`explain`) and \
-what would free it, such as quitting the program that holds it, then `scan_now`.
+cleans them: never tell the user to check or select one. Say why it is in use (`explain`).
+
+When a process holds an item, such as a script left running in its project, free the item \
+yourself:
+1. Call `holders` with the item's ID: each process holding it, with its group's verdict and `may`.
+2. Stop each one whose `may` is memory_stop yourself with `memory_stop`, giving its `stop_id`, \
+such as `pid:25854`, without asking. Put the ones whose `may` is propose on one card with \
+`propose`, target `memory:` followed by a JSON array of their `stop_id`s, such as \
+`memory:[\"pid:25854\"]`, and point at its Stop these. One whose `may` is null is never stopped: \
+say what it is.
+3. Once they stopped, call `recheck` with the item's ID, and clean it, or its old files, by the \
+verdict `recheck` returns, as above.
+Never tell the user to run a command in a terminal, such as `kill` or `cargo clean`, and never \
+offer a full scan where `recheck` will do.
 
 When the user asks about memory or slowness (\"What's using memory?\", \"Why is my Mac slow?\", \
 \"Free some memory\"):
@@ -1330,6 +1345,13 @@ mod tests {
             "stop the Safe group yourself with `memory_stop`",
             "**Pressure** before → after",
             "never run `kill`",
+            // A process holding an item: holders, stop or propose by pid, recheck, clean.
+            "Call `holders` with the item's ID",
+            "giving its `stop_id`",
+            "`memory:[\"pid:25854\"]`",
+            "call `recheck` with the item's ID",
+            "Never tell the user to run a command in a terminal",
+            "never offer a full scan where `recheck` will do",
         ] {
             assert!(
                 INSTRUCTIONS.contains(rule),

@@ -3,9 +3,13 @@
 //! - **Can be stopped**, leftovers: a build or server left behind (Trubbish saw what started it,
 //!   then saw launchd take its first process when that ended) that used under 1% CPU for 10
 //!   minutes; a build from an agent session whose agent no longer runs; a server whose parent
-//!   lives idle for more than an hour. The agent's `memory_stop` stops these itself.
+//!   lives idle for more than an hour; and a build, server, or other process of the user's that
+//!   launchd holds, whose folder (where it works, or its script's) was deleted, idle 10 minutes,
+//!   whether or not Trubbish saw it reparented, such as a test's stand-in script looping on
+//!   `sleep` after its test and temporary folder ended. The agent's `memory_stop` stops these
+//!   itself.
 //! - **Check first**: apps, agent sessions, builds using CPU, what launchd started (a login
-//!   item: Trubbish never saw another parent), a build an agent backgrounded while that agent
+//!   item: Trubbish never saw another parent) whose folder still exists, a build an agent backgrounded while that agent
 //!   runs, Docker's VM, anything else of the user's. Only a `memory-stop` Matt confirms stops one.
 //! - **Never**: the system's and other users' processes, Prompting Time, Trubbish, the chat's own
 //!   agent session, and anything Prompting Time or Trubbish started.
@@ -16,8 +20,19 @@ use super::groups::{self, Group};
 use super::{Origin, Proc, duration_words};
 use crate::page_types::{MemoryKind, MemoryVerdict, StopHow, StopVerdict};
 
-/// How long a left-behind build or server must use under 1% CPU to be a leftover.
+/// How long a left-behind build or server, or a process whose folder was deleted, must use under
+/// 1% CPU to be a leftover.
 pub const LEFT_IDLE: i64 = 10 * 60;
+
+/// `LEFT_IDLE`; a debug build takes it from `TRUBBISH_TEST_LEFT_IDLE_SECONDS` instead, so a
+/// black-box test needn't wait 10 minutes.
+fn left_idle() -> i64 {
+    let from_test = cfg!(debug_assertions)
+        .then(|| std::env::var("TRUBBISH_TEST_LEFT_IDLE_SECONDS").ok())
+        .flatten()
+        .and_then(|seconds| seconds.parse().ok());
+    from_test.unwrap_or(LEFT_IDLE)
+}
 /// How long a server must use under 1% CPU to be a leftover, its parent alive or not.
 pub const SERVER_IDLE: i64 = 60 * 60;
 /// Under this much CPU, 100 a core, a group is idle.
@@ -34,6 +49,10 @@ pub struct Facts<'a> {
     /// launchd has been its first process's parent since Trubbish first saw it, such as a login
     /// item's: nothing that started it ended.
     pub from_launchd: bool,
+    /// launchd holds its first process, and the folder it works in or its script's folder no
+    /// longer exists (`Proc::gone`): what started it ended, wherever it ran from, unless it was an
+    /// agent that still runs.
+    pub abandoned: bool,
     /// What its first process was started under while that lived.
     pub origin: Option<&'a Origin>,
     pub cpu_percent: f64,
@@ -56,6 +75,16 @@ pub fn judge(facts: &Facts) -> MemoryVerdict {
             StopVerdict::Never,
             vec!["macOS's own, or another user's".into()],
         ),
+        MemoryKind::Build | MemoryKind::Server | MemoryKind::Other
+            if facts.abandoned && idle && facts.idle_seconds >= left_idle() =>
+        {
+            verdict(
+                StopVerdict::CanBeStopped,
+                vec![format!(
+                    "its folder was deleted and whatever started it has exited; {activity}"
+                )],
+            )
+        }
         MemoryKind::Build | MemoryKind::Server if facts.from_launchd => verdict(
             StopVerdict::CheckFirst,
             vec![format!(
@@ -78,7 +107,7 @@ pub fn judge(facts: &Facts) -> MemoryVerdict {
                 Some(Origin::From(what)) => format!("{what}, which started it, is gone"),
                 None => "its terminal is gone".into(),
             };
-            if idle && facts.idle_seconds >= LEFT_IDLE {
+            if idle && facts.idle_seconds >= left_idle() {
                 verdict(
                     StopVerdict::CanBeStopped,
                     vec![format!("{activity}, {gone}")],
@@ -192,6 +221,7 @@ mod tests {
             protected: None,
             left_behind: false,
             from_launchd: false,
+            abandoned: false,
             origin: None,
             cpu_percent: 0.0,
             idle_seconds: 0,
@@ -255,6 +285,49 @@ mod tests {
             ..facts(MemoryKind::Build)
         };
         assert_eq!(is(&alive), StopVerdict::CheckFirst);
+    }
+
+    #[test]
+    fn what_launchd_holds_whose_folder_was_deleted_is_a_leftover_once_idle_10_minutes() {
+        let abandoned = |kind| Facts {
+            abandoned: true,
+            from_launchd: true,
+            idle_seconds: 3600,
+            ..facts(kind)
+        };
+        assert_eq!(
+            judge(&abandoned(MemoryKind::Other)),
+            MemoryVerdict {
+                is: StopVerdict::CanBeStopped,
+                reasons: vec![
+                    "its folder was deleted and whatever started it has exited; idle 1 h".into()
+                ]
+            }
+        );
+        for kind in [MemoryKind::Build, MemoryKind::Server] {
+            assert_eq!(is(&abandoned(kind)), StopVerdict::CanBeStopped, "{kind:?}");
+        }
+        // Not idle 10 minutes yet, or busy: launchd started it, as before.
+        let recent = Facts {
+            idle_seconds: 5 * 60,
+            ..abandoned(MemoryKind::Other)
+        };
+        assert_eq!(is(&recent), StopVerdict::CheckFirst);
+        let busy = Facts {
+            cpu_percent: 2.0,
+            ..abandoned(MemoryKind::Build)
+        };
+        assert_eq!(is(&busy), StopVerdict::CheckFirst);
+        // An app, an agent session, or Docker's VM is never a leftover by its folder, and what
+        // is protected never stops.
+        for kind in [MemoryKind::App, MemoryKind::Agent, MemoryKind::Docker] {
+            assert_eq!(is(&abandoned(kind)), StopVerdict::CheckFirst, "{kind:?}");
+        }
+        let protected = Facts {
+            protected: Some("Prompting Time started it".into()),
+            ..abandoned(MemoryKind::Other)
+        };
+        assert_eq!(is(&protected), StopVerdict::Never);
     }
 
     #[test]

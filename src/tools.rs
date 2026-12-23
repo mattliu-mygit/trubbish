@@ -6,7 +6,10 @@
 //! `memory_list` reads what uses memory; `memory_stop`, which Matt decided on 2026-12-23 the
 //! agent may run by itself, stops only groups rated Can be stopped (`memory/stop.rs`), and the
 //! agent proposes the rest with target `memory:<JSON array of group IDs>`, whose card runs
-//! the `memory-stop` action Matt confirms.
+//! the `memory-stop` action Matt confirms. Either takes `pid:<pid>` for the group a process is in,
+//! however small, such as one `holders` names as holding a folder the agent would clean; `recheck`
+//! then runs that folder's checks again into the newest scan, so the agent cleans by the verdict
+//! now without a scan.
 //! `clean`, which Matt decided on 2026-12-23 the agent may run by itself, cleans only build output
 //! and caches whose verdict is Can be deleted, through the running Trubbish's sandboxed remover
 //! (`agent_clean.rs`). Everything else the agent suggests with `propose`, target
@@ -31,8 +34,8 @@ use crate::page_types::{
     AgentView, Item, ItemView, MemoryKind, NodeKind, Scan, StopVerdict, TreeNode, Verdict,
 };
 use crate::{
-    Result, agent_clean, clean, disk, history, keep, kinds, memory, run, scan, scan_progress,
-    state, status,
+    Result, agent_clean, checks, clean, disk, history, keep, kinds, memory, run, scan,
+    scan_progress, state, status,
 };
 
 /// The tool server's name, which names its tools to the agent, such as Claude's
@@ -402,6 +405,108 @@ fn listed(
     }
 }
 
+/// What `scan` says of the folder `id`, an item or a folder judged in one: its verdict in words,
+/// what a clean may do with it, and its old files' offer, as `item_tree` says them.
+fn judged(scan: &Scan, id: &str) -> Option<Value> {
+    let (verdict, cost, kind) = match scan.items.iter().find(|item| item.id == id) {
+        Some(item) => (
+            &item.verdict,
+            clean::recent_cost(&item.verdict, item.written_recently.as_ref(), &item.checks),
+            &item.kind,
+        ),
+        None => {
+            let (item, part) = (scan.items.iter())
+                .find_map(|item| scan::part_of(item, id).map(|part| (item, part)))?;
+            (
+                &part.verdict,
+                clean::recent_cost(&part.verdict, part.written_recently.as_ref(), &part.in_use),
+                &item.kind,
+            )
+        }
+    };
+    Some(json!({
+        "verdict": cost_words(cost).unwrap_or_else(|| words(verdict)),
+        "may": may_clean(id, verdict, Some(kind)),
+        "old_files": old_files(scan, id, kind),
+    }))
+}
+
+/// `recheck`, the tool and the action: runs the checks of one item of the newest scan, or of the
+/// item holding a folder judged in it, again now, saves the verdicts in that scan, and says what
+/// the folder's verdict was and is.
+pub fn rechecked(id: &str) -> std::result::Result<Value, String> {
+    let (state, home) = (state::dir()?, run::home()?);
+    let was = scan::newest_judged(&state, &home)?.and_then(|scan| judged(&scan, id));
+    let scan = scan::recheck(&state, &home, id)?;
+    let mut now = judged(&scan, id).expect("recheck found the folder");
+    now["item"] = json!(id);
+    now["was"] = was.map_or(Value::Null, |was| was["verdict"].clone());
+    Ok(now)
+}
+
+fn recheck(input: &Value) -> std::result::Result<Value, String> {
+    rechecked(input["item"].as_str().unwrap_or_default())
+}
+
+/// The processes that hold one folder of the newest scan now, from its checks run again against
+/// the processes now, each with what its group of processes is and whether it may be stopped.
+fn holders(input: &Value) -> std::result::Result<Value, String> {
+    let id = input["item"].as_str().unwrap_or_default();
+    let (state, home) = (state::dir()?, run::home()?);
+    let scan = newest()?;
+    let (_, kind, target) = scan::checked_at(&scan, id)?;
+    let disk = disk::choose(&home)?;
+    let found = checks::holding(kind, &target, &disk.holders()?)?;
+    // What each one's group is, from the memory reading; on a machine Trubbish reads no memory
+    // of, only what holds the folder.
+    let procs = memory::machine::processes().unwrap_or_default();
+    let group_of = memory::groups::ids(&memory::groups::group(&procs), &procs);
+    let reading = memory::fresh(&state, memory::now());
+    let holders: Vec<Value> = (found.iter())
+        .map(|holder| {
+            let proc = procs.iter().find(|proc| proc.pid == holder.pid);
+            let parent = proc.map(|proc| match procs.iter().find(|up| up.pid == proc.ppid) {
+                _ if proc.ppid <= 1 => "launchd (process 1)".to_string(),
+                Some(up) => format!("{} (process {})", up.name, up.pid),
+                None => format!("process {}", proc.ppid),
+            });
+            let mut out = json!({
+                "pid": holder.pid,
+                "name": holder.name,
+                "how": match &holder.how {
+                    disk::How::WorksIn(cwd) => format!("works in {}", cwd.display()),
+                    disk::How::Holds(file) => format!("holds {}", file.display()),
+                    disk::How::Runs => "runs".to_string(),
+                },
+                "command": proc.map(|proc| memory::cap(proc.args.join(" "))),
+                "cwd": proc.and_then(|proc| proc.cwd.as_ref()).map(|cwd| cwd.display().to_string()),
+                "folder_deleted": proc.map(|proc| proc.gone),
+                "parent": parent,
+                "stop_id": format!("{}{}", memory::stop::PID, holder.pid),
+            });
+            let group = (group_of.get(&holder.pid)).and_then(|id| reading.as_ref().ok()?.group(id));
+            if let Some(tracked) = group {
+                let group = &tracked.group;
+                out["group"] = json!(tracked.named());
+                out["memory"] = json!(status::gib(group.footprint));
+                out["idle"] = json!(memory::duration_words(group.idle_seconds));
+                out["verdict"] = json!(group.verdict.is);
+                out["reasons"] = json!(group.verdict.reasons);
+                out["may"] = json!(stop_may(group.verdict.is));
+            }
+            out
+        })
+        .collect();
+    Ok(json!({
+        "item": id,
+        "holders": holders,
+        "memory_reading": reading.err(),
+        "may_means": "memory_stop: give its stop_id to your memory_stop, which stops its whole \
+            group; propose: put its stop_id on a card with target memory:[…] for the user to \
+            confirm; null: never stopped. Then call recheck on the item.",
+    }))
+}
+
 fn explain(input: &Value) -> std::result::Result<Value, String> {
     crate::explain(input["item"].as_str().unwrap_or_default()).map(Value::String)
 }
@@ -625,11 +730,7 @@ fn memory_list(_: &Value) -> std::result::Result<Value, String> {
                 "verdict": group.verdict.is,
                 "reasons": group.verdict.reasons,
                 "how": group.how,
-                "may": match group.verdict.is {
-                    StopVerdict::CanBeStopped => Some("memory_stop"),
-                    StopVerdict::CheckFirst => Some("propose"),
-                    StopVerdict::Never => None,
-                },
+                "may": stop_may(group.verdict.is),
                 "processes": group.processes.iter().take(5).map(|process| json!({
                     "pid": process.pid, "name": process.name,
                     "footprint": status::gib(process.footprint),
@@ -653,6 +754,15 @@ fn memory_list(_: &Value) -> std::result::Result<Value, String> {
         })),
         "groups": groups,
     }))
+}
+
+/// Who may stop a group rated `is`: the agent's `memory_stop`, the user on a card, or no one.
+fn stop_may(is: StopVerdict) -> Option<&'static str> {
+    match is {
+        StopVerdict::CanBeStopped => Some("memory_stop"),
+        StopVerdict::CheckFirst => Some("propose"),
+        StopVerdict::Never => None,
+    }
 }
 
 fn memory_stop(input: &Value) -> std::result::Result<Value, String> {
@@ -721,6 +831,36 @@ pub fn served() -> Vec<Tool> {
                                "depth": {"type": "integer", "minimum": 1, "maximum": 20}},
                 "required": ["item"], "additionalProperties": false}),
             run: item_tree,
+        },
+        Tool {
+            name: "holders",
+            description: "The processes that hold one item of the newest scan now, or a folder \
+                item_tree judges in one, given its ID or path: its in-use checks run again \
+                against the processes now. Each with its pid, name, how it holds the item (works \
+                in it or its project, holds a file, runs its tool), command, working folder, \
+                whether that folder or its script's was deleted, parent, and its group of \
+                processes: memory, how long idle, verdict (can_be_stopped, check_first, never) \
+                with why, and may: memory_stop (give stop_id, pid:<pid>, to your memory_stop), \
+                propose (put stop_id on a memory:[…] card), or null. Any size of process, \
+                including one memory_list doesn't list. Stops nothing.",
+            input_schema: json!({"type": "object",
+                "properties": {"item": {"type": "string", "minLength": 1}},
+                "required": ["item"], "additionalProperties": false}),
+            run: holders,
+        },
+        Tool {
+            name: "recheck",
+            description: "Runs the in-use checks of one item of the newest scan again now, given \
+                its ID or a folder path item_tree judges in it, with every folder judged in that \
+                item, and saves the new verdicts in the newest scan without scanning again: call \
+                it after a process holding the item stopped, then clean by the new verdict. \
+                Returns the folder's verdict before (was) and now, may (clean, propose, or null), \
+                and old_files as list_items gives them. Sizes and last writes stay the scan's. \
+                Deletes nothing.",
+            input_schema: json!({"type": "object",
+                "properties": {"item": {"type": "string", "minLength": 1}},
+                "required": ["item"], "additionalProperties": false}),
+            run: recheck,
         },
         Tool {
             name: "age_breakdown",
@@ -830,9 +970,11 @@ pub fn served() -> Vec<Tool> {
         },
         Tool {
             name: "memory_stop",
-            description: "Stops groups yourself, given their IDs as memory_list gives them: \
-                only leftovers rated can_be_stopped, such as a build an ended agent session \
-                left running or a dev server idle for hours. Each gets SIGTERM, with every \
+            description: "Stops groups yourself, given their IDs as memory_list gives them, or \
+                as pid:<pid> the group a process is in, any size, such as a stop_id holders \
+                gives: only leftovers rated can_be_stopped, such as a build an ended agent session \
+                left running, a dev server idle for hours, or a script whose folder was deleted \
+                after what started it exited. Each gets SIGTERM, with every \
                 process it started, and SIGKILL after 10 s if it still runs. Trubbish reads \
                 memory again first and stops only groups that reading and the one before rate \
                 can_be_stopped; it checks each again just before (the same process, the same \
@@ -865,6 +1007,8 @@ mod tests {
                 "free_space",
                 "list_items",
                 "item_tree",
+                "holders",
+                "recheck",
                 "age_breakdown",
                 "explain",
                 "filter_view",

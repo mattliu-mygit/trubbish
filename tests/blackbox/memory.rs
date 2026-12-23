@@ -1,6 +1,7 @@
 //! Memory: `trubbish run` samples a fixture's processes (`TRUBBISH_TEST_PROCESSES`), `memory`
 //! prints them by group, `memory-stop` stops what Matt confirmed, and the agent's `memory_stop`
-//! stops only leftovers.
+//! stops only leftovers, also by a process holding a folder (`holders`), which `recheck` then
+//! offers.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -264,6 +265,11 @@ impl Mcp {
                 "TRUBBISH_TEST_PROCESSES={}",
                 trubbish.root.join("processes.json").display()
             ))
+            .arg("--env")
+            .arg(format!(
+                "TRUBBISH_TEST_DISK={}",
+                trubbish.root.join("disk.json").display()
+            ))
             .env("EEVEE_CHAT_ID", "0123456789abcdef0123456789abcdef")
             .env_remove("TRUBBISH_TEST_PROCESSES")
             .stdin(Stdio::piped())
@@ -400,4 +406,201 @@ fn the_agents_memory_stop_takes_trubbish_runs_own_verdicts_not_a_rewritten_now_j
     let stopping = &trubbish.json(&["memory"])["stopping"];
     assert_eq!(stopping["by_agent"], true);
     assert_eq!(stopping["items"][0]["state"], "stopped");
+}
+
+/// Sets `path`'s last write `days` ago.
+fn written_days_ago(path: &std::path::Path, seconds: i64) {
+    let at = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds as u64);
+    (fs::File::options().write(true).open(path))
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// The real case: a test's stand-in script, left looping once its test ended and its temporary
+/// folder was deleted, works in a project and so holds its `target/`. `holders` names it, the
+/// agent stops it by `pid:<pid>` as a leftover, `recheck` turns the target from In use to its old
+/// files offered, and the agent cleans those. A login item holding another project's `target/`
+/// isn't a leftover: the agent's stop skips it, and `memory-stop --print pid:<pid>` asks Matt.
+#[test]
+fn the_agent_stops_a_leftover_holding_a_target_by_its_process_then_rechecks_and_cleans_it() {
+    let trubbish = Trubbish::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let old = now - 60 * 86_400;
+    let app = trubbish.home.join("app");
+    let deps = app.join("target/debug/deps");
+    fs::create_dir_all(deps.join("sub")).unwrap();
+    fs::create_dir_all(app.join("crates/x")).unwrap();
+    fs::create_dir_all(trubbish.home.join("lib")).unwrap();
+    fs::write(app.join("Cargo.toml"), "[package]\n").unwrap();
+    for (name, age) in [("sub/old.rlib", 60 * 86_400), ("new.rlib", 3600)] {
+        fs::write(deps.join(name), "x").unwrap();
+        written_days_ago(&deps.join(name), age);
+    }
+    // The stand-in, a real process, started in a temporary folder its test then deleted.
+    let work = trubbish.root.join("work");
+    fs::create_dir(&work).unwrap();
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    let leftover: u32 = String::from_utf8(out.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let stand_in = work.join("stand-in-eevee-env");
+    fs::remove_dir_all(&work).unwrap();
+    let login_item = left_behind_sleep();
+
+    let file = |path: &str, bytes: u64, mtime: i64| json!({"path": path, "kind": "file", "private": bytes, "blocks": bytes, "mtime": mtime});
+    let folder = |path: &str| json!({"path": path, "kind": "folder"});
+    let entries = json!([
+        folder("~/app"),
+        file("~/app/Cargo.toml", 1, old),
+        folder("~/app/crates"),
+        folder("~/app/target"),
+        folder("~/app/target/debug"),
+        folder("~/app/target/debug/deps"),
+        folder("~/app/target/debug/deps/sub"),
+        file("~/app/target/debug/deps/sub/old.rlib", 3 * GIB, old),
+        file("~/app/target/debug/deps/new.rlib", GIB, now - 3600),
+        folder("~/lib"),
+        file("~/lib/Cargo.toml", 1, old),
+        folder("~/lib/target"),
+        file("~/lib/target/libx.rlib", 2 * GIB, old),
+    ]);
+    let script = json!({"pid": leftover, "name": "sh", "cwd": "~/app/crates/x", "files": []});
+    let syncd = json!({"pid": login_item, "name": "syncd", "cwd": "~/lib", "files": []});
+    trubbish.machine(
+        54 * GIB,
+        entries.clone(),
+        json!({"processes": [script, syncd]}),
+    );
+    trubbish.processes(reading(vec![
+        proc(
+            leftover,
+            1,
+            &[
+                "/bin/sh",
+                stand_in.to_str().unwrap(),
+                "store",
+                "build",
+                "example-org/widgets",
+            ],
+            "~/app/crates/x",
+            2 * MIB,
+        ),
+        proc(login_item, 1, &["/usr/local/bin/syncd"], "~/lib", MIB),
+    ]));
+    let idle_now = std::path::Path::new("0");
+    let _running = trubbish.start_with(&[("TRUBBISH_TEST_LEFT_IDLE_SECONDS", idle_now)]);
+    trubbish.ok(&["scan-now"]);
+    wait_for("the scan", || {
+        !trubbish.scans().is_empty() && !trubbish.state.join("scanning").exists()
+    });
+    // Two memory readings 10 s apart, so the agent may stop what both rate a leftover.
+    let leftover_id = format!("other:{leftover}:1798040000");
+    let started = std::time::Instant::now();
+    let mut first = None;
+    loop {
+        assert!(started.elapsed().as_secs() < 30, "no second reading");
+        if let Some(group) = reading_group(&trubbish, &leftover_id) {
+            let text = fs::read_to_string(trubbish.state.join("memory/now.json")).unwrap();
+            let at = serde_json::from_str::<Value>(&text).unwrap()["sampled_at"].clone();
+            if first.get_or_insert_with(|| at.clone()) != &at {
+                assert_eq!(group["verdict"]["is"], "can_be_stopped", "{group}");
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (target, lib_target) = (trubbish.path("~/app/target"), trubbish.path("~/lib/target"));
+
+    let mut mcp = Mcp::start(&trubbish);
+    let held = mcp.call(1, "holders", json!({"item": target}));
+    let holder = &held["holders"][0];
+    assert_eq!(held["holders"].as_array().unwrap().len(), 1, "{held:#}");
+    assert_eq!(holder["pid"], leftover);
+    assert_eq!(holder["stop_id"], format!("pid:{leftover}"));
+    assert_eq!(holder["folder_deleted"], true, "{held:#}");
+    assert_eq!(holder["parent"], "launchd (process 1)");
+    assert_eq!(holder["group"], "sh in ~/app/crates/x");
+    assert_eq!(holder["may"], "memory_stop", "{held:#}");
+    let why = holder["reasons"][0].as_str().unwrap();
+    assert!(
+        why.starts_with("its folder was deleted and whatever started it has exited; idle "),
+        "{why}"
+    );
+    let login = &mcp.call(2, "holders", json!({"item": lib_target}))["holders"][0];
+    assert_eq!(login["folder_deleted"], false, "{login:#}");
+    assert_eq!(login["verdict"], "check_first", "{login:#}");
+    assert_eq!(login["may"], "propose", "{login:#}");
+
+    let stopped = mcp.call(
+        3,
+        "memory_stop",
+        json!({"groups": [holder["stop_id"], login["stop_id"]]}),
+    );
+    assert_eq!(
+        stopped["stopped"],
+        json!([{"group": "sh in ~/app/crates/x", "footprint": "0.0 GiB"}]),
+        "{stopped}"
+    );
+    let why = stopped["skipped"][0]["why"].as_str().unwrap();
+    assert!(why.contains("only the user can stop it"), "{why}");
+    assert!(!runs(leftover) && runs(login_item));
+    // The process table no longer holds the stand-in.
+    let syncd = json!({"pid": login_item, "name": "syncd", "cwd": "~/lib", "files": []});
+    trubbish.machine(54 * GIB, entries, json!({"processes": [syncd]}));
+
+    let rechecked = mcp.call(4, "recheck", json!({"item": target}));
+    assert!(
+        rechecked["was"]
+            .as_str()
+            .unwrap()
+            .starts_with("In use: sh (process "),
+        "{rechecked:#}"
+    );
+    assert!(
+        rechecked["verdict"]
+            .as_str()
+            .unwrap()
+            .starts_with("Check first · written recently"),
+        "{rechecked:#}"
+    );
+    assert_eq!(rechecked["old_files"]["may"], "clean", "{rechecked:#}");
+    let cleaned = mcp.call(
+        5,
+        "clean",
+        json!({"items": [{"id": target, "how": "old_files"}]}),
+    );
+    assert_eq!(
+        cleaned["removed"],
+        json!([{"id": format!("old-files:{target}"), "frees": "3.0 GiB"}]),
+        "{cleaned:#}"
+    );
+    assert!(!deps.join("sub/old.rlib").exists());
+    assert!(deps.join("new.rlib").exists());
+    drop(mcp);
+
+    // Matt confirms what isn't a leftover: the request names its group by the process.
+    let printed = trubbish.ok(&["memory-stop", &format!("pid:{login_item}"), "--print"]);
+    let text = fs::read_to_string(printed.lines().next().unwrap()).unwrap();
+    // SAFETY: the test's own sleep.
+    unsafe { libc::kill(login_item as i32, libc::SIGKILL) };
+    assert!(
+        text.contains("- Stop syncd in ~/lib (1.0 MiB): Check first, idle "),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "  ID other:{login_item}:1798040000: process {login_item}, started "
+        )),
+        "{text}"
+    );
 }

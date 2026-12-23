@@ -141,6 +141,8 @@ fn the_agent_calls_explain_without_asking() {
             "free_space",
             "list_items",
             "item_tree",
+            "holders",
+            "recheck",
             "age_breakdown",
             "explain",
             "filter_view",

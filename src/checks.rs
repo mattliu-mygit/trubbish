@@ -351,14 +351,9 @@ fn one(check: Check, target: &Target, modified: i64, machine: &Machine) -> Check
                 );
             };
             let found = (machine.holders.as_ref().map_err(Clone::clone))
-                .and_then(|holders| holders.working_in(project));
+                .and_then(|holders| in_project(holders, path, project));
             match found {
                 Ok(found) => {
-                    // A process working in the item itself is the Processes check's.
-                    let found: Vec<Holder> = found
-                        .into_iter()
-                        .filter(|holder| !matches!(&holder.how, How::WorksIn(cwd) if cwd.starts_with(path)))
-                        .collect();
                     if found.is_empty() {
                         result(
                             "project_processes",
@@ -478,6 +473,46 @@ fn one(check: Check, target: &Target, modified: i64, machine: &Machine) -> Check
         Check::ToolLock(tool) => tool_lock(tool, target, machine),
         Check::ContainerUses => containers(target, machine),
     }
+}
+
+/// The processes working in `project` but not in `path`, the item, whose own are the Processes
+/// check's.
+fn in_project(holders: &Holders, path: &Path, project: &Path) -> crate::Result<Vec<Holder>> {
+    Ok(holders
+        .working_in(project)?
+        .into_iter()
+        .filter(|holder| !matches!(&holder.how, How::WorksIn(cwd) if cwd.starts_with(path)))
+        .collect())
+}
+
+/// The processes `kind`'s checks find using `target` now, each once: one working in it or holding
+/// a file in it, one working in its project, and its tool, holding its lock or running. What the
+/// agent's `holders` tool names, so it can stop the leftovers among them.
+pub fn holding(kind: &Kind, target: &Target, holders: &Holders) -> crate::Result<Vec<Holder>> {
+    let Target::Path { path, project, .. } = target else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for check in kind.checks {
+        match check {
+            Check::Processes => found.extend(holders.of(path)?),
+            Check::ProjectProcesses => found.extend(in_project(holders, path, project)?),
+            Check::ToolLock(tool) => {
+                if let Some(lock) = tool.lock {
+                    found.extend(holders.of(&path.join(lock))?);
+                }
+                found.extend(
+                    tool.programs
+                        .iter()
+                        .flat_map(|program| holders.named(program)),
+                );
+            }
+            _ => {}
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|holder| seen.insert(holder.pid));
+    Ok(found)
 }
 
 fn tool_lock(tool: &Tool, target: &Target, machine: &Machine) -> CheckResult {

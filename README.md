@@ -164,7 +164,8 @@ Its tools run without asking: `free_space`, `list_items` (each item with `may`: 
 folders inside one item at any depth, each with its size, last write, verdict, and `may`, as a row
 of the page opens to them), `explain`, `history` (30 days of the disk or one item), `scan_now` and
 `scan_progress`, which waits for the scan, `filter_view`, which switches the page's list to a view,
-`keep`, which puts something on the Keep list, `age_breakdown`, how much of a folder was last
+`keep`, which puts something on the Keep list, `holders`, the processes holding one item now,
+`recheck`, which runs one item's checks again into the newest scan, `age_breakdown`, how much of a folder was last
 written under a day, 1 to 3, 3 to 7, 7 to 30, and over 30 days ago (it stops after 20 s and says
 when its counts are partial), and `clean`, which cleans build output and caches (see Cleaning),
 with `clean_progress` to read how a long one went. Its instructions say to use these rather than
@@ -327,10 +328,13 @@ Each group gets a verdict, in plain words:
 - **Can be stopped**, leftovers: a build or server whose agent session or terminal is gone (Trubbish
   saw what started it, then saw launchd take its first process) that used under 1% CPU for 10
   minutes; a build from an agent session whose agent no longer runs; a dev or language server
-  whose parent lives, idle for more than an hour. Idle time counts only across readings 10 s
-  apart: after a gap, such as the Mac asleep, each group is as idle as before it.
+  whose parent lives, idle for more than an hour; a build, server, or other process of yours that
+  launchd holds, idle 10 minutes, whose working folder or script's folder was deleted, such as a
+  test's stand-in script left looping after its test and temporary folder ended. Idle time counts
+  only across readings 10 s apart: after a gap, such as the Mac asleep, each group is as idle as
+  before it.
 - **Check first**: apps, agent sessions, builds using CPU, what launchd started from the first
-  reading (a login item's), a build an agent backgrounded while that agent runs, Docker's VM,
+  reading whose folder still exists (a login item's), a build an agent backgrounded while that agent runs, Docker's VM,
   anything else of yours.
 - **Never**: the system's and other users' processes, Prompting Time and anything it started,
   Trubbish and the chat's own agent session.
@@ -355,6 +359,13 @@ Two paths stop a process, and nothing else in Trubbish signals one:
 - The agent's `memory_stop` tool, which stops only groups rated Can be stopped and skips the rest
   saying why; it proposes the rest on a card whose target is `memory:` and a JSON array of
   group IDs, which runs `memory-stop` for you to confirm.
+
+Either takes `pid:<pid>` for the group a process is in, however small, which the memory list may
+leave out: `memory-stop` finds it in the processes then, the agent's `memory_stop` in the sampler's
+reading. When a process holds an item the agent would clean, it calls `holders` (each process
+holding the item now, with its group's verdict), stops the leftovers itself or puts the rest on a
+Stop these card, then `recheck`, which runs that item's checks again and saves its new verdict in
+the newest scan without scanning, and cleans it by that verdict.
 
 Both check each group again just before: its first process has the same ID and start time, and its
 verdict in the newest reading is the same; a group that changed is skipped, saying why. The stop's
