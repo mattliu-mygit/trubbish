@@ -962,7 +962,7 @@ describe("the chat", () => {
     expect(said.querySelector("strong")?.textContent).toBe("150 GiB");
     expect(said.querySelector("code")?.textContent).toBe("target");
     expect(said.querySelector("br")).not.toBeNull();
-    expect([...card.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["Rust build output", "nothing uses it"]);
+    expect([...card.querySelectorAll(".pt-markdown li")].map((li) => li.textContent)).toEqual(["Rust build output", "nothing uses it"]);
     // HTML in the agent's words is never markup.
     expect(card.querySelector("b")).toBeNull();
     expect(card.textContent).toContain("See");
@@ -977,7 +977,13 @@ describe("the chat", () => {
     fake.chat = proposing([target, merged, "/home/me/gone"]);
     const { container } = renderWithFakeHost({ actions });
     const card = await within(container).findByRole("region", { name: "Free 153 GiB" });
-    expect(card.textContent).toContain(`Suggested: ${target} 150 GiB · ${merged} 3.0 GiB · 1 not offered by the newest scan`);
+    // Each item on its line, from ~, with its size.
+    const named = [...card.querySelectorAll(".t-proposal-items li")].map((li) => [li.querySelector("code")?.textContent, li.querySelector("span")?.textContent]);
+    expect(named).toEqual([
+      ["~/repos/app/target", "150 GiB"],
+      ["~/repos/app-merged", "3.0 GiB"],
+    ]);
+    expect(card.textContent).toContain("1 not offered by the newest scan");
     expect(within(card).queryByRole("button", { name: /Clean/ })).toBeNull();
     expect(selection(container)).toBe("0 selected");
     fireEvent.click(within(card).getByRole("button", { name: "Add to selection" }));

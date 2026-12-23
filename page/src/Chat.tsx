@@ -4,6 +4,7 @@ import { AgentChat, AgentPicker, type AgentChoice, type AgentChoices, type ChatP
 import type { ChatAi, ChatChoice, Item } from "./api.gen";
 import { size } from "./format";
 import { offered } from "./Items";
+import { fromHome, middleTruncate } from "./paths";
 import { proposedIds, type PageStore } from "./store";
 
 /** The chat before the first message: empty, its composer starting one. */
@@ -168,8 +169,8 @@ export function Chat(props: { store: PageStore }) {
   );
 }
 
-/** The agent's suggestion: the items it names, up to three and then a count, and Add to
- * selection. An item the newest scan doesn't offer, gone or in use since, is said so and left
+/** The agent's suggestion: the items it names, each on its line from `~` with its size, up to
+ * three and then a count, and Add to selection. An item the newest scan doesn't offer, gone or in use since, is said so and left
  * out. */
 function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
   const [added, setAdded] = createSignal<number | null>(null);
@@ -179,24 +180,26 @@ function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
     return (ids() ?? []).map((id) => items.find((item) => item.id === id)).filter((item): item is Item => item !== undefined && offered(item));
   };
   const missing = () => (ids()?.length ?? 0) - found().length;
+  const home = () => props.store.state.view?.scan?.roots[0]?.name;
   return (
     <section class="t-proposal" aria-label={props.proposal.title}>
       <h4>{props.proposal.title}</h4>
       <Show when={props.proposal.body}>{(body) => said(body)}</Show>
       <Show when={ids()}>
-        <p class="t-quiet">
-          Suggested:{" "}
+        <p class="t-quiet">Suggested:</p>
+        <ul class="t-proposal-items">
           <For each={found().slice(0, NAMED)}>
-            {(item, index) => (
-              <>
-                {index() > 0 ? " · " : ""}
-                <code>{item.name}</code> {size(item.private)}
-              </>
+            {(item) => (
+              <li>
+                <code title={item.name}>{middleTruncate(fromHome(item.name, home()), 44)}</code>
+                <span>{size(item.private)}</span>
+              </li>
             )}
           </For>
-          {found().length > NAMED ? ` · and ${found().length - NAMED} more` : ""}
-          {missing() > 0 ? ` · ${missing()} not offered by the newest scan` : ""}
-        </p>
+        </ul>
+        <Show when={found().length > NAMED || missing() > 0}>
+          <p class="t-quiet">{[found().length > NAMED ? `and ${found().length - NAMED} more` : "", missing() > 0 ? `${missing()} not offered by the newest scan` : ""].filter(Boolean).join(" · ")}</p>
+        </Show>
         <div class="t-proposal-actions">
           <Button variant="primary" disabled={found().length === 0} onClick={() => setAdded(props.store.addToSelection(found().map((item) => item.id)))}>
             Add to selection

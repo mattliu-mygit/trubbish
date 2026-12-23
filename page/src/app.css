@@ -93,6 +93,22 @@ ol {
   margin: 0;
 }
 
+.t-proposal-items li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s-space-8);
+}
+
+.t-proposal-items code {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.t-proposal-items span {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
 .t-proposal-actions {
   display: flex;
   flex-wrap: wrap;
