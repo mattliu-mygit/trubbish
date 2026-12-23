@@ -129,6 +129,8 @@ impl Trubbish {
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("TRUBBISH_TEST_DISK", self.root.join("disk.json"))
             .env_remove("PROMPTING_TIME_PROGRESS")
+            // The Linux Trash is then in the home folder (`disk::trash_folder`).
+            .env_remove("XDG_DATA_HOME")
             .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::null());
         command

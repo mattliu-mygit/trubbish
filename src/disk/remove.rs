@@ -1158,7 +1158,11 @@ mod tests {
 
     #[test]
     fn an_item_s_project_is_a_checkout_beneath_its_scanned_folder_else_its_folder() {
-        let folder = tempfile::tempdir().unwrap();
+        // Outside the scanned folders: on Linux the temporary folder is one, and a test's home
+        // in it would make the whole temporary folder the root the search stops at.
+        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
+        fs::create_dir_all(&parent).unwrap();
+        let folder = tempfile::tempdir_in(&parent).unwrap();
         let root = fs::canonicalize(folder.path()).unwrap();
         // A checkout holding the home folder, as when a test's home is in a repository.
         fs::create_dir(root.join(".git")).unwrap();

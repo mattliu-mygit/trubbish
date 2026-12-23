@@ -97,6 +97,17 @@ fn finished(trubbish: &Trubbish) -> Value {
     trubbish.json(&["clean-progress"])["cleaning"].clone()
 }
 
+/// Where a folder moved to the Trash lands, by the remover's rule (`disk::trash_folder`): `~/.Trash`
+/// on macOS, else the freedesktop.org Trash's `files`, `~/.local/share/Trash/files` with no
+/// `XDG_DATA_HOME`, which the tests leave unset.
+fn trash_files(trubbish: &Trubbish) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        trubbish.home.join(".Trash")
+    } else {
+        trubbish.home.join(".local/share/Trash/files")
+    }
+}
+
 fn states(cleaning: &Value) -> Vec<(String, String)> {
     cleaning["items"]
         .as_array()
@@ -159,7 +170,7 @@ fn only_the_confirmed_items_go_and_check_first_goes_to_the_trash() {
     assert!(trubbish.home.join("a/package.json").exists());
     assert!(trubbish.home.join("b/node_modules/pkg/index.js").exists());
     assert!(!sessions.exists());
-    assert!(trubbish.home.join(".Trash/01/chat.jsonl").exists());
+    assert!(trash_files(&trubbish).join("01/chat.jsonl").exists());
     // A scan follows, so the page's lists catch up.
     wait_for("the scan after the clean", || {
         trubbish.log().matches("scanned into").count() >= 2
