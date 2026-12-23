@@ -119,10 +119,7 @@ fn explain_prints_the_kind_the_verdict_and_each_check() {
         "Temporary: yes, cargo build makes it again",
         "  unused  processes: no process works in it or holds a file in it",
         "  unused  recent_writes: last written 5 days ago",
-        &format!(
-            "Removed by: `cargo clean` in {}, with CARGO_TARGET_DIR set to it, only in a clean you confirm",
-            trubbish.path("~/repos/idle")
-        ),
+        "Removed by: deleted, only in a clean you confirm",
     ] {
         assert!(text.contains(line), "{line:?} in {text}");
     }

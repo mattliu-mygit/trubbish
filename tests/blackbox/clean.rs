@@ -364,16 +364,6 @@ fn in_documents_only_build_output_is_offered_and_cleaned() {
     fs::write(wt.join(".git"), "gitdir: ../../.git/worktrees/wt\n").unwrap();
     fs::write(wt.join("Cargo.toml"), "[package]\n").unwrap();
     fs::write(wt.join("target/debug/app"), "x").unwrap();
-    let bin = trubbish.home.join(".cargo/bin");
-    fs::create_dir_all(&bin).unwrap();
-    // Cleans what CARGO_TARGET_DIR names, as `cargo clean` does.
-    let cargo = bin.join("cargo");
-    fs::write(
-        &cargo,
-        "#!/bin/sh\n[ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     trubbish.machine(
         400 * GIB,
         json!([
@@ -808,39 +798,37 @@ fn a_newline_in_a_name_stays_on_its_line() {
 }
 
 /// A tool that isn't on PATH, as a Prompting Time started from the Dock gives `/usr/bin:/bin`,
-/// is found where its installer puts it, here cargo in `~/.cargo/bin`, and the confirmation names
-/// it by that path.
+/// is found where its installer puts it, here uv in `~/.local/bin`, and the confirmation names it
+/// by that path.
 #[test]
 fn a_tool_off_path_is_found_where_its_installer_puts_it() {
     let trubbish = Trubbish::new();
-    let project = trubbish.home.join("app");
-    fs::create_dir_all(project.join("target/debug")).unwrap();
-    fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
-    fs::write(project.join("target/debug/app"), "x").unwrap();
-    let bin = trubbish.home.join(".cargo/bin");
+    let cache = trubbish.home.join(".cache/uv");
+    fs::create_dir_all(cache.join("wheels")).unwrap();
+    fs::write(cache.join("wheels/pkg.whl"), "x").unwrap();
+    let bin = trubbish.home.join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
-    // Cleans what CARGO_TARGET_DIR names, as `cargo clean` does.
-    let cargo = bin.join("cargo");
+    // Cleans what UV_CACHE_DIR names, as `uv cache clean` does.
+    let uv = bin.join("uv");
     fs::write(
-        &cargo,
-        "#!/bin/sh\n[ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
+        &uv,
+        "#!/bin/sh\n[ \"$1 $2\" = \"cache clean\" ] && rm -rf \"$UV_CACHE_DIR\"\n",
     )
     .unwrap();
-    fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::set_permissions(&uv, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     trubbish.disk(
         400 * GIB,
         json!([
-            {"path": "~/app", "kind": "folder"},
-            {"path": "~/app/Cargo.toml", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
-            {"path": "~/app/target", "kind": "folder"},
-            {"path": "~/app/target/build", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
+            {"path": "~/.cache", "kind": "folder"},
+            {"path": "~/.cache/uv", "kind": "folder"},
+            {"path": "~/.cache/uv/wheels", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
         ]),
     );
     let _running = scanned(&trubbish, false);
-    let id = project.join("target").display().to_string();
+    let id = cache.display().to_string();
     let text = confirm(&trubbish, &[&id]);
     assert!(
-        text.contains(&format!("by `{} clean` in", cargo.display())),
+        text.contains(&format!("by `{} cache clean` in", uv.display())),
         "{text}"
     );
     let cleaning = finished(&trubbish);
@@ -850,29 +838,31 @@ fn a_tool_off_path_is_found_where_its_installer_puts_it() {
         "{cleaning:#}"
     );
     assert!(!Path::new(&id).exists());
-    assert!(project.join("Cargo.toml").exists());
 }
 
-/// `cargo clean` runs with no compiler wrapper: Matt's `RUSTC_WRAPPER`, sccache, failed every
-/// `cargo clean` writing its temporary folder in the remover's sandbox.
+/// A Rust `target/` is deleted file by file, never by `cargo clean`: cargo, a rustup proxy, runs
+/// `rustc -vV` even to clean, which failed to start in the remover's sandbox for a pinned
+/// toolchain or a compiler wrapper such as sccache. Here a `cargo` first on PATH, and where its
+/// installer puts it, fails as that one did and leaves a mark; the target goes, and no cargo ran.
 #[test]
-fn cargo_clean_runs_without_a_compiler_wrapper() {
+fn a_target_is_deleted_without_running_cargo() {
     let trubbish = Trubbish::new();
     let project = trubbish.home.join("app");
     fs::create_dir_all(project.join("target/debug")).unwrap();
     fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
     fs::write(project.join("target/debug/app"), "x").unwrap();
+    let ran = trubbish.root.join("cargo-ran");
     let bin = trubbish.home.join(".cargo/bin");
     fs::create_dir_all(&bin).unwrap();
-    // Fails as cargo does when its wrapper can't run, else cleans what CARGO_TARGET_DIR names.
     let cargo = bin.join("cargo");
     fs::write(
         &cargo,
-        "#!/bin/sh\n\
-         if [ -n \"$RUSTC_WRAPPER$RUSTC_WORKSPACE_WRAPPER\" ]; then\n\
-           echo \"sccache: error: Operation not permitted\" >&2; exit 101\n\
-         fi\n\
-         [ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
+        format!(
+            "#!/bin/sh\n: > '{}'\n\
+             echo 'error: could not execute process `rustc -vV` (never executed)' >&2\n\
+             exit 101\n",
+            ran.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -885,18 +875,18 @@ fn cargo_clean_runs_without_a_compiler_wrapper() {
             {"path": "~/app/target/build", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
         ]),
     );
-    let sccache = Path::new("/home/me/.local/bin/sccache");
-    let _running = trubbish.start_with(&[
-        ("RUSTC_WRAPPER", sccache),
-        ("RUSTC_WORKSPACE_WRAPPER", sccache),
-    ]);
+    let path =
+        std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let _running = trubbish.start_with(&[("PATH", Path::new(&path))]);
     trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || !trubbish.scans().is_empty());
     wait_for("the scan to end", || {
         !trubbish.state.join("scanning").exists()
     });
     let id = project.join("target").display().to_string();
-    confirm(&trubbish, &[&id]);
+    let text = confirm(&trubbish, &[&id]);
+    assert!(text.contains("  deleted file by file\n"), "{text}");
+    assert!(!text.contains("cargo"), "{text}");
     let cleaning = finished(&trubbish);
     assert_eq!(
         states(&cleaning),
@@ -904,23 +894,26 @@ fn cargo_clean_runs_without_a_compiler_wrapper() {
         "{cleaning:#}"
     );
     assert!(!Path::new(&id).exists());
+    assert!(project.join("Cargo.toml").exists());
+    assert!(!ran.exists(), "cargo ran");
 }
 
 /// An item whose tool is nowhere Trubbish looks is refused before the confirmation, naming it.
 #[test]
 fn an_item_whose_tool_is_missing_is_refused_naming_it() {
     let trubbish = Trubbish::new();
-    fs::create_dir_all(trubbish.home.join(".cache/go-build/00")).unwrap();
+    fs::create_dir_all(trubbish.home.join("go/pkg/mod/cache")).unwrap();
     trubbish.disk(
         400 * GIB,
         json!([
-            {"path": "~/.cache", "kind": "folder"},
-            {"path": "~/.cache/go-build", "kind": "folder"},
-            {"path": "~/.cache/go-build/00", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
+            {"path": "~/go", "kind": "folder"},
+            {"path": "~/go/pkg", "kind": "folder"},
+            {"path": "~/go/pkg/mod", "kind": "folder"},
+            {"path": "~/go/pkg/mod/cache", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
         ]),
     );
     let _running = scanned(&trubbish, false);
-    let id = trubbish.path("~/.cache/go-build");
+    let id = trubbish.path("~/go/pkg/mod");
     // A PATH holding only ps, which the run lock's check runs, since a machine may have go in
     // /usr/bin, as GitHub's Ubuntu does.
     let nothing = trubbish.root.join("nothing");
@@ -934,7 +927,7 @@ fn an_item_whose_tool_is_missing_is_refused_naming_it() {
     assert!(!out.status.success(), "it ran");
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(
-        error.contains("goes by `go clean -cache`, but Trubbish can't find go on PATH or in"),
+        error.contains("goes by `go clean -modcache`, but Trubbish can't find go on PATH or in"),
         "{error}"
     );
 }
@@ -1509,7 +1502,7 @@ fn tree_verdicts(trubbish: &Trubbish, id: &str) -> Vec<(String, String)> {
 }
 
 /// `target/release`, old, goes on its own while `target/debug` is written to: deleted file by file,
-/// not by `cargo clean`, which would take the whole `target/`.
+/// while the rest of `target/` stays.
 #[test]
 fn a_folder_in_build_output_goes_on_its_own() {
     let trubbish = Trubbish::new();
@@ -1566,21 +1559,11 @@ fn a_folder_in_build_output_goes_on_its_own() {
 
 /// Build output written an hour ago, with nothing working in it or its project, is Check first:
 /// `clean --print` offers it, naming what cleaning it now costs, and once Matt confirms, the
-/// remover takes it by `cargo clean` though its last write is still recent.
+/// remover deletes it though its last write is still recent.
 #[test]
 fn build_output_written_recently_is_check_first_and_goes_once_confirmed() {
     let trubbish = Trubbish::new();
     trubbish.disk(400 * GIB, json!(build_output(&trubbish)));
-    let bin = trubbish.home.join(".cargo/bin");
-    fs::create_dir_all(&bin).unwrap();
-    // Cleans what CARGO_TARGET_DIR names, as `cargo clean` does.
-    let cargo = bin.join("cargo");
-    fs::write(
-        &cargo,
-        "#!/bin/sh\n[ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let _running = scanned(&trubbish, false);
     let target = trubbish.path("~/app/target");
     let cost = "written 1 h ago — something may still be building here; cleaning means the next \

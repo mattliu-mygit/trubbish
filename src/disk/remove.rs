@@ -56,7 +56,7 @@ pub enum Event {
     },
 }
 
-/// A tool's command, such as `cargo clean` of a 150 GiB `target/`, past this is stuck.
+/// A tool's command, such as `go clean -modcache` of a 50 GiB module cache, past this is stuck.
 const COMMAND_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
 /// git's reads and saves for a worktree.
 const GIT_LIMIT: Duration = Duration::from_secs(10 * 60);

@@ -218,7 +218,7 @@ items first, through a remover that can write only in them:
   unless each item is still what the kinds table recognizes and goes exactly as its kind says: the
   same command and folder, the Trash, the worktree's own folder in its `.git`, and an archive
   folder for the day. A folder in a `target/` goes on its own only as such: deleted file by file,
-  never by `cargo clean`, which would take the whole `target/`, and only inside the item it names.
+  the rest of the `target/` staying, and only inside the item it names.
   Old files (`old-files:<path>`, shown as **…/target — clean old files: deletes files not written
   in the last 24 h (~120 GiB), keeps 8.0 GiB written since**) go only for a kind that opts in, and
   only file by file: the remover counts the cutoff back from when it reaches the folder, so a file
@@ -242,15 +242,18 @@ items first, through a remover that can write only in them:
   `~/Documents` and `~/Desktop` only build output and caches, such as a `target/` or a
   `node_modules`; never the folders themselves or anything else in them, such as a worktree or a
   clone. A scan leaves unoffered what a clean would refuse, saying why.
-- **How each goes.** What a tool manages goes by its own command, with the tool's folder setting
-  pointed at the item: `cargo clean` (`CARGO_TARGET_DIR`), `uv cache clean` (`UV_CACHE_DIR`), `go
-  clean -cache` (`GOCACHE`) and `-modcache` (`GOMODCACHE`), `docker volume rm`, `docker image rm`,
-  and `docker builder prune --all --force`. Prompting Time started from the Dock gives plugins a
+- **How each goes.** What a tool does more than delete for goes by its own command, with the
+  tool's folder setting pointed at the item: `uv cache clean` (`UV_CACHE_DIR`), which takes uv's
+  lock, `go clean -modcache` (`GOMODCACHE`), which makes Go's read-only module files writable
+  first, `docker volume rm`, `docker image rm`, and `docker builder prune --all --force`. A Rust
+  `target/` and Go's build cache are deleted file by file, not by `cargo clean` or `go clean
+  -cache`, which only delete them too but must start their tool in the remover's sandbox, where
+  cargo's `rustc -vV` can fail for a pinned toolchain or a compiler wrapper such as sccache. Prompting Time started from the Dock gives plugins a
   PATH of only `/usr/bin:/bin`, so after PATH Trubbish looks for each tool in `~/.cargo/bin`,
   `/opt/homebrew/opt/rustup/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`,
   `/usr/local/go/bin`, `~/.orbstack/bin`, and Docker Desktop's; the confirmation names the program
-  it found, and an item whose tool it can't find isn't cleaned. Other build output and caches, Homebrew's downloads
-  among them, are deleted file by file. What holds your work and isn't a worktree, such as old
+  it found, and an item whose tool it can't find isn't cleaned. Other build output and caches,
+  Homebrew's downloads among them, are deleted file by file. What holds your work and isn't a worktree, such as old
   transcripts or a repository, moves to the Trash (`~/.Trash`; on Linux the freedesktop.org Trash),
   so its space comes back once you empty the Trash.
 - **Worktrees.** Before `git worktree remove`, Trubbish saves into

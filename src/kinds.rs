@@ -33,9 +33,8 @@ pub struct Kind {
     /// Check first. Elsewhere a checkout makes what holds it no safer, as a git dependency's does
     /// a `node_modules`.
     pub owns_checkouts: bool,
-    /// A folder in it may go on its own, deleted file by file rather than by the kind's command,
-    /// which would take the whole item: its tool makes again whatever part is gone, as cargo
-    /// builds again an output that's missing. Each folder the scan lists in it is then judged
+    /// A folder in it may go on its own, deleted file by file while the rest of the item stays:
+    /// its tool makes again whatever part is gone, as cargo builds again an output that's missing. Each folder the scan lists in it is then judged
     /// alone (`checks::judge_parts`), so an old `target/release` can go while `target/debug` is
     /// written to. Not for a kind whose tool may miss a part that's gone, such as a
     /// `node_modules`, where a package manager that finds its own record in it can count a
@@ -73,20 +72,23 @@ pub enum Match {
 
 /// How a confirmed clean removes an item (`clean.rs`, `disk/remove.rs`), and what `explain` says.
 pub enum Remove {
-    /// Runs `argv` in the folder holding the item, such as `cargo clean` beside `Cargo.toml`, or in
-    /// the home folder, with `env` set to the item's path, such as `CARGO_TARGET_DIR`, so the
-    /// command removes exactly the item and not a folder the tool's own settings name.
+    /// Runs `argv` in the home folder, such as `go clean -modcache`, with `env` set to the item's
+    /// path, such as `GOMODCACHE`, so the command removes exactly the item and not a folder the
+    /// tool's own settings name. Only for a tool that does more than delete the folder, such as
+    /// uv, which takes its cache's lock, or Go, which makes its read-only module files writable
+    /// first; a command must start inside the remover's sandbox, so what only deletes is `Rm`.
     Command {
         argv: &'static [&'static str],
-        in_parent: bool,
         env: &'static str,
         /// Variables set for the command too, to keep it from running what writes outside the
-        /// item, which the remover's sandbox refuses: such as `RUSTC_WRAPPER` set to nothing, since
-        /// sccache, a common wrapper, writes its temporary folder even for the `rustc -vV` that
-        /// `cargo clean` runs.
+        /// item, which the remover's sandbox refuses: such as `GOTOOLCHAIN=local`, so Go never
+        /// downloads another Go first.
         also: &'static [(&'static str, &'static str)],
     },
-    /// Deletes the folder.
+    /// Deletes the folder, file by file. Rust's `target/` and Go's build cache go this way rather
+    /// than by `cargo clean` or `go clean -cache`, which only delete the folder too but must start
+    /// their tool in the sandbox first: cargo, a rustup proxy, then runs `rustc -vV`, which a
+    /// pinned toolchain or a compiler wrapper such as sccache can fail to start there.
     Rm,
     /// Moves it to the Trash.
     Trash,
@@ -172,11 +174,6 @@ const BUILD: &[Check] = &[
 ];
 const CACHE: &[Check] = &[Check::Processes, Check::RecentWrites];
 
-/// `cargo clean` with no compiler wrapper, from the environment or cargo's config: an empty
-/// `RUSTC_WRAPPER` overrides `build.rustc-wrapper`. It compiles nothing, but asks `rustc -vV`
-/// through the wrapper, and sccache's then fails writing its temporary folder in the sandbox.
-const CARGO: &[(&str, &str)] = &[("RUSTC_WRAPPER", ""), ("RUSTC_WORKSPACE_WRAPPER", "")];
-
 /// `go clean` with the Go it is, never one a `go.mod` asks it to download first, which would write
 /// the module cache.
 const GO: &[(&str, &str)] = &[("GOTOOLCHAIN", "local")];
@@ -197,7 +194,6 @@ pub const KINDS: &[Kind] = &[
         checks: &[Check::ToolLock(&UV), Check::Processes, Check::RecentWrites],
         remove: Remove::Command {
             argv: &["uv", "cache", "clean"],
-            in_parent: false,
             env: "UV_CACHE_DIR",
             also: &[],
         },
@@ -212,12 +208,7 @@ pub const KINDS: &[Kind] = &[
         label: "Go's build cache",
         matches: Match::Home(&["Library/Caches/go-build", ".cache/go-build"]),
         checks: CACHE,
-        remove: Remove::Command {
-            argv: &["go", "clean", "-cache"],
-            in_parent: false,
-            env: "GOCACHE",
-            also: GO,
-        },
+        remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "the next Go build compiles again what it held",
         owns_checkouts: false,
@@ -231,7 +222,6 @@ pub const KINDS: &[Kind] = &[
         checks: CACHE,
         remove: Remove::Command {
             argv: &["go", "clean", "-modcache"],
-            in_parent: false,
             env: "GOMODCACHE",
             also: GO,
         },
@@ -371,12 +361,7 @@ pub const KINDS: &[Kind] = &[
             beside: Markers::CARGO_TOML,
         },
         checks: BUILD,
-        remove: Remove::Command {
-            argv: &["cargo", "clean"],
-            in_parent: true,
-            env: "CARGO_TARGET_DIR",
-            also: CARGO,
-        },
+        remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "cargo build makes it again",
         owns_checkouts: false,
@@ -579,25 +564,14 @@ impl Kind {
         matches!(self.matches, Match::GitWorktree | Match::GitClone)
     }
 
-    /// How a clean removes the item at `id`, such as `` `cargo clean` in /home/me/app ``.
+    /// How a clean removes the item at `id`, such as `` `go clean -modcache` in /home/me ``.
     pub fn removal(&self, id: &str, home: &Path) -> String {
-        let path = Path::new(id);
         match &self.remove {
-            Remove::Command {
-                argv,
-                in_parent,
-                env,
-                ..
-            } => {
-                let folder = if *in_parent {
-                    path.parent().unwrap_or(path)
-                } else {
-                    home
-                };
+            Remove::Command { argv, env, .. } => {
                 format!(
                     "`{}` in {}, with {env} set to it",
                     argv.join(" "),
-                    folder.display()
+                    home.display()
                 )
             }
             Remove::Rm => "deleted".into(),
@@ -916,11 +890,13 @@ mod tests {
     #[test]
     fn removal_says_the_command_and_where() {
         let home = Path::new("/home/me");
-        let target = by_id("cargo-target").unwrap();
+        let modules = by_id("go-module-cache").unwrap();
         assert_eq!(
-            target.removal("/home/me/app/target", home),
-            "`cargo clean` in /home/me/app, with CARGO_TARGET_DIR set to it"
+            modules.removal("/home/me/go/pkg/mod", home),
+            "`go clean -modcache` in /home/me, with GOMODCACHE set to it"
         );
+        let target = by_id("cargo-target").unwrap();
+        assert_eq!(target.removal("/home/me/app/target", home), "deleted");
         let volume = by_id("docker-volume-named").unwrap();
         assert_eq!(
             volume.removal("docker:volume:app_db", home),

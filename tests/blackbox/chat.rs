@@ -253,8 +253,8 @@ fn propose_shows_a_card_and_filter_view_switches_the_pages_view() {
     assert_eq!(trubbish.json(&["chat-read"])["chat_id"], new["chat_id"]);
 }
 
-/// A home folder holding, each a real folder and on the fake disk, an idle Rust `target/` of 2 GiB
-/// whose `cargo` (a stand-in in `~/.cargo/bin`) cleans it, a `target/` cargo builds in now, a
+/// A home folder holding, each a real folder and on the fake disk, an idle Rust `target/` of 2 GiB,
+/// a `target/` cargo builds in now, a
 /// worktree nothing uses, which is Check first, and `~/.ssh`; and an unused Docker volume.
 fn agent_machine(trubbish: &Trubbish, processes: Value) {
     let old = std::time::SystemTime::now()
@@ -280,16 +280,6 @@ fn agent_machine(trubbish: &Trubbish, processes: Value) {
     .unwrap();
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
     std::fs::write(home.join(".ssh/id_ed25519"), "key").unwrap();
-    let bin = home.join(".cargo/bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    std::fs::write(
-        &cargo,
-        "#!/bin/sh\n[ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let file = |path: &str, bytes: u64| json!({"path": path, "kind": "file", "private": bytes, "blocks": bytes, "mtime": old});
     let folder = |path: &str| json!({"path": path, "kind": "folder"});
     trubbish.machine(

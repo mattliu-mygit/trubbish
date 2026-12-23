@@ -579,18 +579,9 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             }
         } else {
             match &kind.remove {
-                Remove::Command {
-                    argv,
-                    in_parent,
-                    env,
-                    ..
-                } => How::Command {
+                Remove::Command { argv, env, .. } => How::Command {
                     argv: with_program(id, argv, home)?,
-                    cwd: if *in_parent {
-                        path.parent().unwrap_or(home).to_owned()
-                    } else {
-                        home.to_owned()
-                    },
+                    cwd: home.to_owned(),
                     env: (*env).to_owned(),
                 },
                 Remove::Rm => How::Rm,
@@ -899,25 +890,13 @@ fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<
             kind.if_unused == Verdict::CheckFirst && !id.is_empty()
         }
         (
-            Remove::Command {
-                argv,
-                in_parent,
-                env,
-                ..
-            },
+            Remove::Command { argv, env, .. },
             How::Command {
                 argv: got,
                 cwd,
                 env: got_env,
             },
-        ) => {
-            let folder = if *in_parent {
-                path.parent().unwrap_or(home)
-            } else {
-                home
-            };
-            program(got, argv) && cwd == folder && got_env == env
-        }
+        ) => program(got, argv) && cwd == home && got_env == env,
         (Remove::Rm, How::Rm) => true,
         (Remove::Trash, How::Trash { trash }) => *trash == disk::trash_folder(home),
         (Remove::SaveThenRemoveWorktree, How::Worktree { admin, archive, .. }) => {
