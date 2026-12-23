@@ -1,7 +1,7 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
-import type { ChatSummary } from "solid-ditto/chat";
+import type { ChatSummary, ContextUsage } from "solid-ditto/chat";
 import type { ChatResponse, Cleaning, CleaningItem, Held, Item, ItemTreeResponse, Node, ScanProgress, ScanTile, TreeNode, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, node, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime, shortTime } from "./format";
@@ -1223,6 +1223,15 @@ describe("what happens while the agent cleans", () => {
 describe("the chat", () => {
   const target = "/home/me/repos/app/target";
   const merged = "/home/me/repos/app-merged";
+  /** The chat's context as eevee-chat says it, with its last turn's tokens and the chat's total,
+   * which Ditto's ChatState doesn't type yet. */
+  const CONTEXT: ContextUsage = {
+    used: 312_000,
+    window: 1_000_000,
+    compacts_at: 500_000,
+    last_turn: { input: 18_000, cache_read: 290_000, cache_write: 4_000, output: 2_000 },
+    turns_total: { input: 40_000, cache_read: 900_000, cache_write: 12_000, output: 9_000 },
+  };
   /** A chat whose agent proposed `ids` for cleaning. */
   const proposing = (ids: string[]): ChatResponse => ({
     format: 1,
@@ -1243,7 +1252,7 @@ describe("the chat", () => {
       ],
       queue: [],
       queue_held: false,
-      context: { used: 312_000, window: 1_000_000, compacts_at: 500_000 },
+      context: CONTEXT,
     },
   });
   const region = (container: HTMLElement) => within(container).getByRole("region", { name: "Items" });
@@ -1278,7 +1287,7 @@ describe("the chat", () => {
     await waitFor(() => expect(composer.value).toBe("What can go?"));
   });
 
-  it("the picker by Send chooses the model and the size the agent compacts at, refreshes a stale list once, and another AI starts a new chat", async () => {
+  it("the picker by Send chooses the model, refreshes a stale list once, and another AI starts a new chat", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     fake.chat = proposing([]);
     const { container } = renderWithFakeHost({ actions });
@@ -1298,10 +1307,8 @@ describe("the chat", () => {
     fireEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "Fast" }));
     const id = "0123456789abcdef0123456789abcdef";
     await waitFor(() => expect(fake.chosen).toEqual([["--item", id, JSON.stringify({ ai: "devin", model: "claude-opus-5-5-medium-fast" })]]));
-    // Devin's sizes, Default first (500k on a 1M model); one is the chat's from its next message.
-    expect(group("Compacts at").getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Default", "200k", "300k", "500k", "750k", "1M"]);
-    fireEvent.click(group("Compacts at").getByRole("menuitemradio", { name: "1M" }));
-    await waitFor(() => expect(fake.chosen[1]).toEqual(["--item", id, JSON.stringify({ ai: "devin", model: "claude-opus-5-5-medium", context_budget: 1_000_000 })]));
+    // The size the agent compacts at is the context ring's, not the picker's.
+    expect(within(menu).queryByRole("group", { name: /^Compacts at/ })).toBeNull();
     // Refresh asks the CLI again.
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Refresh models" }));
     await waitFor(() => expect(fake.listed).toHaveLength(3));
@@ -1310,7 +1317,7 @@ describe("the chat", () => {
     // Another AI is what a new chat starts with, and the panel empties for it.
     fake.chat = { ...fake.chat, next: { ai: "claude" } };
     fireEvent.click(group("AI").getByRole("menuitemradio", { name: "Claude Code" }));
-    await waitFor(() => expect(fake.chosen[2]).toEqual([JSON.stringify({ ai: "claude" })]));
+    await waitFor(() => expect(fake.chosen[1]).toEqual([JSON.stringify({ ai: "claude" })]));
     await waitFor(() => expect(within(container).queryByRole("region", { name: "Free 153 GiB" })).toBeNull());
     await waitFor(() => expect(picker).toHaveAccessibleName(/^Agent: /));
     const composer = container.querySelector(".t-chat textarea") as HTMLTextAreaElement;
@@ -1365,30 +1372,63 @@ describe("the chat", () => {
     await waitFor(() => expect(fake.sent).toEqual([["--item", older, "And now?"]]));
   });
 
-  it("the composer's chip shows how the agent runs and switches it: Ask at once, Auto through Prompting Time's confirmation", async () => {
+  it("the composer's chip is a menu of how the agent runs: Ask at once, Auto through Prompting Time's confirmation", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     fake.chat = proposing([]);
     const { container } = renderWithFakeHost({ actions });
     const chat = container.querySelector(".t-chat") as HTMLElement;
     const chip = await within(chat).findByRole("button", { name: "Permissions: Auto" });
     expect(chip.closest(".sc-composer")).not.toBeNull();
-    expect(chip).toHaveAttribute("title", expect.stringContaining("without asking"));
-    fireEvent.click(chip);
+    const pick = async (name: string) => {
+      fireEvent.click(within(chat).getByRole("button", { name: /^Permissions: / }));
+      const menu = await within(document.body).findByRole("menu");
+      return within(menu).getByRole("menuitemradio", { name: new RegExp(`^${name}`) });
+    };
+    // Each level says what it lets the agent do, the one in effect checked.
+    const auto = await pick("Auto");
+    expect(auto).toHaveAttribute("aria-checked", "true");
+    expect(auto).toHaveTextContent("deletes only through Trubbish's clean, after a fresh check");
+    // The level in effect again changes nothing.
+    fireEvent.click(auto);
+    fireEvent.click(await pick("Ask"));
     await waitFor(() => expect(fake.saved).toEqual([[JSON.stringify({ chat_level: "ask" })]]));
-    const ask = await within(chat).findByRole("button", { name: "Permissions: Ask" });
+    expect(fake.levels).toEqual([]);
+    await within(chat).findByRole("button", { name: "Permissions: Ask" });
+    const ask = await pick("Ask");
+    expect(ask).toHaveAttribute("aria-checked", "true");
+    expect(ask).toHaveTextContent("Asks before anything but reads");
     fireEvent.click(ask);
     // Auto goes through chat-level, a confirmed action.
+    fireEvent.click(await pick("Auto"));
     await waitFor(() => expect(fake.levels).toEqual([["auto"]]));
     await within(chat).findByRole("button", { name: "Permissions: Auto" });
+    expect(fake.saved).toHaveLength(1);
   });
 
-  it("draws how full the agent's context is, from the chat's context", async () => {
+  it("the context ring says how full the agent's context is and its popover chooses the size it compacts at", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     fake.chat = proposing([]);
     const { container } = renderWithFakeHost({ actions });
     const chat = container.querySelector(".t-chat") as HTMLElement;
-    const ring = await within(chat).findByRole("img", { name: "312k of 500k tokens before it compacts" });
+    const ring = await within(chat).findByRole("button", { name: "Context: 312k of 500k tokens before it compacts" });
     expect(ring.closest(".sc-composer")).not.toBeNull();
+    fireEvent.click(ring);
+    const popover = await within(chat).findByRole("dialog", { name: "Context" });
+    expect(popover).toHaveTextContent("Last turn: 290k read from cache · 18k new · 4k written to cache · 2k output");
+    expect(popover).toHaveTextContent("This chat: 900k read from cache");
+    // Devin's sizes, Default first and checked; one is the chat's from its next message.
+    const sizes = within(within(popover).getByRole("group", { name: "Compacts at" }));
+    expect(sizes.getAllByRole("radio").map((radio) => radio.parentElement?.textContent)).toEqual(["Default", "200k", "300k", "500k", "750k", "1M"]);
+    expect(sizes.getByRole("radio", { name: "Default" })).toBeChecked();
+    const id = "0123456789abcdef0123456789abcdef";
+    // The chat that chat-choose prints compacts at 1M.
+    fake.chat = { ...fake.chat, context_budget: 1_000_000 };
+    fireEvent.click(sizes.getByRole("radio", { name: "1M" }));
+    await waitFor(() => expect(fake.chosen).toEqual([["--item", id, JSON.stringify({ ai: "devin", model: "claude-opus-5-5-medium", context_budget: 1_000_000 })]]));
+    await waitFor(() => expect(sizes.getByRole("radio", { name: "1M" })).toBeChecked());
+    // Default takes the budget off.
+    fireEvent.click(sizes.getByRole("radio", { name: "Default" }));
+    await waitFor(() => expect(fake.chosen[1]).toEqual(["--item", id, JSON.stringify({ ai: "devin", model: "claude-opus-5-5-medium" })]));
   });
 
   it("opens the chat, the main view, at 60% of the page, leaving the page beside it at least 360 pixels", async () => {

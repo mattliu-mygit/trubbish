@@ -31,17 +31,18 @@ export const SUGGESTED = ["What can I delete?", "Free 100 GiB", "What's using me
 /** What a fresh install's first chat runs. */
 const FIRST: ChatChoice = { ai: "devin" };
 
-/** The composer's chip for each `chat_level`: its word, and what the level lets the agent do. */
-const LEVELS = {
-  auto: {
-    word: "Auto",
-    says: "Auto: the AI's own judgment runs what it judges safe without asking; Claude Code and Devin are still refused every shell command that deletes. Click to have it ask first. It applies from the chat's next message.",
-  },
-  ask: {
-    word: "Ask",
-    says: "Ask: the agent runs Trubbish's tools and read-only commands on its own and asks you before anything else. Click to let it run on its own, which Prompting Time asks you to confirm. It applies from the chat's next message.",
-  },
-} as const;
+/** The composer's chip's menu, one item per `chat_level`: its word, and what the level lets the
+ * agent do. A level applies from the chat's next message. */
+const LEVELS = [
+  { value: "auto", label: "Auto", description: "Runs what its mode judges safe without asking; deletes only through Trubbish's clean, after a fresh check", icon: ShieldIcon },
+  { value: "ask", label: "Ask", description: "Asks before anything but reads", icon: ShieldIcon },
+] as const;
+
+/** `choice` compacting at `budget`, or at its AI's default without one. */
+export function withBudget(choice: ChatChoice, budget: number | undefined): ChatChoice {
+  const { ai, model, effort } = choice;
+  return { ai, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(budget ? { context_budget: budget } : {}) };
+}
 
 /**
  * `text` with each line break kept: Markdown joins a paragraph's lines, so each line but the
@@ -69,9 +70,10 @@ const said = (text: () => string) => <Markdown content={keepBreaks(text())} />;
  * Its header holds the title, the past chats (Ditto's ChatHistory, from `chat-list`, each opened
  * with `chat-open`), and New chat. The composer's chip says how the agent runs, Auto or Ask
  * (`chat_level`), and switches it: to Ask at once, to Auto through Prompting Time's confirmation.
- * The picker by Send chooses the AI, model, effort, and the size the agent compacts at (Ditto's
- * compact AgentPicker): a model, effort, or size applies from the chat's next message, another AI
- * starts a new chat; Ditto draws how full the agent's context is beside it. The agent's
+ * The picker by Send chooses the AI, model, and effort (Ditto's compact AgentPicker): a model or
+ * effort applies from the chat's next message, another AI starts a new chat. Beside it Ditto's
+ * ring says how full the agent's context is, and its popover the size the agent compacts at
+ * (`chat-choose`'s `context_budget`), which applies from the chat's next message. The agent's
  * suggestions are cards whose Clean these runs the `clean` action for exactly the card's items,
  * which Prompting Time confirms and the agent can't press, and whose Add to selection checks them
  * on the page. The agent cleans Can be deleted build output and caches itself, with its `clean`
@@ -205,19 +207,27 @@ export function Chat(props: { store: PageStore }) {
         composerToolbar={
           <Show when={chat()?.level}>
             {(level) => (
-              <ComposerChip icon={<ShieldIcon />} label={`Permissions: ${LEVELS[level()].word}`} title={LEVELS[level()].says} onClick={() => void props.store.chat.level(level() === "auto" ? "ask" : "auto")}>
-                {LEVELS[level()].word}
-              </ComposerChip>
+              <ComposerChip
+                label={`Permissions: ${LEVELS.find((known) => known.value === level())?.label ?? level()}`}
+                title="How the agent runs, from the chat's next message"
+                items={LEVELS}
+                value={level()}
+                onSelect={(picked) => {
+                  if (picked !== level() && (picked === "auto" || picked === "ask")) void props.store.chat.level(picked);
+                }}
+              />
             )}
           </Show>
         }
+        contextBudgets={CONTEXT_BUDGETS[choice().ai]}
+        contextBudget={choice().context_budget}
+        onContextBudget={(budget) => choose(withBudget(choice(), budget))}
         composerToolbarEnd={
           <AgentPicker
             variant="compact"
             ais={AIS}
             choice={choice()}
             choices={choices()}
-            budgets={CONTEXT_BUDGETS[choice().ai]}
             loading={loading()}
             onChoose={choose}
             onNewChat={(ai) => void newChat(ai)}

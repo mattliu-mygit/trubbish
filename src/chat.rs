@@ -12,7 +12,7 @@
 //!
 //! | | Claude Code | Devin | Codex CLI |
 //! | --- | --- | --- | --- |
-//! | AI, model, effort, context budget | the chat's choice from its composer's picker (`chat-choose`, applied with `eevee_chat::choice::apply`); a new chat starts with the last ([`next_choice`]); without a budget, a model whose window is 1M tokens or more compacts at 500k (the host's `choice::default_budget`, from the lists `Plan::choices` names) | the same, the effort in the model's id | the same |
+//! | AI, model, effort, context budget | the chat's choice from its composer's picker, the budget from its context ring's popover (`chat-choose`, applied with `eevee_chat::choice::apply`); a new chat starts with the last ([`next_choice`]); without a budget, a model whose window is 1M tokens or more compacts at 500k (the host's `choice::default_budget`, from the lists `Plan::choices` names) | the same, the effort in the model's id | the same |
 //! | level | the chat's own `level` setting, which a new chat takes from `chat_level`: auto (default: Claude Code's auto mode) or ask; the composer's chip switches both (`chat-level`, confirmed going to auto), and the chat's session opens again with it, resuming, at its next message (`eevee_chat::actions::set_setting`); a chat without one, from before, runs at `chat_level` | the same (smart mode at auto) | the same (its sandbox at auto) |
 //! | Matt's settings | none at ask: no MCP server but Trubbish's; his at auto, which eevee requires | his (eevee runs Devin at ask only with them) | none |
 //! | network | on | on (Devin can't turn it off) | off: at auto its sandbox is what holds the deny list |

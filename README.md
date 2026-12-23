@@ -134,12 +134,13 @@ list once its item is gone.
 
 ## The chat
 
-Beside the page is a chat with Trubbish's agent: Claude Code, Devin, or Codex CLI, with the model,
-effort, and the size at which the agent compacts the conversation chosen in the picker by Send,
-from the lists each CLI gives (`chat-choices`, kept an hour in `~/.cache/trubbish/choices`). A new
-model, effort, or size applies from the chat's next message; another AI starts a new chat. Without
-a size, a model whose context window is 1M tokens or more compacts at 500k. A ring beside the picker
-fills as the agent's context nears that size. A new chat starts with the last choice, Devin at its
+Beside the page is a chat with Trubbish's agent: Claude Code, Devin, or Codex CLI, with the model
+and effort chosen in the picker by Send, from the lists each CLI gives (`chat-choices`, kept an hour
+in `~/.cache/trubbish/choices`). A ring beside the picker fills as the agent's context nears the
+size at which it compacts the conversation; a click opens what the last turn and the chat used, and
+**Compacts at**, which chooses that size. A new model, effort, or size applies from the chat's next
+message; another AI starts a new chat. Without a size, a model whose context window is 1M tokens or
+more compacts at 500k. A new chat starts with the last choice, Devin at its
 default model at first (`chat-choice.json` in the state folder). The header's clock lists past chats
 (`chat-list`), searches their titles, and opens one (`chat-open`); its plus starts a new chat. Drag
 the chat's border to widen it.
@@ -183,7 +184,7 @@ level: `rm`, `rmdir`, `unlink`, `trash`, `git clean`, `git worktree remove`, `gi
 words, is refused `find` and `mv` whole. Codex has no rules by name: at auto its sandbox lets it
 write only in the chat's folder. At `chat_level = "ask"` anything else waits in the chat for your
 answer, which Prompting Time confirms (`chat-answer`). The chip left of the composer's row shows
-the level, **Auto** or **Ask**, and switches it: to Ask at once, to Auto through Prompting Time's
+the level, **Auto** or **Ask**, and its menu switches it: to Ask at once, to Auto through Prompting Time's
 confirmation (`chat-level`), which a chat's agent can't give. A new level applies from the chat's
 next message, and new chats start at it.
 
