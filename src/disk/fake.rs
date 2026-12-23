@@ -1,22 +1,29 @@
-//! A `Disk` over a fixture tree, for tests: a JSON list of entries, each with its path and sizes,
-//! and the volume's space.
+//! A `Disk` over a fixture, for tests: a JSON list of entries, each with its path and sizes, the
+//! volume's space, and what the in-use checks read: the processes, each checkout's git state, and
+//! Docker.
 //!
 //! ```json
 //! {"space": {"total": 1000, "free": 400},
 //!  "entries": [{"path": "/home", "kind": "folder"},
 //!              {"path": "/home/a.bin", "kind": "file", "private": 10, "blocks": 30},
 //!              {"path": "/home/b.bin", "kind": "file", "private": 0, "blocks": 30, "ino": 7, "nlink": 2},
-//!              {"path": "/home/Photos", "kind": "unreadable"}]}
+//!              {"path": "/home/Photos", "kind": "unreadable"}],
+//!  "processes": [{"pid": 7, "name": "cargo", "cwd": "/home/app", "files": ["/home/app/target/debug/.cargo-lock"]}],
+//!  "git": {"/home/app": {"uncommitted": 2, "unpushed": 0, "unheld": 0}},
+//!  "docker": {"volumes": [{"name": "app_db", "size": 4000}],
+//!             "containers": [{"name": "app-db-1", "running": true, "mounts": ["app_db"]}]}}
 //! ```
 //!
-//! An `unreadable` entry is a folder that gives an `Unreadable` entry, then its own.
+//! An `unreadable` entry is a folder that gives an `Unreadable` entry, then its own. A checkout
+//! missing from `git` fails as git would outside one, and no `docker` is Docker not installed.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{Disk, Entry, EntryKind, Holder, Space};
+use super::{Disk, Docker, Entry, EntryKind, GitState, Holders, Space};
 use crate::Result;
 
 #[derive(Deserialize)]
@@ -24,6 +31,12 @@ pub struct Fake {
     #[serde(default)]
     space: Space,
     entries: Vec<FakeEntry>,
+    #[serde(default)]
+    processes: Holders,
+    #[serde(default)]
+    git: HashMap<PathBuf, GitState>,
+    #[serde(default)]
+    docker: Option<Docker>,
 }
 
 #[derive(Deserialize)]
@@ -124,8 +137,19 @@ impl Disk for Fake {
         Ok(())
     }
 
-    fn holders(&self, _path: &Path) -> Result<Vec<Holder>> {
-        Ok(Vec::new())
+    fn holders(&self) -> Result<Holders> {
+        Ok(self.processes.clone())
+    }
+
+    fn git(&self, folder: &Path, _main: bool) -> Result<GitState> {
+        self.git
+            .get(folder)
+            .cloned()
+            .ok_or_else(|| format!("git: {} is not a git repository", folder.display()))
+    }
+
+    fn docker(&self) -> Result<Option<Docker>> {
+        Ok(self.docker.clone())
     }
 
     fn free_space(&self) -> Result<Space> {

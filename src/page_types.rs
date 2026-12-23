@@ -38,8 +38,67 @@ pub struct Scan {
     pub smallest: u64,
     /// Each folder scanned, such as the home folder and the temporary folder.
     pub roots: Vec<Node>,
+    /// The items Trubbish recognized, each with its verdict and why, largest first. The page's
+    /// views filter this one list.
+    pub items: Vec<Item>,
     /// What kept part of the scan from running, such as a root that isn't there.
     pub problems: Vec<String>,
+}
+
+/// Something Trubbish recognized, such as a Rust `target/` folder, a git worktree, or a Docker
+/// volume, with what the in-use checks found and the verdict they give.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct Item {
+    /// Its path, or for Docker `docker:volume:<name>`, `docker:image:<id>`, or
+    /// `docker:build-cache`. `explain` and `keep` take it.
+    pub id: String,
+    /// What the page shows: the path, or such as `Docker volume app_db`.
+    pub name: String,
+    /// The kind's ID in Trubbish's table, such as `cargo-target`.
+    pub kind: String,
+    /// Such as `Rust build output`.
+    pub label: String,
+    /// What deleting it would free, in bytes, as `Node::private` counts.
+    #[ts(type = "number")]
+    pub private: u64,
+    #[ts(type = "number")]
+    pub blocks: u64,
+    /// When anything in it was last written, seconds since 1970; for a Docker image when it was
+    /// made, for the build cache when a build last used it, and 0 for a volume.
+    #[ts(type = "number")]
+    pub modified: i64,
+    /// A command can make it again, such as `cargo build` for `target/`, so once nothing uses it it
+    /// can be deleted. Otherwise it holds your work and is at most Check first.
+    pub temporary: bool,
+    /// Why it is or isn't temporary, such as `cargo build makes it again`.
+    pub why: String,
+    pub verdict: Verdict,
+    /// Each in-use check and what it found, in the kind's order.
+    pub checks: Vec<CheckResult>,
+}
+
+/// What Trubbish makes of an item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum Verdict {
+    /// Temporary, and no check found it in use.
+    CanBeDeleted,
+    /// It holds your work, and no check found it in use.
+    CheckFirst,
+    /// A check found it in use: each reason, such as `uv (process 4120) holds .lock`.
+    InUse { reasons: Vec<String> },
+    /// On the Keep list, with the reason given there.
+    Kept { why: String },
+}
+
+/// One in-use check's result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CheckResult {
+    /// Such as `processes`, `recent_writes`, `unsaved_git`, `tool`, or `containers`.
+    pub check: String,
+    pub in_use: bool,
+    /// What it found, such as `last written 3 h ago` or `no process works in it or holds a file in it`.
+    pub says: String,
 }
 
 /// A folder or a file, with everything beneath it.
@@ -88,6 +147,9 @@ fn render() -> String {
         Space::decl(&config),
         Node::decl(&config),
         NodeKind::decl(&config),
+        Item::decl(&config),
+        Verdict::decl(&config),
+        CheckResult::decl(&config),
     ];
     let mut out = HEADER.to_string();
     for declaration in declarations {

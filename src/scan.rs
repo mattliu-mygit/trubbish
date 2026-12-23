@@ -1,17 +1,29 @@
 //! A scan: walks each root with the `Disk`, adds every entry's sizes into its folders, and keeps a
 //! tree of the folders and files at or above a size floor, the rest counted in their folder. Hard
-//! links count once in the whole scan, by device and inode. Each scan is one file,
-//! `<state>/scans/<time>.json`, which `view` prints for the page.
+//! links count once in the whole scan, by device and inode. Then it recognizes items in the tree
+//! and in Docker (`kinds.rs`), runs each one's in-use checks (`checks.rs`), and judges it, the Keep
+//! list first. Each scan is one file, `<state>/scans/<time>.json`, which `view` prints for the page.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use jiff::Timestamp;
 
+use crate::checks::{self, Machine, Target};
 use crate::disk::{Disk, Entry, EntryKind, Space};
-use crate::page_types::{Node, NodeKind, Scan};
+use crate::keep::Keep;
+use crate::kinds::{self, Kind, Markers};
+use crate::page_types::{Item, Node, NodeKind, Scan};
+use crate::settings::Settings;
 use crate::{Result, state};
+
+/// How many items' checks run at once: git in large checkouts dominates, and a few at a time keep
+/// a background scan from taking the machine.
+const CHECKERS: usize = 4;
 
 /// The temporary folder every user's programs share. On macOS `/tmp` is a link to it, and Trubbish
 /// follows no link.
@@ -33,17 +45,51 @@ pub fn roots(home: &Path) -> Vec<PathBuf> {
     }
 }
 
-pub fn scan(disk: &dyn Disk, roots: &[PathBuf], smallest: u64) -> Scan {
+/// Scans `roots`, recognizing items relative to `home`, with `settings` and the Keep list `keep`.
+pub fn scan(
+    disk: &dyn Disk,
+    home: &Path,
+    roots: &[PathBuf],
+    settings: &Settings,
+    keep: &Keep,
+) -> Scan {
     let started_at = Timestamp::now();
+    let started = Instant::now();
     let mut linked = HashSet::new();
+    let mut markers = HashMap::new();
     let mut problems = Vec::new();
     let mut trees = Vec::new();
     for root in roots {
-        match tree(disk, root, smallest, &mut linked) {
+        match tree(disk, root, settings.smallest, &mut linked, &mut markers) {
             Ok(node) => trees.push(node),
             Err(error) => problems.push(error),
         }
     }
+    let walked = started.elapsed();
+    let machine = Machine {
+        disk,
+        holders: disk.holders(),
+        docker: disk.docker(),
+        now: Timestamp::now().as_second(),
+        recent_hours: settings.recent_hours,
+    };
+    if let Err(error) = &machine.holders {
+        problems.push(format!(
+            "can't read the processes, so every item counts as in use: {error}"
+        ));
+    }
+    if let Err(error) = &machine.docker {
+        problems.push(error.clone());
+    }
+    problems.extend(keep.problems.iter().cloned());
+    let items = items(&trees, home, &markers, settings.smallest, &machine, keep);
+    println!(
+        "{} walked in {:.1} s; read the processes and Docker and checked {} items in {:.1} s",
+        Timestamp::now(),
+        walked.as_secs_f64(),
+        items.len(),
+        (started.elapsed() - walked).as_secs_f64()
+    );
     let space = disk.free_space().unwrap_or_else(|error| {
         problems.push(error);
         Space::default()
@@ -53,10 +99,149 @@ pub fn scan(disk: &dyn Disk, roots: &[PathBuf], smallest: u64) -> Scan {
         started_at: started_at.to_string(),
         finished_at: Timestamp::now().to_string(),
         space,
-        smallest,
+        smallest: settings.smallest,
         roots: trees,
+        items,
         problems,
     }
+}
+
+/// An item to check: its kind, ID, name, sizes, and what its checks look at.
+struct Candidate {
+    kind: &'static Kind,
+    id: String,
+    name: String,
+    private: u64,
+    blocks: u64,
+    modified: i64,
+    target: Target,
+}
+
+/// The items in `trees` and Docker at or above `smallest`, checked and judged, largest first.
+fn items(
+    trees: &[Node],
+    home: &Path,
+    markers: &HashMap<PathBuf, Markers>,
+    smallest: u64,
+    machine: &Machine,
+    keep: &Keep,
+) -> Vec<Item> {
+    let mut candidates: Vec<Candidate> = kinds::recognize(trees, home, markers)
+        .into_iter()
+        .map(|found| Candidate {
+            kind: found.kind,
+            id: found.path.display().to_string(),
+            name: found.path.display().to_string(),
+            private: found.node.private,
+            blocks: found.node.blocks,
+            modified: found.node.modified,
+            target: Target::Path {
+                main_checkout: matches!(found.kind.matches, kinds::Match::GitClone),
+                path: found.path,
+                project: found.project,
+            },
+        })
+        .collect();
+    if let Ok(Some(docker)) = &machine.docker {
+        candidates.extend(docker_candidates(docker));
+    }
+    candidates.retain(|candidate| candidate.private.max(candidate.blocks) >= smallest);
+
+    // Each item's checks on one of a few threads; git in a large checkout takes a while.
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::with_capacity(candidates.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..CHECKERS.min(candidates.len()) {
+            scope.spawn(|| {
+                while let Some(candidate) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let item = check(candidate, machine, keep);
+                    done.lock()
+                        .expect("no checker panics holding the lock")
+                        .push(item);
+                }
+            });
+        }
+    });
+    let mut items = done
+        .into_inner()
+        .expect("no checker panicked holding the lock");
+    items.sort_by(|a, b| {
+        (b.private, b.blocks)
+            .cmp(&(a.private, a.blocks))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    items
+}
+
+fn check(candidate: &Candidate, machine: &Machine, keep: &Keep) -> Item {
+    let kind = candidate.kind;
+    let checks = checks::run(kind, &candidate.target, candidate.modified, machine);
+    Item {
+        id: candidate.id.clone(),
+        name: candidate.name.clone(),
+        kind: kind.id.into(),
+        label: kind.label.into(),
+        private: candidate.private,
+        blocks: candidate.blocks,
+        modified: candidate.modified,
+        temporary: kind.if_unused == crate::page_types::Verdict::CanBeDeleted,
+        why: kind.why.into(),
+        verdict: checks::judge(&kind.if_unused, &checks, keep.why(&candidate.id)),
+        checks,
+    }
+}
+
+fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
+    let kind = |wanted: fn(&kinds::Match) -> bool| {
+        kinds::KINDS
+            .iter()
+            .find(|kind| wanted(&kind.matches))
+            .expect("KINDS has a row for each Docker item")
+    };
+    let mut found = Vec::new();
+    for volume in &docker.volumes {
+        let anonymous = kinds::anonymous_volume(&volume.name);
+        found.push(Candidate {
+            kind: kind(if anonymous {
+                |matches| matches!(matches, kinds::Match::DockerVolume { anonymous: true })
+            } else {
+                |matches| matches!(matches, kinds::Match::DockerVolume { anonymous: false })
+            }),
+            id: format!("docker:volume:{}", volume.name),
+            name: format!("Docker volume {}", volume.name),
+            private: volume.size,
+            blocks: volume.size,
+            modified: 0,
+            target: Target::Volume(volume.name.clone()),
+        });
+    }
+    for image in &docker.images {
+        found.push(Candidate {
+            kind: kind(|matches| matches!(matches, kinds::Match::DockerImage)),
+            id: format!("docker:image:{}", image.id),
+            name: format!("Docker image {}", image.name),
+            private: image.unique,
+            blocks: image.size,
+            modified: image.created,
+            target: Target::Image {
+                containers: image.containers,
+            },
+        });
+    }
+    if let Some(cache) = &docker.build_cache {
+        found.push(Candidate {
+            kind: kind(|matches| matches!(matches, kinds::Match::DockerBuildCache)),
+            id: "docker:build-cache".into(),
+            name: "Docker build cache".into(),
+            private: cache.size,
+            blocks: cache.size,
+            modified: cache.last_used,
+            target: Target::BuildCache {
+                in_use: cache.in_use,
+            },
+        });
+    }
+    found
 }
 
 /// A folder's sizes: first of the entries directly in it, then, as each folder in it is done, of
@@ -85,9 +270,12 @@ impl Sizes {
 struct Open {
     sizes: Sizes,
     children: Vec<Node>,
+    /// What its entries say it is, such as a checkout or a Rust project (`kinds::Markers`).
+    markers: Markers,
 }
 
-/// `root`'s tree. `linked` holds the hard-linked files counted so far, by device and inode.
+/// `root`'s tree. `linked` holds the hard-linked files counted so far, by device and inode;
+/// `markers` gets the markers of each folder listed in the tree that has any.
 ///
 /// It holds only the folders the walk is in, since `Disk::walk` gives each folder after everything
 /// beneath it: then the folder is complete, so it is listed in its parent or added into its
@@ -97,6 +285,7 @@ fn tree(
     root: &Path,
     smallest: u64,
     linked: &mut HashSet<(u64, u64)>,
+    markers: &mut HashMap<PathBuf, Markers>,
 ) -> Result<Node> {
     let mut open: HashMap<PathBuf, Open> = HashMap::new();
     fn open_at<'a>(open: &'a mut HashMap<PathBuf, Open>, folder: &Path) -> &'a mut Open {
@@ -109,13 +298,16 @@ fn tree(
     disk.walk(root, &mut |entry| match entry.kind {
         EntryKind::Unreadable => open_at(&mut open, &entry.path).sizes.unreadable = true,
         EntryKind::File | EntryKind::Link | EntryKind::Other => {
-            if entry.nlink > 1 && !linked.insert((entry.dev, entry.ino)) {
-                return;
-            }
             let Some(folder) = entry.path.parent() else {
                 return;
             };
             let folder = open_at(&mut open, folder);
+            if let Some(name) = entry.path.file_name() {
+                folder.markers.add(Markers::of_entry(name, false));
+            }
+            if entry.nlink > 1 && !linked.insert((entry.dev, entry.ino)) {
+                return;
+            }
             folder.sizes.add(&entry);
             folder.sizes.files += 1;
             if entry.private.max(entry.blocks) >= smallest {
@@ -135,6 +327,7 @@ fn tree(
             let Open {
                 mut sizes,
                 mut children,
+                markers: own,
             } = open.remove(&entry.path).unwrap_or_default();
             sizes.add(&entry);
             let is_root = entry.path == root;
@@ -142,6 +335,9 @@ fn tree(
                 || sizes.private.max(sizes.blocks) >= smallest
                 || sizes.unreadable
                 || sizes.holds_unreadable;
+            if listed && !own.is_empty() {
+                markers.insert(entry.path.clone(), own);
+            }
             let node = listed.then(|| {
                 children.sort_by(|a, b| {
                     (b.private, b.blocks)
@@ -171,6 +367,9 @@ fn tree(
                 return;
             };
             let parent = open_at(&mut open, parent);
+            if let Some(name) = entry.path.file_name() {
+                parent.markers.add(Markers::of_entry(name, true));
+            }
             parent.sizes.private += sizes.private;
             parent.sizes.blocks += sizes.blocks;
             parent.sizes.files += sizes.files;
@@ -237,8 +436,19 @@ mod tests {
 
     use super::*;
     use crate::disk::{Direct, Fake};
+    use crate::page_types::Verdict;
 
     const MIB: u64 = 1 << 20;
+
+    /// A scan with the default settings but `smallest`, the home folder `/home`, and an empty
+    /// Keep list.
+    fn scan(disk: &dyn Disk, roots: &[PathBuf], smallest: u64) -> Scan {
+        let settings = Settings {
+            smallest,
+            ..Settings::default()
+        };
+        super::scan(disk, Path::new("/home"), roots, &settings, &Keep::default())
+    }
 
     fn fake(entries: serde_json::Value) -> Fake {
         Fake::from_json(
@@ -314,6 +524,64 @@ mod tests {
             ]
         );
         assert_eq!(scan.roots[0].files, 6);
+    }
+
+    /// A worktree with a Rust project in it, its Cargo.toml and .git file too small to list, and a
+    /// Docker volume: each is an item with its checks' results and verdict.
+    #[test]
+    fn items_are_recognized_checked_and_judged() {
+        let now = Timestamp::now().as_second();
+        let disk = Fake::from_json(
+            &json!({
+                "entries": [
+                    folder("/home"),
+                    folder("/home/wt"),
+                    {"path": "/home/wt/.git", "kind": "file", "private": 100, "blocks": 4096},
+                    {"path": "/home/wt/Cargo.toml", "kind": "file", "private": 100, "blocks": 4096, "mtime": now - 9 * 86_400},
+                    folder("/home/wt/target"),
+                    {"path": "/home/wt/target/a", "kind": "file", "private": 300 * MIB, "blocks": 300 * MIB, "mtime": now - 9 * 86_400},
+                ],
+                "git": {"/home/wt": {"unpushed": 2}},
+                "docker": {"volumes": [{"name": "a".repeat(64), "size": 200 * MIB}, {"name": "tiny", "size": MIB}]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let scan = scan(&disk, &[PathBuf::from("/home")], 100 * MIB);
+        let items: Vec<(&str, &str, &Verdict)> = scan
+            .items
+            .iter()
+            .map(|item| (item.id.as_str(), item.kind.as_str(), &item.verdict))
+            .collect();
+        let volume = format!("docker:volume:{}", "a".repeat(64));
+        assert_eq!(
+            items,
+            [
+                (
+                    "/home/wt",
+                    "git-worktree",
+                    &Verdict::InUse {
+                        reasons: vec!["holds 2 commits on no remote".into()]
+                    }
+                ),
+                ("/home/wt/target", "cargo-target", &Verdict::CanBeDeleted),
+                (
+                    volume.as_str(),
+                    "docker-volume-unnamed",
+                    &Verdict::CanBeDeleted
+                ),
+            ]
+        );
+        assert_eq!(
+            scan.items[1]
+                .checks
+                .iter()
+                .map(|check| check.check.as_str())
+                .collect::<Vec<_>>(),
+            ["processes", "project_processes", "recent_writes"]
+        );
+        assert!(scan.items[1].temporary);
+        assert!(!scan.items[0].temporary);
     }
 
     #[test]

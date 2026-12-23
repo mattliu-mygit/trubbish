@@ -34,6 +34,11 @@ smallest: number,
  */
 roots: Array<Node>, 
 /**
+ * The items Trubbish recognized, each with its verdict and why, largest first. The page's
+ * views filter this one list.
+ */
+items: Array<Item>, 
+/**
  * What kept part of the scan from running, such as a root that isn't there.
  */
 problems: Array<string>, };
@@ -73,3 +78,56 @@ unreadable: boolean,
 children: Array<Node>, };
 
 export type NodeKind = "folder" | "file";
+
+export type Item = { 
+/**
+ * Its path, or for Docker `docker:volume:<name>`, `docker:image:<id>`, or
+ * `docker:build-cache`. `explain` and `keep` take it.
+ */
+id: string, 
+/**
+ * What the page shows: the path, or such as `Docker volume app_db`.
+ */
+name: string, 
+/**
+ * The kind's ID in Trubbish's table, such as `cargo-target`.
+ */
+kind: string, 
+/**
+ * Such as `Rust build output`.
+ */
+label: string, 
+/**
+ * What deleting it would free, in bytes, as `Node::private` counts.
+ */
+private: number, blocks: number, 
+/**
+ * When anything in it was last written, seconds since 1970; for a Docker image when it was
+ * made, for the build cache when a build last used it, and 0 for a volume.
+ */
+modified: number, 
+/**
+ * A command can make it again, such as `cargo build` for `target/`, so once nothing uses it it
+ * can be deleted. Otherwise it holds your work and is at most Check first.
+ */
+temporary: boolean, 
+/**
+ * Why it is or isn't temporary, such as `cargo build makes it again`.
+ */
+why: string, verdict: Verdict, 
+/**
+ * Each in-use check and what it found, in the kind's order.
+ */
+checks: Array<CheckResult>, };
+
+export type Verdict = { "is": "can_be_deleted" } | { "is": "check_first" } | { "is": "in_use", reasons: Array<string>, } | { "is": "kept", why: string, };
+
+export type CheckResult = { 
+/**
+ * Such as `processes`, `recent_writes`, `unsaved_git`, `tool`, or `containers`.
+ */
+check: string, in_use: boolean, 
+/**
+ * What it found, such as `last written 3 h ago` or `no process works in it or holds a file in it`.
+ */
+says: string, };

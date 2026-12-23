@@ -37,6 +37,7 @@ export function scanOf(roots: Node[], extra: Partial<Scan> = {}): Scan {
     space: { total: 926 * GIB, free: 358 * GIB },
     smallest: 100 * MIB,
     roots,
+    items: [],
     problems: [],
     ...extra,
   };

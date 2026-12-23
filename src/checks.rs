@@ -1,0 +1,696 @@
+//! The in-use checks: whether anything on the machine uses an item now, judged from the machine
+//! rather than any app's records, as the owner's past cleanup sessions did. A scan reads the
+//! process table and Docker once (`Machine`) and runs each item's kind's checks against them; git
+//! runs per checkout. A check that can't read what it needs, such as git failing, counts the item
+//! as in use, so a failure never makes something look deletable.
+
+use std::path::{Path, PathBuf};
+
+use crate::disk::{Disk, Docker, Holder, Holders, How};
+use crate::kinds::{Kind, Tool};
+use crate::page_types::{CheckResult, Verdict};
+
+#[derive(Clone, Copy)]
+pub enum Check {
+    /// A process works in the item or holds a file in it.
+    Processes,
+    /// A process works in the item's project, the checkout holding it or else the folder holding
+    /// it, such as cargo in the project above `target/` or a dev server beside `node_modules`.
+    ProjectProcesses,
+    /// Something in it was written within the recent-write window (a setting, 24 h by default).
+    RecentWrites,
+    /// Something in it was written in the last this many days: transcripts are offered only once
+    /// they're this old.
+    OlderThan(u32),
+    /// The checkout holds uncommitted files, commits on no remote, or commits no branch holds.
+    UnsavedGit,
+    /// The tool that owns it holds its lock or is running.
+    ToolLock(&'static Tool),
+    /// A Docker container uses it: mounts the folder or volume, was made from the image, or a
+    /// build uses the build cache.
+    ContainerUses,
+}
+
+/// What the checks read from the machine, once per scan.
+pub struct Machine<'a> {
+    pub disk: &'a dyn Disk,
+    /// The processes, or why they couldn't be read, when every check that needs them fails closed.
+    pub holders: Result<Holders, String>,
+    /// Docker, None when it isn't installed, or why it didn't answer, as when its VM is stopped.
+    pub docker: Result<Option<Docker>, String>,
+    /// Seconds since 1970.
+    pub now: i64,
+    /// The recent-write window, in hours.
+    pub recent_hours: u32,
+}
+
+/// What a check looks at.
+pub enum Target {
+    Path {
+        path: PathBuf,
+        /// The checkout holding it, else the folder holding it (`kinds::Found::project`).
+        project: PathBuf,
+        main_checkout: bool,
+    },
+    Volume(String),
+    Image {
+        containers: u32,
+    },
+    BuildCache {
+        in_use: bool,
+    },
+}
+
+/// Runs `kind`'s checks on `target`, last written at `modified` (seconds since 1970).
+pub fn run(kind: &Kind, target: &Target, modified: i64, machine: &Machine) -> Vec<CheckResult> {
+    kind.checks
+        .iter()
+        .map(|check| one(*check, target, modified, machine))
+        .collect()
+}
+
+/// The verdict for an item: Kept when the Keep list names it, else In use when a check found it
+/// in use, else the kind's verdict for an unused item.
+pub fn judge(if_unused: &Verdict, checks: &[CheckResult], kept: Option<&str>) -> Verdict {
+    if let Some(why) = kept {
+        return Verdict::Kept { why: why.into() };
+    }
+    let reasons: Vec<String> = checks
+        .iter()
+        .filter(|check| check.in_use)
+        .map(|check| check.says.clone())
+        .collect();
+    if reasons.is_empty() {
+        if_unused.clone()
+    } else {
+        Verdict::InUse { reasons }
+    }
+}
+
+fn result(check: &str, in_use: bool, says: String) -> CheckResult {
+    CheckResult {
+        check: check.into(),
+        in_use,
+        says,
+    }
+}
+
+fn one(check: Check, target: &Target, modified: i64, machine: &Machine) -> CheckResult {
+    match check {
+        Check::Processes => {
+            let Target::Path { path, .. } = target else {
+                return result("processes", false, "no process can hold it".into());
+            };
+            match &machine.holders {
+                Ok(holders) => {
+                    let found = holders.of(path);
+                    if found.is_empty() {
+                        result(
+                            "processes",
+                            false,
+                            "no process works in it or holds a file in it".into(),
+                        )
+                    } else {
+                        result("processes", true, describe(&found, path, "it"))
+                    }
+                }
+                Err(error) => result(
+                    "processes",
+                    true,
+                    format!("can't read the processes: {error}"),
+                ),
+            }
+        }
+        Check::ProjectProcesses => {
+            let Target::Path { path, project, .. } = target else {
+                return result(
+                    "project_processes",
+                    false,
+                    "it has no project folder".into(),
+                );
+            };
+            match &machine.holders {
+                Ok(holders) => {
+                    // A process working in the item itself is the Processes check's.
+                    let found: Vec<Holder> = holders
+                        .working_in(project)
+                        .into_iter()
+                        .filter(|holder| !matches!(&holder.how, How::WorksIn(cwd) if cwd.starts_with(path)))
+                        .collect();
+                    if found.is_empty() {
+                        result(
+                            "project_processes",
+                            false,
+                            format!("no process works in its project, {}", project.display()),
+                        )
+                    } else {
+                        result(
+                            "project_processes",
+                            true,
+                            describe(&found, project, "its project"),
+                        )
+                    }
+                }
+                Err(error) => result(
+                    "project_processes",
+                    true,
+                    format!("can't read the processes: {error}"),
+                ),
+            }
+        }
+        Check::RecentWrites => {
+            let window = i64::from(machine.recent_hours) * 3600;
+            let age = machine.now - modified;
+            if modified > 0 && age < window {
+                result(
+                    "recent_writes",
+                    true,
+                    format!(
+                        "written {} ago, within the last {}",
+                        ago(age),
+                        hours(machine.recent_hours)
+                    ),
+                )
+            } else if modified > 0 {
+                result(
+                    "recent_writes",
+                    false,
+                    format!("last written {} ago", ago(age)),
+                )
+            } else {
+                result("recent_writes", false, "no write time recorded".into())
+            }
+        }
+        Check::OlderThan(days) => {
+            let age = machine.now - modified;
+            if age < i64::from(days) * 86_400 {
+                result(
+                    "older_than",
+                    true,
+                    format!(
+                        "written {} ago; offered once nothing in it is {days} days new",
+                        ago(age)
+                    ),
+                )
+            } else {
+                result(
+                    "older_than",
+                    false,
+                    format!("last written {} ago", ago(age)),
+                )
+            }
+        }
+        Check::UnsavedGit => {
+            let Target::Path {
+                path,
+                main_checkout,
+                ..
+            } = target
+            else {
+                return result("unsaved_git", false, "not a checkout".into());
+            };
+            match machine.disk.git(path, *main_checkout) {
+                Ok(state) => {
+                    let mut found = Vec::new();
+                    if state.uncommitted > 0 {
+                        found.push(count(
+                            state.uncommitted,
+                            "uncommitted file",
+                            "uncommitted files",
+                        ));
+                    }
+                    if state.unheld > 0 {
+                        found.push(count(
+                            state.unheld,
+                            "commit no branch holds",
+                            "commits no branch holds",
+                        ));
+                    } else if state.unpushed > 0 {
+                        found.push(count(
+                            state.unpushed,
+                            "commit on no remote",
+                            "commits on no remote",
+                        ));
+                    }
+                    if found.is_empty() {
+                        result(
+                            "unsaved_git",
+                            false,
+                            "every commit is on a remote and nothing is uncommitted".into(),
+                        )
+                    } else {
+                        result(
+                            "unsaved_git",
+                            true,
+                            format!("holds {}", found.join(" and ")),
+                        )
+                    }
+                }
+                Err(error) => result(
+                    "unsaved_git",
+                    true,
+                    format!("can't read its git state: {error}"),
+                ),
+            }
+        }
+        Check::ToolLock(tool) => tool_lock(tool, target, machine),
+        Check::ContainerUses => containers(target, machine),
+    }
+}
+
+fn tool_lock(tool: &Tool, target: &Target, machine: &Machine) -> CheckResult {
+    let holders = match &machine.holders {
+        Ok(holders) => holders,
+        Err(error) => return result("tool", true, format!("can't read the processes: {error}")),
+    };
+    if let (Some(lock), Target::Path { path, .. }) = (tool.lock, target) {
+        let file = path.join(lock);
+        if let Some(holder) = holders.of(&file).first() {
+            return result(
+                "tool",
+                true,
+                format!(
+                    "{} (process {}) holds {}'s lock, {lock}",
+                    holder.name, holder.pid, tool.name
+                ),
+            );
+        }
+    }
+    let running: Vec<Holder> = tool
+        .programs
+        .iter()
+        .flat_map(|program| holders.named(program))
+        .collect();
+    match running.first() {
+        Some(holder) => result(
+            "tool",
+            true,
+            format!(
+                "{} is running ({}, process {})",
+                tool.name, holder.name, holder.pid
+            ),
+        ),
+        None if tool.lock.is_some() => result(
+            "tool",
+            false,
+            format!("no process holds {}'s lock", tool.name),
+        ),
+        None => result("tool", false, format!("{} isn't running", tool.name)),
+    }
+}
+
+fn containers(target: &Target, machine: &Machine) -> CheckResult {
+    let docker = match &machine.docker {
+        Ok(Some(docker)) => docker,
+        Ok(None) => return result("containers", false, "Docker isn't installed".into()),
+        // Docker not answering is most often its VM stopped, when no container runs.
+        Err(error) => return result("containers", false, format!("no container runs: {error}")),
+    };
+    let state = |running: bool| if running { "running" } else { "stopped" };
+    match target {
+        Target::Path { path, .. } => {
+            // Only a running container uses a folder; a stopped one's mounts say nothing.
+            let using: Vec<String> = docker
+                .containers
+                .iter()
+                .filter(|container| {
+                    container.running
+                        && container
+                            .mounts
+                            .iter()
+                            .any(|mount| Path::new(mount).starts_with(path))
+                })
+                .map(|container| {
+                    format!(
+                        "container {} (running) mounts a folder in it",
+                        container.name
+                    )
+                })
+                .collect();
+            match using.first() {
+                Some(first) => result("containers", true, first.clone()),
+                None => result("containers", false, "no running container mounts it".into()),
+            }
+        }
+        Target::Volume(name) => {
+            let using: Vec<String> = docker
+                .containers
+                .iter()
+                .filter(|container| container.mounts.iter().any(|mount| mount == name))
+                .map(|container| format!("{} ({})", container.name, state(container.running)))
+                .collect();
+            if using.is_empty() {
+                result("containers", false, "no container uses it".into())
+            } else {
+                result(
+                    "containers",
+                    true,
+                    format!("container {} uses it", using.join(", ")),
+                )
+            }
+        }
+        Target::Image { containers } => {
+            if *containers > 0 {
+                result(
+                    "containers",
+                    true,
+                    count(
+                        *containers,
+                        "container was made from it",
+                        "containers were made from it",
+                    ),
+                )
+            } else {
+                result("containers", false, "no container was made from it".into())
+            }
+        }
+        Target::BuildCache { in_use } => {
+            if *in_use {
+                result("containers", true, "a build uses it now".into())
+            } else {
+                result("containers", false, "no build uses it now".into())
+            }
+        }
+    }
+}
+
+/// Such as `cargo (process 4120) works in it` or `uv (process 7) holds .lock`, with up to three
+/// processes and how many more; paths are shown from `base`, which is `whole`, such as `it`.
+fn describe(holders: &[Holder], base: &Path, whole: &str) -> String {
+    let shown = |path: &PathBuf| match path.strip_prefix(base) {
+        Ok(rest) if rest.as_os_str().is_empty() => whole.to_string(),
+        Ok(rest) if whole == "it" => rest.display().to_string(),
+        Ok(rest) => format!("{} in {whole}", rest.display()),
+        Err(_) => path.display().to_string(),
+    };
+    let mut parts: Vec<String> = holders
+        .iter()
+        .take(3)
+        .map(|holder| {
+            let how = match &holder.how {
+                How::WorksIn(cwd) => format!("works in {}", shown(cwd)),
+                How::Holds(file) => format!("holds {}", shown(file)),
+                How::Runs => "runs".to_string(),
+            };
+            format!("{} (process {}) {how}", holder.name, holder.pid)
+        })
+        .collect();
+    if holders.len() > 3 {
+        parts.push(format!("{} more", holders.len() - 3));
+    }
+    parts.join("; ")
+}
+
+fn count(number: u32, one: &str, many: &str) -> String {
+    if number == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{number} {many}")
+    }
+}
+
+/// Such as `40 min`, `3 h`, or `5 days`.
+fn ago(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    if seconds < 3600 {
+        format!("{} min", seconds / 60)
+    } else if seconds < 2 * 86_400 {
+        format!("{} h", seconds / 3600)
+    } else {
+        format!("{} days", seconds / 86_400)
+    }
+}
+
+fn hours(hours: u32) -> String {
+    if hours.is_multiple_of(24) && hours >= 48 {
+        format!("{} days", hours / 24)
+    } else {
+        format!("{hours} h")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::disk::Fake;
+    use crate::kinds::by_id;
+
+    const NOW: i64 = 1_800_000_000;
+
+    /// A fake machine: `processes`, `git`, and `docker` as `Fake` reads them.
+    fn fake(
+        processes: serde_json::Value,
+        git: serde_json::Value,
+        docker: serde_json::Value,
+    ) -> Fake {
+        Fake::from_json(
+            &json!({"entries": [], "processes": processes, "git": git, "docker": docker})
+                .to_string(),
+        )
+        .unwrap()
+    }
+
+    fn machine(disk: &Fake) -> Machine<'_> {
+        Machine {
+            disk,
+            holders: disk.holders(),
+            docker: disk.docker(),
+            now: NOW,
+            recent_hours: 24,
+        }
+    }
+
+    fn path(path: &str) -> Target {
+        let path = PathBuf::from(path);
+        Target::Path {
+            project: path.parent().unwrap().to_owned(),
+            path,
+            main_checkout: false,
+        }
+    }
+
+    fn check(check: Check, target: &Target, modified: i64, disk: &Fake) -> (bool, String) {
+        let result = one(check, target, modified, &machine(disk));
+        (result.in_use, result.says)
+    }
+
+    #[test]
+    fn processes_finds_one_working_in_the_item_or_holding_a_file_in_it() {
+        let disk = fake(
+            json!([
+                {"pid": 7, "name": "cargo", "cwd": "/home/app", "files": ["/home/app/target/debug/.cargo-lock"]},
+                {"pid": 8, "name": "zsh", "cwd": "/home/app/target/debug"},
+                {"pid": 9, "name": "vim", "cwd": "/home/other", "files": ["/home/app-old/x"]}
+            ]),
+            json!({}),
+            json!(null),
+        );
+        assert_eq!(
+            check(Check::Processes, &path("/home/app/target"), 0, &disk),
+            (
+                true,
+                "cargo (process 7) holds debug/.cargo-lock; zsh (process 8) works in debug".into()
+            )
+        );
+        // /home/app-old isn't beneath /home/app.
+        assert_eq!(
+            check(Check::Processes, &path("/home/app"), 0, &disk).1,
+            "cargo (process 7) works in it; zsh (process 8) works in target/debug"
+        );
+        assert!(!check(Check::Processes, &path("/home/elsewhere"), 0, &disk).0);
+    }
+
+    #[test]
+    fn project_processes_finds_one_working_beside_the_item() {
+        let disk = fake(
+            json!([{"pid": 7, "name": "node", "cwd": "/home/app/src"}]),
+            json!({}),
+            json!(null),
+        );
+        assert_eq!(
+            check(
+                Check::ProjectProcesses,
+                &path("/home/app/node_modules"),
+                0,
+                &disk
+            ),
+            (true, "node (process 7) works in src in its project".into())
+        );
+        assert!(
+            !check(
+                Check::ProjectProcesses,
+                &path("/home/lib/node_modules"),
+                0,
+                &disk
+            )
+            .0
+        );
+    }
+
+    #[test]
+    fn recent_writes_follow_the_window_and_older_than_its_days() {
+        let disk = fake(json!([]), json!({}), json!(null));
+        assert_eq!(
+            check(Check::RecentWrites, &path("/a"), NOW - 3 * 3600, &disk),
+            (true, "written 3 h ago, within the last 24 h".into())
+        );
+        assert_eq!(
+            check(Check::RecentWrites, &path("/a"), NOW - 5 * 86_400, &disk),
+            (false, "last written 5 days ago".into())
+        );
+        let mut week = machine(&disk);
+        week.recent_hours = 168;
+        assert!(one(Check::RecentWrites, &path("/a"), NOW - 5 * 86_400, &week).in_use);
+        assert!(check(Check::OlderThan(30), &path("/a"), NOW - 10 * 86_400, &disk).0);
+        assert!(!check(Check::OlderThan(30), &path("/a"), NOW - 40 * 86_400, &disk).0);
+    }
+
+    #[test]
+    fn unsaved_git_names_what_deleting_would_lose_and_fails_closed() {
+        let disk = fake(
+            json!([]),
+            json!({
+                "/r/clean": {},
+                "/r/dirty": {"uncommitted": 38},
+                "/r/ahead": {"unpushed": 28},
+                "/r/detached": {"unpushed": 3, "unheld": 2}
+            }),
+            json!(null),
+        );
+        assert!(!check(Check::UnsavedGit, &path("/r/clean"), 0, &disk).0);
+        assert_eq!(
+            check(Check::UnsavedGit, &path("/r/dirty"), 0, &disk).1,
+            "holds 38 uncommitted files"
+        );
+        assert_eq!(
+            check(Check::UnsavedGit, &path("/r/ahead"), 0, &disk).1,
+            "holds 28 commits on no remote"
+        );
+        assert_eq!(
+            check(Check::UnsavedGit, &path("/r/detached"), 0, &disk).1,
+            "holds 2 commits no branch holds"
+        );
+        let (in_use, says) = check(Check::UnsavedGit, &path("/r/gone"), 0, &disk);
+        assert!(
+            in_use && says.starts_with("can't read its git state"),
+            "{says}"
+        );
+    }
+
+    #[test]
+    fn tool_lock_finds_a_held_lock_or_a_running_program() {
+        let disk = fake(
+            json!([
+                {"pid": 52, "name": "uv", "cwd": "/home/research", "files": ["/home/.cache/uv/.lock"]},
+                {"pid": 60, "name": "whooper"}
+            ]),
+            json!({}),
+            json!(null),
+        );
+        let uv = &by_id("uv-cache").unwrap().checks[0];
+        assert_eq!(
+            check(*uv, &path("/home/.cache/uv"), 0, &disk),
+            (true, "uv (process 52) holds uv's lock, .lock".into())
+        );
+        let whooper = &by_id("whooper-cache").unwrap().checks[0];
+        assert_eq!(
+            check(*whooper, &path("/home/.cache/whooper/checkouts"), 0, &disk),
+            (true, "Whooper is running (whooper, process 60)".into())
+        );
+        let idle = fake(json!([]), json!({}), json!(null));
+        assert_eq!(
+            check(*uv, &path("/home/.cache/uv"), 0, &idle),
+            (false, "no process holds uv's lock".into())
+        );
+    }
+
+    #[test]
+    fn container_uses_finds_mounts_volumes_images_and_builds() {
+        let disk = fake(
+            json!([]),
+            json!({}),
+            json!({"containers": [
+                {"name": "db-1", "running": true, "mounts": ["app_db", "/tmp/wt/init.sql"]},
+                {"name": "old", "running": false, "mounts": ["/tmp/other/x"]}
+            ]}),
+        );
+        assert_eq!(
+            check(
+                Check::ContainerUses,
+                &Target::Volume("app_db".into()),
+                0,
+                &disk
+            ),
+            (true, "container db-1 (running) uses it".into())
+        );
+        assert!(
+            !check(
+                Check::ContainerUses,
+                &Target::Volume("0123".into()),
+                0,
+                &disk
+            )
+            .0
+        );
+        assert!(check(Check::ContainerUses, &path("/tmp/wt"), 0, &disk).0);
+        assert!(
+            !check(Check::ContainerUses, &path("/tmp/other"), 0, &disk).0,
+            "stopped"
+        );
+        assert!(
+            check(
+                Check::ContainerUses,
+                &Target::Image { containers: 2 },
+                0,
+                &disk
+            )
+            .0
+        );
+        assert!(
+            !check(
+                Check::ContainerUses,
+                &Target::BuildCache { in_use: false },
+                0,
+                &disk
+            )
+            .0
+        );
+        let none = fake(json!([]), json!({}), json!(null));
+        assert_eq!(
+            check(Check::ContainerUses, &path("/a"), 0, &none),
+            (false, "Docker isn't installed".into())
+        );
+    }
+
+    #[test]
+    fn judge_keeps_what_the_keep_list_names_then_what_a_check_finds_in_use() {
+        let in_use = result("processes", true, "cargo (process 7) works in it".into());
+        let unused = result("recent_writes", false, "last written 5 days ago".into());
+        assert_eq!(
+            judge(
+                &Verdict::CanBeDeleted,
+                &[unused.clone(), in_use.clone()],
+                None
+            ),
+            Verdict::InUse {
+                reasons: vec!["cargo (process 7) works in it".into()]
+            }
+        );
+        assert_eq!(
+            judge(&Verdict::CheckFirst, std::slice::from_ref(&unused), None),
+            Verdict::CheckFirst
+        );
+        assert_eq!(
+            judge(
+                &Verdict::CanBeDeleted,
+                &[unused],
+                Some("another agent reviews here")
+            ),
+            Verdict::Kept {
+                why: "another agent reviews here".into()
+            }
+        );
+    }
+}

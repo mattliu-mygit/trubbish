@@ -9,17 +9,17 @@ fn settings_save_check_and_apply_to_the_next_scan() {
     let trubbish = Trubbish::new();
     assert_eq!(
         trubbish.json(&["get-settings"]),
-        json!({"smallest_mib": 100})
+        json!({"smallest_mib": 100, "recent_hours": 24})
     );
     let refused = trubbish.refused(&["save-settings", r#"{"smallest_mib": 2}"#]);
     assert!(refused.contains("smallest_mib"), "{refused}");
     assert_eq!(
         trubbish.json(&["save-settings", r#"{"smallest_mib": 16}"#]),
-        json!({"smallest_mib": 16})
+        json!({"smallest_mib": 16, "recent_hours": 24})
     );
     assert_eq!(
         trubbish.json(&["get-settings"]),
-        json!({"smallest_mib": 16})
+        json!({"smallest_mib": 16, "recent_hours": 24})
     );
 
     trubbish.disk(

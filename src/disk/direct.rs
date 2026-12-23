@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::thread;
 
-use super::{Disk, Entry, EntryKind, Holder, Space};
+use super::{Disk, Docker, Entry, EntryKind, GitState, Holders, Space};
 use crate::Result;
 
 pub struct Direct {
@@ -42,9 +42,16 @@ impl Disk for Direct {
         Ok(())
     }
 
-    fn holders(&self, _path: &Path) -> Result<Vec<Holder>> {
-        // Phase 2 reads every process's working folder and open files here.
-        Ok(Vec::new())
+    fn holders(&self) -> Result<Holders> {
+        Ok(Holders::new(super::processes::list()))
+    }
+
+    fn git(&self, folder: &Path, main: bool) -> Result<GitState> {
+        super::git::state(folder, main)
+    }
+
+    fn docker(&self) -> Result<Option<Docker>> {
+        super::docker::read()
     }
 
     fn free_space(&self) -> Result<Space> {

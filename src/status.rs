@@ -79,6 +79,28 @@ fn summary(scan: &Scan) -> String {
     }
 }
 
+/// An RFC 3339 time in local time, such as `Dec 23 09:56`; the text itself when it isn't one.
+pub fn local(at: &str) -> String {
+    at.parse::<Timestamp>()
+        .map(|at| {
+            at.to_zoned_datetime(TimeZone::system())
+                .strftime("%b %-d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| at.to_owned())
+}
+
+/// Seconds since 1970 in local time, such as `Dec 23 09:56`.
+pub fn local_seconds(seconds: i64) -> String {
+    Timestamp::from_second(seconds)
+        .map(|at| {
+            at.to_zoned_datetime(TimeZone::system())
+                .strftime("%b %-d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| seconds.to_string())
+}
+
 /// Bytes in GiB, such as `358 GiB`, with one decimal under 10, such as `9.4 GiB`.
 pub fn gib(bytes: u64) -> String {
     let gib = bytes as f64 / f64::from(1u32 << 30);

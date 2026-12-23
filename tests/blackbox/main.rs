@@ -2,6 +2,7 @@
 //! (common.rs). They build into one test binary, so cargo runs them on its threads together.
 
 mod common;
+mod items;
 mod manifest;
 mod scans;
 mod settings;

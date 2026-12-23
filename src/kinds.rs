@@ -1,0 +1,682 @@
+//! `KINDS`: what Trubbish recognizes, one reviewed row per kind. A row says what the data is, how
+//! to find it, which in-use checks apply, how it would be removed, and its verdict when nothing uses
+//! it: only data a command makes again (build output, package and tool caches, Docker's leftovers)
+//! is ever Can be deleted; anything holding your work (checkouts, transcripts, named volumes) is at
+//! most Check first. Anything no row recognizes is shown in the size tree and never offered.
+//!
+//! Whether an item is in use is the checks' job (`checks.rs`), at each scan and, from Phase 5, again
+//! just before removing it; "keep this" is the Keep list's (`keep.rs`). The first rows are the kinds
+//! the owner's past cleanup sessions handled; `tests/replay` holds those decisions.
+
+use std::path::Path;
+
+use crate::checks::Check;
+use crate::page_types::{Node, NodeKind, Verdict};
+
+pub struct Kind {
+    /// Such as `cargo-target`.
+    pub id: &'static str,
+    /// Such as `Rust build output`.
+    pub label: &'static str,
+    pub matches: Match,
+    /// The in-use checks, in the order `explain` lists them.
+    pub checks: &'static [Check],
+    pub remove: Remove,
+    /// The verdict when no check finds it in use: `CanBeDeleted` for what a command makes again,
+    /// `CheckFirst` for what holds your work.
+    pub if_unused: Verdict,
+    /// Why it is or isn't temporary, as the page and `explain` say it.
+    pub why: &'static str,
+}
+
+pub enum Match {
+    /// A folder named `name` in a folder holding `beside`, such as `target` beside `Cargo.toml`.
+    Dir {
+        name: &'static str,
+        beside: Markers,
+    },
+    /// A checkout whose `.git` is a file: a linked worktree, whose branches live in its main
+    /// checkout.
+    GitWorktree,
+    /// A checkout whose `.git` is a folder: a repository's main checkout, which holds every branch.
+    GitClone,
+    /// A folder at one of these paths in the home folder, `*` standing for any one name.
+    Home(&'static [&'static str]),
+    /// A Docker volume whose name Docker made up (64 hex digits), or one a person or file named.
+    DockerVolume {
+        anonymous: bool,
+    },
+    DockerImage,
+    DockerBuildCache,
+}
+
+/// How the clean of Phase 5 would remove an item; `explain` shows it now.
+pub enum Remove {
+    /// Runs `argv` in the folder holding the item, such as `cargo clean` beside `Cargo.toml`, or in
+    /// the home folder.
+    Command {
+        argv: &'static [&'static str],
+        in_parent: bool,
+    },
+    /// Deletes the folder.
+    Rm,
+    /// Moves it to the Trash.
+    Trash,
+    /// Saves its `.agents/artifacts`, a patch and a tarball of uncommitted work, and a ref for
+    /// commits no branch holds, then runs `git worktree remove`.
+    SaveThenRemoveWorktree,
+    /// Runs this Docker command with the item's name or ID last.
+    Docker(&'static [&'static str]),
+}
+
+/// The files and folders in a folder that say what it is, as the scan meets them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Markers(u8);
+
+impl Markers {
+    pub const CARGO_TOML: Markers = Markers(1);
+    pub const PACKAGE_JSON: Markers = Markers(2);
+    /// `.git` is a file.
+    pub const GIT_FILE: Markers = Markers(4);
+    /// `.git` is a folder.
+    pub const GIT_FOLDER: Markers = Markers(8);
+
+    /// What an entry named `name` in a folder says of that folder.
+    pub fn of_entry(name: &std::ffi::OsStr, folder: bool) -> Markers {
+        match (name.as_encoded_bytes(), folder) {
+            (b"Cargo.toml", false) => Markers::CARGO_TOML,
+            (b"package.json", false) => Markers::PACKAGE_JSON,
+            (b".git", false) => Markers::GIT_FILE,
+            (b".git", true) => Markers::GIT_FOLDER,
+            _ => Markers::default(),
+        }
+    }
+
+    pub fn add(&mut self, other: Markers) {
+        self.0 |= other.0;
+    }
+
+    pub fn has(self, other: Markers) -> bool {
+        self.0 & other.0 == other.0 && other.0 != 0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// A tool whose lock or running program says it uses its data.
+pub struct Tool {
+    /// Such as `uv`.
+    pub name: &'static str,
+    /// A file in the item the tool holds open while it uses the item, such as uv's `.lock`.
+    pub lock: Option<&'static str>,
+    /// Program names whose running means the tool uses the item, matched ignoring case.
+    pub programs: &'static [&'static str],
+}
+
+const UV: Tool = Tool {
+    name: "uv",
+    lock: Some(".lock"),
+    programs: &[],
+};
+const GOPLS: Tool = Tool {
+    name: "gopls",
+    lock: None,
+    programs: &["gopls"],
+};
+const WHOOPER: Tool = Tool {
+    name: "Whooper",
+    lock: None,
+    programs: &["whooper"],
+};
+const CODEX: Tool = Tool {
+    name: "Codex",
+    lock: None,
+    programs: &["codex"],
+};
+
+const BUILD: &[Check] = &[
+    Check::Processes,
+    Check::ProjectProcesses,
+    Check::RecentWrites,
+];
+const CACHE: &[Check] = &[Check::Processes, Check::RecentWrites];
+const CHECKOUT: &[Check] = &[
+    Check::Processes,
+    Check::ContainerUses,
+    Check::RecentWrites,
+    Check::UnsavedGit,
+];
+
+/// The kinds, tried in order: home-folder paths first, as they are the most specific, then build
+/// output, then checkouts, so a cache that is a checkout counts as the cache.
+pub const KINDS: &[Kind] = &[
+    Kind {
+        id: "uv-cache",
+        label: "uv's package cache",
+        matches: Match::Home(&[".cache/uv"]),
+        checks: &[Check::ToolLock(&UV), Check::Processes, Check::RecentWrites],
+        remove: Remove::Command {
+            argv: &["uv", "cache", "clean"],
+            in_parent: false,
+        },
+        if_unused: Verdict::CanBeDeleted,
+        why: "uv downloads packages again when a project needs them",
+    },
+    Kind {
+        id: "go-build-cache",
+        label: "Go's build cache",
+        matches: Match::Home(&["Library/Caches/go-build", ".cache/go-build"]),
+        checks: CACHE,
+        remove: Remove::Command {
+            argv: &["go", "clean", "-cache"],
+            in_parent: false,
+        },
+        if_unused: Verdict::CanBeDeleted,
+        why: "the next Go build compiles again what it held",
+    },
+    Kind {
+        id: "go-module-cache",
+        label: "Go's module cache",
+        matches: Match::Home(&["go/pkg/mod"]),
+        checks: CACHE,
+        remove: Remove::Command {
+            argv: &["go", "clean", "-modcache"],
+            in_parent: false,
+        },
+        if_unused: Verdict::CanBeDeleted,
+        why: "Go downloads modules again when a build needs them",
+    },
+    Kind {
+        id: "gopls-cache",
+        label: "gopls's index",
+        matches: Match::Home(&["Library/Caches/gopls", ".cache/gopls"]),
+        checks: &[
+            Check::ToolLock(&GOPLS),
+            Check::Processes,
+            Check::RecentWrites,
+        ],
+        remove: Remove::Rm,
+        if_unused: Verdict::CanBeDeleted,
+        why: "gopls indexes a project again when an editor opens it",
+    },
+    Kind {
+        id: "npm-cache",
+        label: "npm's package cache",
+        matches: Match::Home(&[".npm/_cacache"]),
+        checks: CACHE,
+        remove: Remove::Rm,
+        if_unused: Verdict::CanBeDeleted,
+        why: "npm downloads packages again when an install needs them",
+    },
+    Kind {
+        id: "pnpm-store",
+        label: "pnpm's package store",
+        matches: Match::Home(&["Library/pnpm/store", ".local/share/pnpm/store"]),
+        checks: CACHE,
+        remove: Remove::Rm,
+        if_unused: Verdict::CanBeDeleted,
+        why: "pnpm downloads packages again; installed node_modules keep their own copies",
+    },
+    Kind {
+        id: "yarn-cache",
+        label: "Yarn's package cache",
+        matches: Match::Home(&["Library/Caches/Yarn", ".cache/yarn"]),
+        checks: CACHE,
+        remove: Remove::Rm,
+        if_unused: Verdict::CanBeDeleted,
+        why: "Yarn downloads packages again when an install needs them",
+    },
+    Kind {
+        id: "pip-cache",
+        label: "pip's package cache",
+        matches: Match::Home(&["Library/Caches/pip", ".cache/pip"]),
+        checks: CACHE,
+        remove: Remove::Rm,
+        if_unused: Verdict::CanBeDeleted,
+        why: "pip downloads packages again when an install needs them",
+    },
+    Kind {
+        id: "homebrew-cache",
+        label: "Homebrew's downloads",
+        matches: Match::Home(&["Library/Caches/Homebrew"]),
+        checks: CACHE,
+        remove: Remove::Command {
+            argv: &["brew", "cleanup", "-s"],
+            in_parent: false,
+        },
+        if_unused: Verdict::CanBeDeleted,
+        why: "Homebrew downloads a package again to install it",
+    },
+    Kind {
+        id: "whooper-cache",
+        label: "Whooper's cache",
+        matches: Match::Home(&[".cache/whooper/*"]),
+        checks: &[
+            Check::ToolLock(&WHOOPER),
+            Check::Processes,
+            Check::RecentWrites,
+        ],
+        remove: Remove::Rm,
+        if_unused: Verdict::CanBeDeleted,
+        why: "Whooper clones and builds it again for its next review",
+    },
+    Kind {
+        id: "codex-transcripts",
+        label: "Codex transcripts",
+        matches: Match::Home(&[".codex/sessions/*/*", ".codex/archived_sessions"]),
+        checks: &[
+            Check::ToolLock(&CODEX),
+            Check::Processes,
+            Check::OlderThan(30),
+        ],
+        remove: Remove::Trash,
+        if_unused: Verdict::CheckFirst,
+        why: "your past Codex chats, which nothing can make again",
+    },
+    Kind {
+        id: "claude-transcripts",
+        label: "Claude Code transcripts",
+        matches: Match::Home(&[".claude/projects/*"]),
+        checks: &[Check::Processes, Check::OlderThan(30)],
+        remove: Remove::Trash,
+        if_unused: Verdict::CheckFirst,
+        why: "your past Claude Code chats, which nothing can make again",
+    },
+    Kind {
+        id: "cargo-target",
+        label: "Rust build output",
+        matches: Match::Dir {
+            name: "target",
+            beside: Markers::CARGO_TOML,
+        },
+        checks: BUILD,
+        remove: Remove::Command {
+            argv: &["cargo", "clean"],
+            in_parent: true,
+        },
+        if_unused: Verdict::CanBeDeleted,
+        why: "cargo build makes it again",
+    },
+    Kind {
+        id: "node-modules",
+        label: "JavaScript packages",
+        matches: Match::Dir {
+            name: "node_modules",
+            beside: Markers::PACKAGE_JSON,
+        },
+        checks: BUILD,
+        remove: Remove::Rm,
+        if_unused: Verdict::CanBeDeleted,
+        why: "the project's package manager installs it again",
+    },
+    Kind {
+        id: "git-worktree",
+        label: "Git worktree",
+        matches: Match::GitWorktree,
+        checks: CHECKOUT,
+        remove: Remove::SaveThenRemoveWorktree,
+        if_unused: Verdict::CheckFirst,
+        why: "a checkout holds notes and files git doesn't track",
+    },
+    Kind {
+        id: "git-clone",
+        label: "Git repository",
+        matches: Match::GitClone,
+        checks: CHECKOUT,
+        remove: Remove::Trash,
+        if_unused: Verdict::CheckFirst,
+        why: "a repository holds notes and files git doesn't track, and its branches",
+    },
+    Kind {
+        id: "docker-volume-unnamed",
+        label: "Docker volume, unnamed",
+        matches: Match::DockerVolume { anonymous: true },
+        checks: &[Check::ContainerUses],
+        remove: Remove::Docker(&["docker", "volume", "rm"]),
+        if_unused: Verdict::CanBeDeleted,
+        why: "a container left it behind, and nothing can name it to use it again",
+    },
+    Kind {
+        id: "docker-volume-named",
+        label: "Docker volume",
+        matches: Match::DockerVolume { anonymous: false },
+        checks: &[Check::ContainerUses],
+        remove: Remove::Docker(&["docker", "volume", "rm"]),
+        if_unused: Verdict::CheckFirst,
+        why: "a named volume may hold data such as a local database",
+    },
+    Kind {
+        id: "docker-image",
+        label: "Docker image",
+        matches: Match::DockerImage,
+        checks: &[Check::ContainerUses, Check::RecentWrites],
+        remove: Remove::Docker(&["docker", "image", "rm"]),
+        if_unused: Verdict::CanBeDeleted,
+        why: "Docker pulls or builds it again",
+    },
+    Kind {
+        id: "docker-build-cache",
+        label: "Docker build cache",
+        matches: Match::DockerBuildCache,
+        checks: &[Check::ContainerUses, Check::RecentWrites],
+        remove: Remove::Docker(&["docker", "builder", "prune", "--all", "--force"]),
+        if_unused: Verdict::CanBeDeleted,
+        why: "the next docker build builds its steps again",
+    },
+];
+
+pub fn by_id(id: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|kind| kind.id == id)
+}
+
+impl Kind {
+    pub fn is_checkout(&self) -> bool {
+        matches!(self.matches, Match::GitWorktree | Match::GitClone)
+    }
+
+    /// How Phase 5's clean would remove the item at `id`, such as `cargo clean in /home/me/app`.
+    pub fn removal(&self, id: &str, home: &Path) -> String {
+        let path = Path::new(id);
+        match &self.remove {
+            Remove::Command { argv, in_parent } => {
+                let folder = if *in_parent {
+                    path.parent().unwrap_or(path)
+                } else {
+                    home
+                };
+                format!("`{}` in {}", argv.join(" "), folder.display())
+            }
+            Remove::Rm => "deleted".into(),
+            Remove::Trash => "moved to the Trash".into(),
+            Remove::SaveThenRemoveWorktree => {
+                "its notes, uncommitted work, and commits no branch holds saved, then `git worktree remove`".into()
+            }
+            Remove::Docker(argv) => {
+                let name = id.rsplit(':').next().unwrap_or(id);
+                if matches!(self.matches, Match::DockerBuildCache) {
+                    format!("`{}`", argv.join(" "))
+                } else {
+                    format!("`{} {name}`", argv.join(" "))
+                }
+            }
+        }
+    }
+}
+
+/// A folder of the scan's tree that a kind recognizes.
+pub struct Found<'a> {
+    pub path: std::path::PathBuf,
+    pub node: &'a Node,
+    pub kind: &'static Kind,
+    /// The project it belongs to: the checkout holding it, else the folder holding it. A process
+    /// working anywhere in a checkout uses its build output, such as a dev server at a worktree's
+    /// root using `frontends/app/node_modules`.
+    pub project: std::path::PathBuf,
+}
+
+/// The folders in `roots` the kinds recognize. `markers` holds each listed folder's markers, by
+/// path. A root itself is never an item, nor anything beneath an item other than a checkout, so a
+/// worktree's `target/` is an item of its own but a cache's insides are not.
+pub fn recognize<'a>(
+    roots: &'a [Node],
+    home: &Path,
+    markers: &std::collections::HashMap<std::path::PathBuf, Markers>,
+) -> Vec<Found<'a>> {
+    let mut found = Vec::new();
+    for root in roots {
+        let path = Path::new(&root.name);
+        look(root, path, None, home, markers, &mut found);
+    }
+    found
+}
+
+/// Recognizes the folders beneath `node`, at `path`, inside the checkout `checkout` if any.
+fn look<'a>(
+    node: &'a Node,
+    path: &Path,
+    checkout: Option<&Path>,
+    home: &Path,
+    markers: &std::collections::HashMap<std::path::PathBuf, Markers>,
+    found: &mut Vec<Found<'a>>,
+) {
+    let here = markers.get(path).copied().unwrap_or_default();
+    for child in node
+        .children
+        .iter()
+        .filter(|child| child.kind == NodeKind::Folder)
+    {
+        let child_path = path.join(&child.name);
+        let own = markers.get(&child_path).copied().unwrap_or_default();
+        let kind = KINDS.iter().find(|kind| match &kind.matches {
+            Match::Dir { name, beside } => child.name == *name && here.has(*beside),
+            Match::GitWorktree => own.has(Markers::GIT_FILE),
+            Match::GitClone => own.has(Markers::GIT_FOLDER),
+            Match::Home(patterns) => child_path
+                .strip_prefix(home)
+                .is_ok_and(|relative| patterns.iter().any(|pattern| fits(relative, pattern))),
+            Match::DockerVolume { .. } | Match::DockerImage | Match::DockerBuildCache => false,
+        });
+        if let Some(kind) = kind {
+            found.push(Found {
+                path: child_path.clone(),
+                node: child,
+                kind,
+                project: checkout.unwrap_or(path).to_owned(),
+            });
+            if !kind.is_checkout() {
+                continue;
+            }
+            look(child, &child_path, Some(&child_path), home, markers, found);
+            continue;
+        }
+        look(child, &child_path, checkout, home, markers, found);
+    }
+}
+
+/// Whether `relative` is `pattern`, `*` standing for any one name.
+fn fits(relative: &Path, pattern: &str) -> bool {
+    let names: Vec<_> = relative.iter().collect();
+    let parts: Vec<_> = pattern.split('/').collect();
+    names.len() == parts.len()
+        && names
+            .iter()
+            .zip(&parts)
+            .all(|(name, part)| *part == "*" || name.as_encoded_bytes() == part.as_bytes())
+}
+
+/// Whether Docker made up this volume's name: 64 hex digits.
+pub fn anonymous_volume(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn folder(name: &str, children: Vec<Node>) -> Node {
+        Node {
+            name: name.into(),
+            kind: NodeKind::Folder,
+            private: 1,
+            blocks: 1,
+            files: 1,
+            modified: 0,
+            unreadable: false,
+            children,
+        }
+    }
+
+    fn ids(found: &[Found]) -> Vec<(String, &'static str)> {
+        found
+            .iter()
+            .map(|found| (found.path.display().to_string(), found.kind.id))
+            .collect()
+    }
+
+    #[test]
+    fn build_output_belongs_to_the_checkout_holding_it() {
+        let roots = vec![folder(
+            "/home/me",
+            vec![
+                folder(
+                    "wt",
+                    vec![folder("web", vec![folder("node_modules", vec![])])],
+                ),
+                folder("loose", vec![folder("node_modules", vec![])]),
+            ],
+        )];
+        let markers: HashMap<PathBuf, Markers> = [
+            ("/home/me/wt", Markers::GIT_FILE),
+            ("/home/me/wt/web", Markers::PACKAGE_JSON),
+            ("/home/me/loose", Markers::PACKAGE_JSON),
+        ]
+        .into_iter()
+        .map(|(path, markers)| (PathBuf::from(path), markers))
+        .collect();
+        let found = recognize(&roots, Path::new("/home/me"), &markers);
+        let projects: Vec<_> = found
+            .iter()
+            .map(|found| {
+                (
+                    found.path.display().to_string(),
+                    found.project.display().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            projects,
+            [
+                ("/home/me/wt".into(), "/home/me".into()),
+                ("/home/me/wt/web/node_modules".into(), "/home/me/wt".into()),
+                (
+                    "/home/me/loose/node_modules".into(),
+                    "/home/me/loose".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_kind_id_is_unique_and_a_kind_that_holds_work_is_never_can_be_deleted() {
+        for (at, kind) in KINDS.iter().enumerate() {
+            assert!(
+                KINDS[..at].iter().all(|other| other.id != kind.id),
+                "{}",
+                kind.id
+            );
+            assert!(!kind.checks.is_empty(), "{} has checks", kind.id);
+            assert!(
+                matches!(kind.if_unused, Verdict::CanBeDeleted | Verdict::CheckFirst),
+                "{}",
+                kind.id
+            );
+            if matches!(kind.remove, Remove::Trash | Remove::SaveThenRemoveWorktree) {
+                assert_eq!(kind.if_unused, Verdict::CheckFirst, "{}", kind.id);
+            }
+        }
+    }
+
+    #[test]
+    fn it_recognizes_build_output_beside_its_marker_checkouts_and_home_paths() {
+        let roots = vec![folder(
+            "/home/me",
+            vec![
+                folder(
+                    "repos",
+                    vec![
+                        folder(
+                            "app",
+                            vec![
+                                folder("target", vec![folder("debug", vec![])]),
+                                folder("node_modules", vec![folder("node_modules", vec![])]),
+                            ],
+                        ),
+                        // No Cargo.toml beside it: not build output.
+                        folder("notes", vec![folder("target", vec![])]),
+                    ],
+                ),
+                folder(
+                    ".cache",
+                    vec![
+                        folder("uv", vec![]),
+                        folder(
+                            "whooper",
+                            vec![folder("checkouts", vec![folder("pr-1", vec![])])],
+                        ),
+                    ],
+                ),
+                folder(
+                    ".codex",
+                    vec![folder(
+                        "sessions",
+                        vec![folder("2026", vec![folder("11", vec![])])],
+                    )],
+                ),
+            ],
+        )];
+        let markers: HashMap<PathBuf, Markers> = [
+            (
+                "/home/me/repos/app",
+                Markers(Markers::CARGO_TOML.0 | Markers::PACKAGE_JSON.0 | Markers::GIT_FILE.0),
+            ),
+            (
+                "/home/me/.cache/whooper/checkouts/pr-1",
+                Markers::GIT_FOLDER,
+            ),
+        ]
+        .into_iter()
+        .map(|(path, markers)| (PathBuf::from(path), markers))
+        .collect();
+        let found = recognize(&roots, Path::new("/home/me"), &markers);
+        assert_eq!(
+            ids(&found),
+            [
+                ("/home/me/repos/app".into(), "git-worktree"),
+                ("/home/me/repos/app/target".into(), "cargo-target"),
+                ("/home/me/repos/app/node_modules".into(), "node-modules"),
+                ("/home/me/.cache/uv".into(), "uv-cache"),
+                ("/home/me/.cache/whooper/checkouts".into(), "whooper-cache"),
+                (
+                    "/home/me/.codex/sessions/2026/11".into(),
+                    "codex-transcripts"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn markers_and_volume_names() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            Markers::of_entry(OsStr::new(".git"), false),
+            Markers::GIT_FILE
+        );
+        assert_eq!(
+            Markers::of_entry(OsStr::new(".git"), true),
+            Markers::GIT_FOLDER
+        );
+        assert!(Markers::of_entry(OsStr::new("Cargo.toml"), true).is_empty());
+        assert!(anonymous_volume(&"ab12".repeat(16)));
+        assert!(!anonymous_volume("app_db"));
+    }
+
+    #[test]
+    fn removal_says_the_command_and_where() {
+        let home = Path::new("/home/me");
+        let target = by_id("cargo-target").unwrap();
+        assert_eq!(
+            target.removal("/home/me/app/target", home),
+            "`cargo clean` in /home/me/app"
+        );
+        let volume = by_id("docker-volume-named").unwrap();
+        assert_eq!(
+            volume.removal("docker:volume:app_db", home),
+            "`docker volume rm app_db`"
+        );
+    }
+}

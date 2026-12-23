@@ -22,6 +22,8 @@ const HEADER: &str = "# Trubbish's settings. Prompting Time's Settings tab saves
 pub struct Settings {
     /// Items smaller than this, in bytes, are folded into their folder's total (`scan.rs`).
     pub smallest: u64,
+    /// What was written to within this many hours is in use (`checks.rs`).
+    pub recent_hours: u32,
 }
 
 impl Default for Settings {
@@ -36,8 +38,13 @@ fn from_values(values: &Map<String, Value>) -> Settings {
     let mib = values["smallest_mib"]
         .as_u64()
         .expect("the schema makes smallest_mib a positive integer");
+    let recent_hours = values["recent_hours"]
+        .as_u64()
+        .and_then(|hours| u32::try_from(hours).ok())
+        .expect("the schema makes recent_hours an integer from 1 to 720");
     Settings {
         smallest: mib << 20,
+        recent_hours,
     }
 }
 

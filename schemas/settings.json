@@ -11,6 +11,14 @@
       "minimum": 16,
       "maximum": 10240,
       "default": 100
+    },
+    "recent_hours": {
+      "title": "Written recently (hours)",
+      "description": "Anything written to in this many hours counts as in use, so it is never Can be deleted or Check first. From 1 to 720 hours (30 days).",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 720,
+      "default": 24
     }
   }
 }

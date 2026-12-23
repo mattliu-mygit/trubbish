@@ -1,0 +1,186 @@
+//! Items in a scan: what Trubbish recognizes, each check's result, and the verdict, in `view` and
+//! `explain`; and the Keep list, from `keep` and `unkeep` and the shared file other agents write.
+
+use serde_json::{Value, json};
+
+use crate::common::*;
+
+fn file(path: &str, private: u64, mtime: i64) -> Value {
+    json!({"path": path, "kind": "file", "private": private, "blocks": private, "mtime": mtime})
+}
+
+fn folder(path: &str) -> Value {
+    json!({"path": path, "kind": "folder"})
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// A home folder with two Rust projects, one cargo builds in now; a worktree with uncommitted
+/// files; and Docker with a volume a running container uses.
+fn machine(trubbish: &Trubbish) {
+    let old = now() - 5 * 86_400;
+    trubbish.machine(
+        358 * GIB,
+        json!([
+            folder("~/repos"),
+            folder("~/repos/idle"),
+            file("~/repos/idle/Cargo.toml", 1, old),
+            folder("~/repos/idle/target"),
+            file("~/repos/idle/target/build", 2 * GIB, old),
+            folder("~/repos/busy"),
+            file("~/repos/busy/Cargo.toml", 1, old),
+            folder("~/repos/busy/target"),
+            file("~/repos/busy/target/build", 3 * GIB, old),
+            folder("~/repos/wt"),
+            file("~/repos/wt/.git", 1, old),
+            file("~/repos/wt/data.bin", 500 * MIB, old),
+        ]),
+        json!({
+            "processes": [{"pid": 41, "name": "cargo", "cwd": "~/repos/busy", "files": ["~/repos/busy/target/debug/.cargo-lock"]}],
+            "git": {"~/repos/wt": {"uncommitted": 38}},
+            "docker": {
+                "volumes": [{"name": "app_db", "size": 4 * GIB}],
+                "containers": [{"name": "app-db-1", "running": true, "mounts": ["app_db"]}]
+            }
+        }),
+    );
+}
+
+#[test]
+fn view_lists_each_item_with_its_verdict_and_reasons() {
+    let trubbish = Trubbish::new();
+    machine(&trubbish);
+    let scan = trubbish.scan_once();
+    let ids: Vec<&str> = scan["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    let (busy, idle, wt) = (
+        trubbish.path("~/repos/busy/target"),
+        trubbish.path("~/repos/idle/target"),
+        trubbish.path("~/repos/wt"),
+    );
+    assert_eq!(
+        ids,
+        [
+            "docker:volume:app_db",
+            busy.as_str(),
+            idle.as_str(),
+            wt.as_str()
+        ]
+    );
+
+    let idle = Trubbish::item(&scan, &idle);
+    assert_eq!(idle["verdict"], json!({"is": "can_be_deleted"}));
+    assert_eq!(idle["label"], "Rust build output");
+    assert_eq!(idle["temporary"], true);
+    assert_eq!(idle["why"], "cargo build makes it again");
+
+    let busy = Trubbish::item(&scan, &busy);
+    assert_eq!(
+        busy["verdict"],
+        json!({"is": "in_use", "reasons": [
+            "cargo (process 41) holds debug/.cargo-lock",
+            "cargo (process 41) works in its project",
+        ]})
+    );
+    assert_eq!(
+        Trubbish::item(&scan, &wt)["verdict"],
+        json!({"is": "in_use", "reasons": ["holds 38 uncommitted files"]})
+    );
+    assert_eq!(
+        Trubbish::item(&scan, "docker:volume:app_db")["verdict"],
+        json!({"is": "in_use", "reasons": ["container app-db-1 (running) uses it"]})
+    );
+}
+
+#[test]
+fn explain_prints_the_kind_the_verdict_and_each_check() {
+    let trubbish = Trubbish::new();
+    machine(&trubbish);
+    trubbish.scan_once();
+    let target = trubbish.path("~/repos/idle/target");
+    let text = trubbish.ok(&["explain", &target]);
+    assert!(
+        text.starts_with(&format!(
+            "{target}\nRust build output (cargo-target) · frees 2.0 GiB"
+        )),
+        "{text}"
+    );
+    for line in [
+        "Verdict: Can be deleted",
+        "Temporary: yes, cargo build makes it again",
+        "  unused  processes: no process works in it or holds a file in it",
+        "  unused  recent_writes: last written 5 days ago",
+        &format!(
+            "Removed by: `cargo clean` in {}",
+            trubbish.path("~/repos/idle")
+        ),
+    ] {
+        assert!(text.contains(line), "{line:?} in {text}");
+    }
+    let inside = trubbish.ok(&["explain", &format!("{target}/debug/app")]);
+    assert!(
+        inside.starts_with(&format!("{target}/debug/app is inside {target}.")),
+        "{inside}"
+    );
+    let unknown = trubbish.ok(&["explain", "~/Downloads/backup.tar.gz"]);
+    assert!(
+        unknown.contains("is no item Trubbish recognized"),
+        "{unknown}"
+    );
+}
+
+#[test]
+fn keep_and_unkeep_change_the_verdict_at_once_and_the_shared_file_keeps_too() {
+    let trubbish = Trubbish::new();
+    machine(&trubbish);
+    trubbish.shared_keep("# from another session\n~/repos/wt/notes # session x reviews here\n");
+    let scan = trubbish.scan_once();
+    let (idle, wt) = (
+        trubbish.path("~/repos/idle/target"),
+        trubbish.path("~/repos/wt"),
+    );
+    assert_eq!(
+        Trubbish::item(&scan, &wt)["verdict"],
+        json!({"is": "kept", "why": "session x reviews here"})
+    );
+
+    let said = trubbish.ok(&["keep", &idle, "--why", "benchmark baseline"]);
+    assert_eq!(
+        said.trim(),
+        format!("Trubbish keeps {idle}: benchmark baseline")
+    );
+    let scan = trubbish.json(&["view"])["scan"].clone();
+    assert_eq!(
+        Trubbish::item(&scan, &idle)["verdict"],
+        json!({"is": "kept", "why": "benchmark baseline"})
+    );
+    assert!(
+        trubbish
+            .ok(&["explain", &idle])
+            .contains("Verdict: Kept: benchmark baseline")
+    );
+
+    trubbish.ok(&["unkeep", &idle]);
+    let scan = trubbish.json(&["view"])["scan"].clone();
+    assert_eq!(
+        Trubbish::item(&scan, &idle)["verdict"],
+        json!({"is": "can_be_deleted"})
+    );
+
+    let refused = trubbish.refused(&["unkeep", &format!("{wt}/notes")]);
+    assert!(refused.contains("which other agents write"), "{refused}");
+    assert!(
+        trubbish
+            .refused(&["keep", "relative", "--why", "x"])
+            .contains("isn't an absolute path")
+    );
+}

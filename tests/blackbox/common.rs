@@ -47,6 +47,12 @@ impl Trubbish {
     /// Makes the fake disk `free` bytes free of 1000 GiB, holding the home folder, the temporary
     /// folder, and `entries` (as `Fake` reads them), whose paths start with `~/` for the home folder.
     pub fn disk(&self, free: u64, entries: Value) {
+        self.machine(free, entries, json!({}));
+    }
+
+    /// `disk`, plus what the in-use checks read, as `Fake` reads them: `processes`, `git`, and
+    /// `docker` in `machine`, whose paths start with `~/` for the home folder too.
+    pub fn machine(&self, free: u64, entries: Value, machine: Value) {
         let home = self.home.display().to_string();
         let mut all = vec![
             json!({"path": home, "kind": "folder"}),
@@ -59,8 +65,46 @@ impl Trubbish {
             }
             all.push(entry);
         }
-        let disk = json!({"space": {"total": 1000 * GIB, "free": free}, "entries": all});
-        fs::write(self.root.join("disk.json"), disk.to_string()).unwrap();
+        let mut disk = json!({"space": {"total": 1000 * GIB, "free": free}, "entries": all});
+        for (key, value) in machine.as_object().unwrap() {
+            disk[key] = value.clone();
+        }
+        let text = disk.to_string().replace("\"~/", &format!("\"{home}/"));
+        fs::write(self.root.join("disk.json"), text).unwrap();
+    }
+
+    /// `path` with a leading `~/` in the home folder.
+    pub fn path(&self, path: &str) -> String {
+        match path.strip_prefix("~/") {
+            Some(rest) => format!("{}/{rest}", self.home.display()),
+            None => path.to_owned(),
+        }
+    }
+
+    /// Writes `text` as the shared keep file other agents append to.
+    pub fn shared_keep(&self, text: &str) {
+        let file = self.root.join("config/trubbish/keep");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    /// Starts `trubbish run`, waits for its first scan, stops it, and returns `view`'s scan.
+    pub fn scan_once(&self) -> Value {
+        let running = self.start();
+        wait_for("the first scan", || !self.scans().is_empty());
+        drop(running);
+        self.json(&["view"])["scan"].clone()
+    }
+
+    /// The scan's item `id` (`~/` for the home folder), failing the test when it has none.
+    pub fn item(scan: &Value, id: &str) -> Value {
+        scan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap_or_else(|| panic!("no item {id} in {:#}", scan["items"]))
+            .clone()
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
@@ -69,6 +113,7 @@ impl Trubbish {
             .args(args)
             .env("XDG_STATE_HOME", &self.root)
             .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("TRUBBISH_TEST_DISK", self.root.join("disk.json"))
             .env_remove("PROMPTING_TIME_PROGRESS")
             .env("PATH", "/usr/bin:/bin")

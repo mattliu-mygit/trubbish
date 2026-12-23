@@ -13,7 +13,7 @@ use std::{env, fs};
 use jiff::Timestamp;
 use prompting_time_plugin::{progress, run_lock};
 
-use crate::{Result, disk, scan, settings, signals, state};
+use crate::{Result, disk, keep, scan, settings, signals, state};
 
 /// How often the loop looks at the stop flag, `scan-now`, and the running scan.
 const TICK: Duration = Duration::from_millis(200);
@@ -74,7 +74,7 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn home() -> Result<PathBuf> {
+pub fn home() -> Result<PathBuf> {
     env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -94,7 +94,8 @@ fn scan_once(state: &Path, home: &Path) {
     }
     let result = settings::load(state).and_then(|settings| {
         let disk = disk::choose(home)?;
-        let scan = scan::scan(disk.as_ref(), &scan::roots(home), settings.smallest);
+        let keep = keep::load(state, home, &keep::shared_file(home))?;
+        let scan = scan::scan(disk.as_ref(), home, &scan::roots(home), &settings, &keep);
         let path = scan::save(state, &scan)?;
         Ok((scan, path))
     });
