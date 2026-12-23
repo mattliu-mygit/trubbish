@@ -17,3 +17,9 @@ export function localTime(at: string): string {
   const date = new Date(at);
   return Number.isNaN(date.getTime()) ? at : date.toLocaleString(undefined, DATE_TIME);
 }
+
+/** A change in bytes with its sign, such as "+18.0 GiB" or "−2.0 GiB"; null under 1 MiB either way. */
+export function signedSize(bytes: number): string | null {
+  if (Math.abs(bytes) < MIB) return null;
+  return `${bytes > 0 ? "+" : "−"}${size(Math.abs(bytes))}`;
+}

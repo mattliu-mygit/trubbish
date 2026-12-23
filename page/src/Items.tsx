@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import { Button, ListRow, Tabs, TextField } from "solid-ditto";
 import type { Item, Verdict } from "./api.gen";
-import { size } from "./format";
+import { signedSize, size } from "./format";
 import type { PageStore, View } from "./store";
 
 /** The views: filters over the one list of items, so an item can be in several. In use or kept
@@ -29,7 +29,27 @@ export function verdictWords(item: Item): string {
   }
 }
 
-const total = (items: Item[]) => items.reduce((sum, item) => sum + item.private, 0);
+/** What deleting all of `items` would free: an item inside another of them, such as a worktree's
+ * `target/`, is already in that one's size, so it isn't added again. */
+export function freesTogether(items: Item[]): number {
+  const paths = new Set(items.map((item) => item.id));
+  const inAnother = (id: string) => {
+    for (let at = id.lastIndexOf("/"); at > 0; at = id.lastIndexOf("/", at - 1)) {
+      if (paths.has(id.slice(0, at))) return true;
+    }
+    return false;
+  };
+  return items.reduce((sum, item) => (inAnother(item.id) ? sum : sum + item.private), 0);
+}
+
+/** How the item's size changed since the scan a day before, such as "+18.0 GiB since yesterday";
+ * null when there is no such scan or it barely changed. */
+export function changeWords(item: Item): string | null {
+  if (!item.change) return null;
+  if (item.change.was === null) return "not listed yesterday";
+  const change = signedSize(item.private - item.change.was);
+  return change && `${change} since yesterday`;
+}
 
 /** The items Trubbish recognized, in one view at a time, each with its verdict and why. A row opens
  * to each check's result and Keep or Stop keeping. */
@@ -42,7 +62,7 @@ export function Items(props: { store: PageStore; items: Item[] }) {
     <section class="t-items" aria-label="Items">
       <Tabs label="Views" tabs={tabs()} value={view().value} onChange={(value) => props.store.setItemView(value as View)}>
         <p class="t-quiet" role="status">
-          {shown().length === 0 ? `No item is ${view().label.toLowerCase()}.` : `${shown().length} ${shown().length === 1 ? "item" : "items"} · frees ${size(total(shown()))}`}
+          {shown().length === 0 ? `No item is ${view().label.toLowerCase()}.` : `${shown().length} ${shown().length === 1 ? "item" : "items"} · frees ${size(freesTogether(shown()))}`}
         </p>
         <Show when={shown().some((item) => item.id.startsWith("docker:"))}>
           <p class="t-quiet">
@@ -67,7 +87,7 @@ function Row(props: { store: PageStore; item: Item }) {
       <ListRow
         icon={<span class="t-file" />}
         title={props.item.name}
-        meta={`${props.item.label} · frees ${size(props.item.private)} · ${verdictWords(props.item)}`}
+        meta={[props.item.label, `frees ${size(props.item.private)}`, changeWords(props.item), verdictWords(props.item)].filter(Boolean).join(" · ")}
         aria-expanded={open() ? "true" : "false"}
         onClick={() => props.store.openItem(open() ? null : props.item.id)}
       />

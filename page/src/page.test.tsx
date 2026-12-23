@@ -1,7 +1,7 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { describe, expect, it } from "vitest";
 import type { ViewResponse } from "./api.gen";
-import { GIB, home, items, scanOf, temporary, viewOf } from "./fixtures";
+import { GIB, home, item, items, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime } from "./format";
 import { renderWithFakeHost } from "./test/host";
 
@@ -47,6 +47,25 @@ describe("the summary", () => {
     host.send({ type: "changed", files: ["scanning"] });
     await within(container).findByText(`Scanning since ${localTime("2026-12-23T10:00:00Z")}…`);
     expect(within(container).getByRole("button", { name: "Scan now" })).toBeDisabled();
+  });
+
+  it("gives what can be deleted and what to check first, and charts the last 30 days", async () => {
+    const line = (at: string, used: number, deletable: number) => ({ at, free: 926 * GIB - used, used, can_be_deleted: deletable, check_first: 0 });
+    const history = [line("2026-12-01T06:00:00Z", 550 * GIB, 120 * GIB), line("2026-12-23T09:56:24Z", 568 * GIB, 150 * GIB)];
+    const { actions } = trubbish(viewOf(scanOf([home]), { totals: { can_be_deleted: 150 * GIB, check_first: 13.9 * GIB }, history }));
+    const { container } = renderWithFakeHost({ actions });
+    const summary = await within(container).findByRole("region", { name: "Summary" });
+    expect(summary.textContent).toContain("150 GiB can be deleted · 13.9 GiB to check first");
+    expect((await within(summary).findAllByText("Disk use, last 30 days")).length).toBeGreaterThan(0);
+    expect(summary.textContent).toContain(`568 GiB used, +18.0 GiB since ${localTime("2026-12-01T06:00:00Z")}.`);
+    expect(summary.querySelector("svg")).not.toBeNull();
+  });
+
+  it("draws no chart from a single scan", async () => {
+    const { actions } = trubbish(viewOf(scanOf([home]), { history: [{ at: "2026-12-23T09:56:24Z", free: GIB, used: GIB, can_be_deleted: 0, check_first: 0 }] }));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Summary" });
+    expect(within(container).queryAllByText("Disk use, last 30 days")).toEqual([]);
   });
 
   it("names the folders it couldn't read and how to let it", async () => {
@@ -118,6 +137,33 @@ describe("the items", () => {
     expect(rows).toHaveLength(2);
     expect(rows.find((row) => row.startsWith("/home/me/repos/app/target"))).toContain("Rust build output · frees 150 GiB · Can be deleted: nothing uses it; cargo build makes it again");
     expect(region.textContent).toContain("Docker's items live in Docker's own disk image");
+  });
+
+  it("says how much each item grew since yesterday", async () => {
+    const since = "2026-12-22T09:50:00Z";
+    const changed = [
+      item("/home/me/repos/app/target", { private: 150 * GIB, change: { since, was: 132 * GIB } }),
+      item("/home/me/repos/new/target", { change: { since, was: null } }),
+      item("/home/me/repos/same/target", { change: { since, was: 2 * GIB } }),
+    ];
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(scanOf([home], { items: changed }))).actions });
+    await within(container).findByRole("region", { name: "Items" });
+    const rows = titles(container);
+    expect(rows.find((row) => row.startsWith("/home/me/repos/app/target"))).toContain("frees 150 GiB · +18.0 GiB since yesterday · Can be deleted");
+    expect(rows.find((row) => row.startsWith("/home/me/repos/new/target"))).toContain("not listed yesterday");
+    expect(rows.find((row) => row.startsWith("/home/me/repos/same/target"))).not.toContain("yesterday");
+  });
+
+  it("counts an item inside another of a view once in the view's total", async () => {
+    const nested = [
+      item("/home/me/repos/wt", { kind: "git-worktree", private: 10 * GIB, temporary: false, verdict: { is: "check_first" } }),
+      item("/home/me/repos/wt/target", { private: 8 * GIB }),
+      item("/home/me/repos/wt-old/target", { private: GIB }),
+    ];
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(scanOf([home], { items: nested }))).actions });
+    const region = await within(container).findByRole("region", { name: "Items" });
+    fireEvent.click(within(region).getByRole("tab", { name: "Unused · 3" }));
+    await waitFor(() => expect(region.textContent).toContain("3 items · frees 11.0 GiB"));
   });
 
   it("filters one list by view, so an item can show in several", async () => {

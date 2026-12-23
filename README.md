@@ -3,8 +3,9 @@
 A [Prompting Time](https://github.com/mattliu-mygit/prompting-time) plugin that shows what uses the
 disk of the machine Prompting Time runs on.
 
-Trubbish scans your home folder and the temporary folder when it starts and when you choose
-**Scan now**. Its page lists the largest folders and files with two sizes:
+Trubbish scans your home folder and the temporary folder when it starts, every 6 hours (the
+`scan_every_hours` setting, counted in clock time, so a Mac that slept through a scan scans soon
+after waking), and when you choose **Scan now**, one scan at a time. Its page lists the largest folders and files with two sizes:
 
 - **frees**: what deleting it would free. On APFS this is the private size, which leaves out blocks
   shared with clones and snapshots, so a pnpm `node_modules` of cloned packages shows the few MiB it
@@ -36,7 +37,8 @@ Each item is checked against the machine, not any app's records:
 What a command makes again and nothing uses is **Can be deleted**; what holds your work and nothing
 uses, such as a clean worktree or old transcripts, is **Check first**; anything a check finds in
 use is **In use**, with the reason. A check that can't read what it needs counts the item as in
-use. `explain <path>` prints all of it for one item. Trubbish only reads; it deletes nothing yet.
+use. `explain <path>` prints all of it for one item. Trubbish only reads; it deletes nothing yet
+but its own scans older than 30 days.
 
 ## The Keep list
 
@@ -56,6 +58,24 @@ A path, then ` # ` and why. `~/` starts at the home folder; a Docker item is nam
 `explain` shows it. To add one from a shell:
 `echo '/tmp/review-pr-12 # session x reviews here' >> ~/.config/trubbish/keep`.
 
+## Totals, history, and the low-disk warning
+
+The page and the menu bar give two totals from the newest scan: what **can be deleted** and what to
+**check first**. Items nest, such as a worktree and the `target/` inside it, and each byte counts
+once, in the innermost item that holds it, under that item's verdict. A 10 GiB worktree to check
+first holding an 8 GiB `target/` that can be deleted adds 8 GiB to Can be deleted and 2 GiB to
+Check first. A view's **frees** on the page is what deleting every item it shows would free, so
+there the worktree counts its whole 10 GiB.
+
+Trubbish keeps 30 days of scans. Each scan adds a line to `scans/history.jsonl` (free, used, and
+the two totals), which the page charts, and each item notes its size in the scan nearest 24 hours
+before, 12 to 36 hours before, which the page shows as such as **+18 GiB since yesterday**. After
+each scan, scan files and lines older than 30 days are deleted.
+
+The menu bar reads such as **358 GiB free · 150 GiB can be deleted**, free space read from the
+volume each time. Below 50 GiB free (the `low_disk_gib` setting), Needs you lists **Disk almost
+full: 41 GiB free · 150 GiB can be deleted**, which opens the page, until there is more free again.
+
 ## Install from a checkout
 
 ```sh
@@ -64,4 +84,5 @@ cargo build --release && mkdir -p libexec && install -m 755 target/release/trubb
 ```
 
 Then add the folder in Prompting Time's plugins. Its state is in `~/.local/state/trubbish`
-(`$XDG_STATE_HOME/trubbish`): one JSON file per scan in `scans/`, `keep.json`, and `settings.toml`.
+(`$XDG_STATE_HOME/trubbish`): one JSON file per scan and `history.jsonl` in `scans/`, `keep.json`,
+and `settings.toml`.

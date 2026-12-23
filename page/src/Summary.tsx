@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import { Button } from "solid-ditto";
 import type { Node, ViewResponse } from "./api.gen";
 import { localTime, size } from "./format";
+import { History } from "./History";
 import type { PageStore } from "./store";
 
 /** How many folders beneath `nodes` Trubbish couldn't read. */
@@ -39,6 +40,14 @@ export function Summary(props: { store: PageStore; view: ViewResponse }) {
           </p>
         )}
       </Show>
+      <Show when={props.view.totals}>
+        {(totals) => (
+          <p>
+            <strong>{size(totals().can_be_deleted)} can be deleted</strong> · {size(totals().check_first)} to check first
+          </p>
+        )}
+      </Show>
+      <History history={props.view.history} />
       <Show when={props.view.scanning_since}>{(since) => <p class="t-quiet" role="status">Scanning since {localTime(since())}…</p>}</Show>
       <Show when={!props.view.running}>
         <p class="t-quiet">Trubbish isn't running, so it can't scan. Start runs it in Prompting Time.</p>
