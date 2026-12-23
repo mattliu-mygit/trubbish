@@ -5,7 +5,7 @@
 //! It asks only a Docker that already runs. On a Mac, Docker's daemon runs in a VM (OrbStack's or
 //! Docker Desktop's), and a scan every 6 hours must never be what starts one, nor depend on whether
 //! a `docker` command would. So before running `docker`, Trubbish finds the endpoint the CLI would
-//! use, as the CLI does (`DOCKER_CONTEXT`, `DOCKER_HOST`, then the current context in
+//! use, as the CLI does (`DOCKER_HOST`, `DOCKER_CONTEXT`, then the current context in
 //! `~/.docker`), reading files rather than running `docker context`, and sends `GET /_ping` to it:
 //! a socket nothing listens on refuses at once, which means Docker isn't running. Only when the
 //! daemon answers does Trubbish run `docker`, with `DOCKER_HOST` set to that endpoint. It finds
@@ -105,19 +105,18 @@ fn read_with(program: Option<&Path>, env: &Env) -> Result<Option<Docker>> {
 }
 
 /// The endpoint the Docker CLI would use, such as `unix:///home/me/.orbstack/run/docker.sock`:
-/// `DOCKER_CONTEXT`'s, else `DOCKER_HOST`, else the current context's in `config.json`, else the
-/// default socket.
+/// `DOCKER_HOST`, which the CLI takes over `DOCKER_CONTEXT` when both are set, else
+/// `DOCKER_CONTEXT`'s, else the current context's in `config.json`, else the default socket.
 fn endpoint(env: &Env) -> Result<String> {
-    let context = match &env.docker_context {
-        Some(context) => Some(context.clone()),
-        None if env.docker_host.is_some() => None,
-        None => current_context(&env.config),
-    };
+    if let Some(host) = &env.docker_host {
+        return Ok(host.clone());
+    }
+    let context = env
+        .docker_context
+        .clone()
+        .or_else(|| current_context(&env.config));
     match context.as_deref() {
-        None | Some("default") => Ok(env
-            .docker_host
-            .clone()
-            .unwrap_or_else(|| DEFAULT_HOST.into())),
+        None | Some("default") => Ok(DEFAULT_HOST.into()),
         Some(name) => context_host(&env.config, name),
     }
 }
@@ -421,10 +420,15 @@ mod tests {
         assert_eq!(endpoint(&env).unwrap(), "unix:///run/orb.sock");
         env.docker_host = Some("tcp://127.0.0.1:2375".into());
         assert_eq!(endpoint(&env).unwrap(), "tcp://127.0.0.1:2375");
+        // DOCKER_HOST wins over DOCKER_CONTEXT, as the CLI's documentation says.
+        env.docker_context = Some("missing".into());
+        assert_eq!(endpoint(&env).unwrap(), "tcp://127.0.0.1:2375");
+        env.docker_host = None;
+        assert!(endpoint(&env).is_err());
         env.docker_context = Some("orbstack".into());
         assert_eq!(endpoint(&env).unwrap(), "unix:///run/orb.sock");
-        env.docker_context = Some("missing".into());
-        assert!(endpoint(&env).is_err());
+        env.docker_context = Some("default".into());
+        assert_eq!(endpoint(&env).unwrap(), DEFAULT_HOST);
         let none = self::env(&folder.path().join("no-config"));
         assert_eq!(endpoint(&none).unwrap(), DEFAULT_HOST);
     }
