@@ -249,7 +249,7 @@ describe("the summary", () => {
 });
 
 describe("the size list", () => {
-  it("lists each root open, largest first, with what deleting frees beside the size on disk", async () => {
+  it("lists each root open, largest first, with its own size beside its size on disk", async () => {
     const { actions } = trubbish(viewOf(scanOf([home, temporary])));
     const { container } = renderWithFakeHost({ actions });
     await within(container).findByText("/home/me");
@@ -257,10 +257,10 @@ describe("the size list", () => {
     const titles = within(sizes)
       .getAllByRole("button")
       .map((button) => button.querySelector(".pt-list-row-title, [class*=title]")?.textContent ?? button.textContent);
-    expect(titles.map((title) => title?.split("frees")[0])).toEqual(["/home/me", "repos", "Pictures", "/private/tmp", "worktree"]);
-    expect(row(container, "repos").textContent).toContain("frees 2.0 GiB · 2.3 GiB on disk");
+    expect(titles.map((title) => title?.split(/\d/)[0])).toEqual(["/home/me", "repos", "Pictures", "/private/tmp", "worktree"]);
+    expect(row(container, "repos").textContent).toContain("2.0 GiB of its own · 2.3 GiB on disk");
     expect(row(container, "Pictures").textContent).toContain("Not readable");
-    expect(row(container, "Pictures").textContent).not.toContain("frees");
+    expect(row(container, "Pictures").textContent).not.toContain("of its own");
     expect(row(container, "/home/me")).toHaveAttribute("aria-expanded", "true");
     expect(row(container, "repos")).toHaveAttribute("aria-expanded", "false");
   });
@@ -273,9 +273,9 @@ describe("the size list", () => {
     await waitFor(() => row(container, "app"));
     fireEvent.click(row(container, "app"));
     // A pnpm node_modules: its clones take 332 MiB on disk, and deleting it frees 34.5 MiB.
-    expect((await waitFor(() => row(container, "node_modules"))).textContent).toContain("frees 34.5 MiB · 332.0 MiB on disk · 16,216 files");
+    expect((await waitFor(() => row(container, "node_modules"))).textContent).toContain("34.5 MiB of its own · 332.0 MiB on disk · 16,216 files");
     // /home/me holds 68 MiB in files under 100 MiB each beyond repos.
-    expect(container.textContent).toContain(`Smaller items, each under 100.0 MiB: frees 68.0 MiB · 70.0 MiB on disk`);
+    expect(container.textContent).toContain(`Smaller items, each under 100.0 MiB: 68.0 MiB of their own · 70.0 MiB on disk`);
     fireEvent.click(row(container, "repos"));
     await waitFor(() => expect(within(within(container).getByRole("region", { name: "What uses the disk" })).queryByRole("button", { name: /^app/ })).toBeNull());
   });
@@ -558,11 +558,13 @@ describe("what Prompting Time holds", () => {
 
   it("lists each held entry with when it goes, and Put back sends its held ID", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
-    const at = Date.UTC(2026, 11, 20, 9, 0);
+    const at = Date.now() - 1 * DAY - 60_000;
     fake.held = { available: true, entries: [entry("held-1-1", "/data/state/.codex/sessions/2025/01", 6 * GIB, at), entry("held-1-2", "/data/state/.codex/sessions/2025/02", 2 * GIB, at)] };
     const { container } = renderWithFakeHost({ actions, confirmActions: ["put-back"], confirm: () => true });
     const held = await within(container).findByRole("region", { name: "Held" });
-    expect(held.textContent).toContain(`6.0 GiB · 3 files · deleted ${localTime(new Date(at + 7 * 86_400_000).toISOString())}`);
+    const on = new Date(at + 7 * DAY).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(held.textContent).toContain(`6.0 GiB · 3 files · deletes on ${on} (in 6 days)`);
+    expect(within(held).getAllByText(`deletes on ${on} (in 6 days)`)[0]).toHaveAttribute("title", localTime(new Date(at + 7 * DAY).toISOString()));
     fireEvent.click(within(held).getByRole("button", { name: "Put back /data/state/.codex/sessions/2025/01" }));
     await waitFor(() => expect(fake.putBack).toEqual([["held-1-1"]]));
     await waitFor(() => expect(within(held).queryByText("/data/state/.codex/sessions/2025/01")).toBeNull());
