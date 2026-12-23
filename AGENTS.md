@@ -10,6 +10,8 @@ Run only what covers the change: fmt and clippy, plus the tests for the code you
 (`cargo test --test blackbox <module>`, `cargo test <unit module>`, `cargo test --test replay` when
 judging changed, `npx vitest run <files>` in `page/`). Run the whole list below only for a broad
 change, such as a dependency bump or a change to shared types; other agents share this Mac.
+GitHub Actions (`.github/workflows/ci.yml`) runs the whole list on macOS and Linux for every push
+to `main` and every pull request; read its result rather than repeating it.
 
 ```sh
 cargo fmt --check
