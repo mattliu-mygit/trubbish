@@ -691,7 +691,7 @@ pub fn served() -> Vec<Tool> {
                 within the recent-write window, newer ones staying. Trubbish checks each again just \
                 before it goes, through the same sandboxed remover as the page's Clean, and \
                 skips one something uses by then. It skips, saying why, anything Check first, In \
-                use, or Kept, Docker's items, and anything the newest scan doesn't offer: propose \
+                use (but for old files, as above), or Kept, Docker's items, and anything the newest scan doesn't offer: propose \
                 Check first items instead, for the user to confirm. Returns once the clean ends, or \
                 after 45 s with what it has done so far: what was removed, what was skipped and \
                 why, what it freed, and free space before and after. The page shows the clean \

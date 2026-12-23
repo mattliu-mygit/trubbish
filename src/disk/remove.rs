@@ -952,7 +952,11 @@ fn old_files(
         return Err("it changed as Trubbish opened it, so Trubbish leaves it".into());
     }
     let cutoff = jiff::Timestamp::now().as_second() - i64::from(hours) * 3600;
-    let old = |found: &libc::stat| is_file(found) && modified(found) < cutoff;
+    // Cargo writes `CACHEDIR.TAG` only when it makes `target/`, and backup tools read it to skip
+    // the folder, so it stays however old it is.
+    let old = |name: &CStr, found: &libc::stat| {
+        is_file(found) && modified(found) < cutoff && name.to_bytes() != b"CACHEDIR.TAG"
+    };
     emit(&Event::Working {
         at,
         step: "Measuring its old files".into(),
@@ -976,7 +980,7 @@ fn old_files(
                 path.parent().unwrap_or(path).display()
             ));
         }
-        if old(found) {
+        if old(name, found) {
             total += found.st_blocks as u64 * 512;
         }
         Ok(())
@@ -1009,7 +1013,7 @@ fn old_files(
                 if !is_file(found) {
                     return Ok(());
                 }
-                if !old(found)
+                if !old(name, found)
                     || !unlink_old(folder, name, found, cutoff)
                         .map_err(|error| format!("can't delete {}: {error}", path.display()))?
                 {

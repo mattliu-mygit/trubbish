@@ -105,7 +105,8 @@ rewrites it, and `cargo test` fails while it is stale.
     be deleted, of a kind a command
     makes again, going by their tool's command or file by file (`agent_clean::may`, which the
     remover reads again for the agent's request). Never Check first, In use, Kept, protected,
-    Docker's, or anything on the cloud instance. The progress records it as the agent's.
+    Docker's, or anything on the cloud instance, with one exception Matt decided on 2026-12-23:
+    the old files of build output held back only by a recent write, newer files staying. The progress records it as the agent's.
   Scans, status, and the page only read; the agent has no other delete path, suggests everything
   else on a card whose Clean these runs the confirmed action, and is told never to delete with its
   shell. Keep every new path that could delete behind one of these two, and never widen what

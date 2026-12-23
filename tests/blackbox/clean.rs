@@ -1623,6 +1623,8 @@ fn old_files_in_build_output_go_and_new_ones_stay() {
     let error = trubbish.refused(&["clean", &target, "--print"]);
     assert!(error.contains("was written recently"), "{error}");
 
+    // Cargo never writes the tag again, so it stays however old it is.
+    written(&trubbish.home.join("app/target/CACHEDIR.TAG"), old());
     let id = format!("old-files:{target}");
     let text = confirm(&trubbish, &[&id]);
     assert!(
@@ -1641,10 +1643,11 @@ fn old_files_in_build_output_go_and_new_ones_stay() {
     );
     let says = cleaning["items"][0]["says"].as_str().unwrap();
     assert!(
-        says.contains("deleted 3 files not written in the last 24 h; kept 1 file"),
+        says.contains("deleted 3 files not written in the last 24 h; kept 2 files"),
         "{says}"
     );
     assert!(debug.join("deps/new.rlib").exists());
+    assert!(trubbish.home.join("app/target/CACHEDIR.TAG").exists());
     assert!(!debug.join("deps/old.rlib").exists());
     assert!(!debug.join("deps/sub").exists());
     assert!(!debug.join("build").exists());
