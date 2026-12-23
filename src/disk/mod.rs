@@ -43,6 +43,18 @@ pub trait Disk: Send + Sync {
     /// can't list as `Unreadable` before that folder. Fails only when `root` itself isn't a folder
     /// it can start from.
     fn walk(&self, root: &Path, visit: &mut dyn FnMut(Entry)) -> Result<()>;
+    /// `walk`, stopping soon after `until`: returns whether it walked everything, and when it
+    /// stopped short, the folders it hadn't listed, and those holding them, aren't visited. A
+    /// `Disk` that can't stop walks everything.
+    fn walk_until(
+        &self,
+        root: &Path,
+        until: std::time::Instant,
+        visit: &mut dyn FnMut(Entry),
+    ) -> Result<bool> {
+        let _ = until;
+        self.walk(root, visit).map(|()| true)
+    }
     /// The processes running now, from one look at the process table: each one's name, the folder
     /// it works in, and the files it holds open. `Holders::of` then answers for any path, so a scan
     /// reads the table once for all its items rather than once per item; `Helper` reads only the

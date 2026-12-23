@@ -41,6 +41,17 @@ const TREE_MOST: usize = 200;
 /// How long `scan_progress` waits for a running scan to end before saying how far it is, within
 /// the 60 s Codex gives a tool call by default.
 const SCAN_WAIT: Duration = Duration::from_secs(30);
+/// How long `age_breakdown` walks before it answers with what it counted so far.
+const AGE_WALK: Duration = Duration::from_secs(20);
+/// `age_breakdown`'s buckets: each one's name and the age in days it reaches up to, the last
+/// with no end.
+const AGES: [(&str, Option<i64>); 5] = [
+    ("under 1 day", Some(1)),
+    ("1 to 3 days", Some(3)),
+    ("3 to 7 days", Some(7)),
+    ("7 to 30 days", Some(30)),
+    ("over 30 days", None),
+];
 
 /// The variables `trubbish run` passes on to `trubbish mcp` by its command line, `--env
 /// NAME=VALUE`, when set, so the tools read the disk as `trubbish run` does: the storage helper's
@@ -453,6 +464,107 @@ fn clean_ids(items: &Value) -> std::result::Result<Vec<String>, String> {
         .collect()
 }
 
+/// Files and bytes by last write in each of [`AGES`], beneath one folder.
+#[derive(Debug, Default, PartialEq)]
+struct Ages {
+    files: [u64; AGES.len()],
+    bytes: [u64; AGES.len()],
+    /// Folders it couldn't list.
+    unreadable: u64,
+    /// Whether it walked everything before its time ran out.
+    complete: bool,
+}
+
+/// Counts the files beneath `root` by last write, at `now` in seconds since 1970, each hard link
+/// once, walking with `disk` (never following a link or crossing a volume) until `until`.
+fn ages(disk: &dyn disk::Disk, root: &Path, now: i64, until: Instant) -> Result<Ages> {
+    let mut ages = Ages::default();
+    let mut linked = std::collections::HashSet::new();
+    let complete = disk.walk_until(root, until, &mut |entry| match entry.kind {
+        disk::EntryKind::Unreadable => ages.unreadable += 1,
+        disk::EntryKind::File => {
+            if entry.nlink > 1 && !linked.insert((entry.dev, entry.ino)) {
+                return;
+            }
+            let days = (now - entry.mtime).max(0) / 86_400;
+            let at = (AGES.iter())
+                .position(|(_, upto)| upto.is_none_or(|upto| days < upto))
+                .expect("the last bucket has no end");
+            ages.files[at] += 1;
+            ages.bytes[at] += entry.private;
+        }
+        _ => {}
+    })?;
+    ages.complete = complete;
+    Ok(ages)
+}
+
+/// `bytes` in MiB under 1 GiB, else as `status::gib` gives it.
+fn size(bytes: u64) -> String {
+    if bytes < 1 << 30 {
+        format!("{:.0} MiB", bytes as f64 / f64::from(1u32 << 20))
+    } else {
+        status::gib(bytes)
+    }
+}
+
+/// The folder `path` names, absolute or `~/`, when it lies in a folder a scan walks.
+fn in_roots(path: &str, home: &Path) -> std::result::Result<PathBuf, String> {
+    let wanted = keep::absolute(path, home)
+        .filter(|wanted| wanted.starts_with('/'))
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{path} isn't an absolute path or a ~/ path"))?;
+    let roots = scan::roots(home);
+    let inside = (roots.iter()).any(|root| {
+        wanted.starts_with(root) || std::fs::canonicalize(root).is_ok_and(|r| wanted.starts_with(r))
+    });
+    if !inside {
+        let roots: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+        return Err(format!(
+            "{} isn't in the folders Trubbish scans ({})",
+            wanted.display(),
+            roots.join(", ")
+        ));
+    }
+    Ok(wanted)
+}
+
+fn age_breakdown(input: &Value) -> std::result::Result<Value, String> {
+    let home = run::home()?;
+    let root = in_roots(input["path"].as_str().unwrap_or_default(), &home)?;
+    let disk = disk::choose(&home)?;
+    let started = Instant::now();
+    let ages = ages(
+        &*disk,
+        &root,
+        Timestamp::now().as_second(),
+        started + AGE_WALK,
+    )?;
+    let buckets: Vec<Value> = (AGES.iter().enumerate())
+        .map(|(at, (name, _))| {
+            json!({"last_written": name, "files": ages.files[at],
+                   "frees": size(ages.bytes[at]), "frees_bytes": ages.bytes[at]})
+        })
+        .collect();
+    let mut answer = json!({
+        "path": root,
+        "complete": ages.complete,
+        "seconds": started.elapsed().as_secs(),
+        "buckets": buckets,
+        "files": ages.files.iter().sum::<u64>(),
+        "frees": size(ages.bytes.iter().sum()),
+        "unreadable_folders": ages.unreadable,
+    });
+    if !ages.complete {
+        answer["partial"] = json!(format!(
+            "Stopped after {} s: these count only the folders walked so far. Ask about a \
+             folder inside it for a full count.",
+            AGE_WALK.as_secs()
+        ));
+    }
+    Ok(answer)
+}
+
 fn clean_progress(_: &Value) -> std::result::Result<Value, String> {
     agent_clean::progress()
 }
@@ -513,6 +625,19 @@ pub fn served() -> Vec<Tool> {
                                "depth": {"type": "integer", "minimum": 1, "maximum": 20}},
                 "required": ["item"], "additionalProperties": false}),
             run: item_tree,
+        },
+        Tool {
+            name: "age_breakdown",
+            description: "How old the files beneath one folder are: for a path in the folders \
+                Trubbish scans (absolute or ~/), the files and what deleting them would free by \
+                last write: under 1 day, 1 to 3, 3 to 7, 7 to 30, and over 30 days. Never \
+                follows a link or crosses to another volume; stops after 20 s and says when its \
+                counts are partial. Use it instead of a script to see how much of a folder is \
+                old. Deletes nothing.",
+            input_schema: json!({"type": "object",
+                "properties": {"path": {"type": "string", "minLength": 1}},
+                "required": ["path"], "additionalProperties": false}),
+            run: age_breakdown,
         },
         Tool {
             name: "explain",
@@ -610,6 +735,7 @@ mod tests {
                 "free_space",
                 "list_items",
                 "item_tree",
+                "age_breakdown",
                 "explain",
                 "filter_view",
                 "history",
@@ -621,5 +747,60 @@ mod tests {
         for tool in served() {
             jsonschema::validator_for(&tool.input_schema).unwrap();
         }
+    }
+
+    /// A file last written `days` ago in `folder`, of `bytes` bytes.
+    fn written(folder: &Path, name: &str, bytes: usize, days: u64) -> PathBuf {
+        let path = folder.join(name);
+        std::fs::write(&path, vec![1u8; bytes]).unwrap();
+        let when = std::time::SystemTime::now() - Duration::from_secs(days * 86_400 + 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn age_breakdown_counts_files_by_last_write_once_each_without_following_links() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("target");
+        std::fs::create_dir_all(root.join("debug/deps")).unwrap();
+        written(&root, "new.rlib", 4096, 0);
+        written(&root.join("debug"), "two-days.rlib", 8192, 2);
+        let old = written(&root.join("debug/deps"), "old.rlib", 16384, 40);
+        // A hard link counts once; a link to a folder outside isn't followed.
+        std::fs::hard_link(&old, root.join("debug/old-again.rlib")).unwrap();
+        let outside = folder.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        written(&outside, "far.bin", 4096, 10);
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+
+        let disk = disk::Direct::new(folder.path());
+        let now = Timestamp::now().as_second();
+        let until = Instant::now() + AGE_WALK;
+        let found = ages(&disk, &root, now, until).unwrap();
+        assert!(found.complete);
+        assert_eq!(found.files, [1, 1, 0, 0, 1]);
+        assert!(found.bytes[0] >= 4096 && found.bytes[1] >= 8192 && found.bytes[4] >= 16384);
+        assert_eq!(found.bytes[2] + found.bytes[3], 0);
+
+        // Past its time it lists nothing more and says so.
+        let late = ages(&disk, &root, now, Instant::now()).unwrap();
+        assert!(!late.complete);
+        assert_eq!(late.files.iter().sum::<u64>(), 0);
+
+        // Only a path in the scanned folders.
+        let home = folder.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        assert!(
+            in_roots("/etc", &home)
+                .unwrap_err()
+                .contains("isn't in the folders")
+        );
+        assert!(in_roots("docker:volume:x", &home).is_err());
+        assert_eq!(in_roots("~/", &home).unwrap(), home.canonicalize().unwrap());
     }
 }

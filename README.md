@@ -160,12 +160,24 @@ Its tools run without asking: `free_space`, `list_items` (each item with `may`: 
 folders inside one item at any depth, each with its size, last write, verdict, and `may`, as a row
 of the page opens to them), `explain`, `history` (30 days of the disk or one item), `scan_now` and
 `scan_progress`, which waits for the scan, `filter_view`, which switches the page's list to a view,
-`keep`, which puts something on the Keep list, and `clean`, which cleans build output and caches
-(see Cleaning), with `clean_progress` to read how a long one went. Read-only commands such as `du`,
-`ls`, and `lsof` run without asking too; anything else waits in the chat for your answer, which
-Prompting Time confirms (`chat-answer`). At `chat_level = "auto"` the AI's own judgment runs more
-without asking: Claude Code's auto mode, Devin's smart mode, or Codex's sandbox, which keeps its
-writes in the chat's folder and its commands off the network.
+`keep`, which puts something on the Keep list, `age_breakdown`, how much of a folder was last
+written under a day, 1 to 3, 3 to 7, 7 to 30, and over 30 days ago (it stops after 20 s and says
+when its counts are partial), and `clean`, which cleans build output and caches (see Cleaning),
+with `clean_progress` to read how a long one went. Its instructions say to use these rather than
+writing scripts to measure, and to scan again when the newest scan lacks what a tool needs.
+Read-only commands such as `du`, `ls`, `stat`, `wc`, `df`, `lsof`, `git status`, `git worktree
+list`, `docker ps`, and `docker system df` run without asking too (not `find`, `file`, or `git
+log`, each of which has an option that writes or runs something). At `chat_level = "auto"`, the
+default, the AI's own judgment runs the rest without asking: Claude Code's auto mode, Devin's smart
+mode, or Codex's sandbox, which keeps its writes in the chat's folder and its commands off the
+network. Claude Code and Devin are refused every shell command that deletes, by name, at every
+level: `rm`, `rmdir`, `unlink`, `trash`, `git clean`, `git worktree remove`, `git branch -D`,
+`cargo clean`, `go clean`, `uv cache clean`, `npm cache clean`, `brew cleanup`, `docker rm`,
+`docker rmi`, `docker volume rm`, and Docker's prunes; for Claude Code also `find … -delete`, `find
+… -exec rm`, `xargs rm`, and `mv` to the Trash; Devin, whose rules match only a command's first
+words, is refused `find` and `mv` whole. Codex has no rules by name: at auto its sandbox lets it
+write only in the chat's folder. At `chat_level = "ask"` anything else waits in the chat for your
+answer, which Prompting Time confirms (`chat-answer`).
 
 The agent cleans what Trubbish rates **Can be deleted** itself, with its `clean` tool (see
 Cleaning): whole items, or a folder inside one that goes on its own, such as an old
@@ -192,8 +204,9 @@ and the folder's device and inode, and runs it only if the request built again i
 `EEVEE_CHAT_AGENT` variable. That stops an agent that runs it by mistake or because text it read
 told it to, but it isn't a boundary: an agent with a shell can run `env -u EEVEE_CHAT_AGENT trubbish
 clean … --expect <fingerprint>`. What keeps the agent from running that, or from deleting with its
-shell at all, is its level (`chat_level`, `ask` by default, where every command but Trubbish's
-tools and read-only ones waits for your answer) and eevee-chat's deny list. The running Trubbish then removes the items one at a time, inner
+shell at all, is the deny list: eevee-chat's, and the shell's deletes by name for Claude Code and
+Devin (see The chat), which hold at its level (`chat_level`, `auto` by default; at `ask` every
+command but Trubbish's tools and read-only ones waits for your answer), and Codex's sandbox. The running Trubbish then removes the items one at a time, inner
 items first, through a remover that can write only in them:
 
 - **The remover's sandbox.** `trubbish remove` runs in a sandbox made for the request: on macOS a

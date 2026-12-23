@@ -261,12 +261,12 @@ mod tests {
                 recent_hours: 48,
                 scan_every_hours: 0,
                 low_disk: 50 << 30,
-                chat_level: Level::Ask,
+                chat_level: Level::Auto,
             }
         );
         assert_eq!(
             read(state).unwrap(),
-            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 0, "low_disk_gib": 50, "chat_level": "ask"})
+            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 0, "low_disk_gib": 50, "chat_level": "auto"})
         );
 
         let saved = save(state, r#"{"recent_hours": 12.0}"#).unwrap();

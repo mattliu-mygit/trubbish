@@ -38,9 +38,9 @@
     },
     "chat_level": {
       "title": "Chat's agent asks",
-      "description": "ask: the agent runs Trubbish's tools and read-only commands such as du and ls on its own, and asks you in the chat before anything else, which you answer through Prompting Time's confirmation. auto: the AI's own judgment runs more without asking (Claude Code's auto mode, Devin's smart mode, or Codex's sandbox, which keeps its writes in the chat's folder and its commands off the network). Either way the agent's one tool that deletes, clean, removes only build output and caches Trubbish rates Can be deleted, checked again just before each goes; everything else goes only after you confirm it. Applies from the chat's next message.",
+      "description": "auto, the default: the AI's own judgment runs what it judges safe without asking (Claude Code's auto mode, Devin's smart mode, or Codex's sandbox, which keeps its writes in the chat's folder and its commands off the network), and Claude Code and Devin are refused every shell command that deletes, such as rm, find -delete, git clean, cargo clean, and docker prune. ask: the agent runs Trubbish's tools and read-only commands such as du, ls, stat, df, and git status on its own, and asks you in the chat before anything else, which you answer through Prompting Time's confirmation. Either way the agent's one tool that deletes, clean, removes only build output and caches Trubbish rates Can be deleted, checked again just before each goes; everything else goes only after you confirm it. Applies from the chat's next message.",
       "enum": ["ask", "auto"],
-      "default": "ask"
+      "default": "auto"
     }
   }
 }

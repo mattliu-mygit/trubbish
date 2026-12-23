@@ -12,6 +12,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::thread;
+use std::time::Instant;
 
 use super::{Disk, Docker, Entry, EntryKind, GitState, Holders, RemoveEvent, Space};
 use crate::Result;
@@ -39,8 +40,31 @@ impl Disk for Direct {
         }
         #[cfg(target_os = "macos")]
         bulk::never_download();
-        walk_folders(entry_of(root.to_owned(), &metadata), metadata.dev(), visit);
+        walk_folders(
+            entry_of(root.to_owned(), &metadata),
+            metadata.dev(),
+            None,
+            visit,
+        );
         Ok(())
+    }
+
+    /// Lists no folder once `until` passed, so a walk of a large folder ends soon after.
+    fn walk_until(
+        &self,
+        root: &Path,
+        until: Instant,
+        visit: &mut dyn FnMut(Entry),
+    ) -> Result<bool> {
+        let metadata = fs::symlink_metadata(root)
+            .map_err(|error| format!("can't read {}: {error}", root.display()))?;
+        if !metadata.is_dir() {
+            return Err(format!("{} is not a folder", root.display()));
+        }
+        #[cfg(target_os = "macos")]
+        bulk::never_download();
+        let entry = entry_of(root.to_owned(), &metadata);
+        Ok(walk_folders(entry, metadata.dev(), Some(until), visit))
     }
 
     fn holders(&self) -> Result<Holders> {
@@ -150,7 +174,15 @@ impl Work {
 ///
 /// A folder's other entries are sent before its listing counts as done, and the folders that are
 /// done are sent while holding the lock, so no folder's entry overtakes one beneath it.
-fn walk_folders(root: Entry, dev: u64, visit: &mut dyn FnMut(Entry)) {
+///
+/// With `until`, no folder is listed once it passed, and the folders left unlisted, and those
+/// holding them, are never visited; returns whether every folder was listed.
+fn walk_folders(
+    root: Entry,
+    dev: u64,
+    until: Option<Instant>,
+    visit: &mut dyn FnMut(Entry),
+) -> bool {
     let work = Mutex::new(Work {
         folders: Vec::new(),
         busy: 0,
@@ -165,7 +197,7 @@ fn walk_folders(root: Entry, dev: u64, visit: &mut dyn FnMut(Entry)) {
             let send = send.clone();
             let (work, ready) = (&work, &ready);
             scope.spawn(move || {
-                while let Some((folder, at)) = take(work, ready) {
+                while let Some((folder, at)) = take(work, ready, until) {
                     let mut listing = Listing {
                         folders: Vec::new(),
                         others: Vec::new(),
@@ -193,13 +225,20 @@ fn walk_folders(root: Entry, dev: u64, visit: &mut dyn FnMut(Entry)) {
             entries.into_iter().for_each(&mut *visit);
         }
     });
+    work.into_inner()
+        .expect("no lister panics holding the lock")
+        .folders
+        .is_empty()
 }
 
 /// The next folder to list with its place in `Work::open`, or None once none waits and none is
-/// being listed, which could add more.
-fn take(work: &Mutex<Work>, ready: &Condvar) -> Option<(PathBuf, usize)> {
+/// being listed, which could add more, or once `until` passed.
+fn take(work: &Mutex<Work>, ready: &Condvar, until: Option<Instant>) -> Option<(PathBuf, usize)> {
     let mut work = work.lock().expect("no lister panics holding the lock");
     loop {
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return None;
+        }
         if let Some(folder) = work.folders.pop() {
             work.busy += 1;
             return Some(folder);

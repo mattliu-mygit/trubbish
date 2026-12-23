@@ -67,9 +67,10 @@ rewrites it, and `cargo test` fails while it is stale.
 - `src/history.rs`: `scans/history.jsonl`, pruning after each scan, each item's size a day
   before, and the totals rule: each byte counts once, in the innermost item that holds it.
 - `src/chat.rs`: the chat on eevee-chat: the `Product` whose plan each chat's session opens with
-  (the chat's chosen AI, model, and effort at `chat_level`, Trubbish's tools, the read-only commands, eevee-chat's deny
-  list over the whole state folder), the host `trubbish run` runs on a thread, and the chat
-  actions, `chat-choices` and `chat-choose` among them; its instructions hold the cleanup flow
+  (the chat's chosen AI, model, and effort at `chat_level`, `auto` by default, Trubbish's tools,
+  eevee-chat's read-only commands and Trubbish's (`reads`), eevee-chat's deny list over the whole
+  state folder, and the shell's deletes by name (`deletes`) for Claude Code and Devin), the host
+  `trubbish run` runs on a thread, and the chat actions, `chat-choices` and `chat-choose` among them; its instructions hold the cleanup flow
   (one plan in two groups and one card, then one go-ahead). `src/tools.rs`: the agent's tools,
   served by `trubbish mcp`, which gets the variables choosing its disk on its command line
   (`tools::FORWARDED`); `clean` is the one that deletes (`src/agent_clean.rs`).
