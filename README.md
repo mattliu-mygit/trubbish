@@ -111,8 +111,8 @@ folder and its commands off the network.
 The agent has no tool that deletes, and its instructions say not to delete with its shell. It
 suggests items in a card naming them, such as **Suggested: …/app/target 150 GiB · .cache/uv 20 GiB**,
 whose **Add to selection** checks them in the list, highlights them, and switches to a view that
-shows them all; you then clean with **Clean**, which Prompting Time confirms and which refuses a
-process the agent started. The agent is refused writes to Trubbish's state folder, where its
+shows them all; you then clean with **Clean**, which Prompting Time confirms (see Cleaning for
+what keeps the agent from confirming a clean itself). The agent is refused writes to Trubbish's state folder, where its
 approvals' answers wait, and the commands and folders of eevee-chat's deny list (`sudo`, `git
 push`, `~/.ssh`, ...); it works in `~/.cache/trubbish/chats/<id>` (`$XDG_CACHE_HOME`). Each chat
 keeps its session while Trubbish runs; **New chat** starts another.
@@ -122,7 +122,12 @@ keeps its session while Trubbish runs; **New chat** starts another.
 Trubbish deletes only what you check and confirm. **Clean** runs the `clean` action, which
 Prompting Time confirms: it shows the request, each item with what deleting it frees, how it goes,
 and the folder's device and inode, and runs it only if the request built again is the one you saw.
-A chat's agent can't confirm it. The running Trubbish then removes the items one at a time, inner
+`clean --expect` also refuses a run the chat's agent started, which it knows by eevee-chat's
+`EEVEE_CHAT_AGENT` variable. That stops an agent that runs it by mistake or because text it read
+told it to, but it isn't a boundary: an agent with a shell can run `env -u EEVEE_CHAT_AGENT trubbish
+clean … --expect <fingerprint>`. What keeps the agent from running that, or from deleting with its
+shell at all, is its level (`chat_level`, `ask` by default, where every command but Trubbish's
+tools and read-only ones waits for your answer) and eevee-chat's deny list. The running Trubbish then removes the items one at a time, inner
 items first, through a remover that can write only in them:
 
 - **The remover's sandbox.** `trubbish remove` runs in a sandbox made for the request: on macOS a
