@@ -600,9 +600,14 @@ pub fn read(path: &Path) -> Result<Scan> {
         .map_err(|error| format!("{} is not a scan: {error}", path.display()))
 }
 
-/// The newest scan, or None before the first.
+/// The newest scan this Trubbish can read, or None before the first. A file it can't read, such as
+/// a scan an older Trubbish wrote in another shape, is passed over for the one before it, so one
+/// unreadable file never hides every scan.
 pub fn newest(state: &Path) -> Result<Option<Scan>> {
-    files(state)?.last().map(|(_, path)| read(path)).transpose()
+    Ok(files(state)?
+        .iter()
+        .rev()
+        .find_map(|(_, path)| read(path).ok()))
 }
 
 /// The newest scan, its verdicts judged again with the Keep list as it is now, so `keep` and
@@ -682,6 +687,28 @@ mod tests {
         }
         walk(node, 0, &mut lines);
         lines
+    }
+
+    #[test]
+    fn a_newer_scan_it_cant_read_leaves_the_one_before_as_the_newest() {
+        let state = tempfile::tempdir().unwrap();
+        let disk = fake(json!([
+            folder("/home"),
+            file("/home/a", 300 * MIB, 300 * MIB)
+        ]));
+        let mut readable = scan(&disk, &[PathBuf::from("/home")], 100 * MIB);
+        readable.started_at = "2026-12-23T06:00:00Z".into();
+        save(state.path(), &readable).unwrap();
+        fs::write(
+            state
+                .path()
+                .join(state::SCANS)
+                .join("2026-12-23T17-38-21Z.json"),
+            r#"{"started_at":"2026-12-23T17:38:21Z"}"#,
+        )
+        .unwrap();
+        let newest = newest(state.path()).unwrap().expect("the readable scan");
+        assert_eq!(newest.started_at, readable.started_at);
     }
 
     #[test]
