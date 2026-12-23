@@ -12,8 +12,8 @@ clap = { version = "4", features = ["derive"] }
 # The chat's agent: eevee runs Claude Code, Devin, or Codex, and eevee-chat keeps the chat, runs its
 # host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
 # pinned by one rev; bump both revs together to take a new eevee.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d62f331fe0151912635b5331a8849866bc67d71a" }
-eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d62f331fe0151912635b5331a8849866bc67d71a" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931" }
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931" }
 jiff = "1"
 jsonschema = { version = "0.63", default-features = false }
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
@@ -29,6 +29,8 @@ toml_edit = "0.25"
 ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
 
 [dev-dependencies]
+# eevee's stand-in CLIs (`eevee::fake`), which the chat's blackbox tests put on the PATH.
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931", features = ["fake"] }
 tempfile = "3"
 
 [profile.release]

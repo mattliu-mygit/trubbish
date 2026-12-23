@@ -13,7 +13,6 @@ use toml_edit::{DocumentMut, Item};
 
 use eevee::spec::Level;
 
-use crate::chat::Ai;
 use crate::{Result, state};
 
 const SCHEMA: &str = include_str!("../schemas/settings.json");
@@ -31,8 +30,6 @@ pub struct Settings {
     pub scan_every_hours: u32,
     /// Below this many free bytes, `status` adds Disk almost full (`status.rs`).
     pub low_disk: u64,
-    /// The AI a new chat runs (`chat.rs`).
-    pub chat_ai: Ai,
     /// The level the chat's agent runs at from its next message: ask or auto (`chat.rs`).
     pub chat_level: Level,
 }
@@ -86,7 +83,6 @@ fn from_values(values: &Map<String, Value>) -> Settings {
         recent_hours: hours("recent_hours"),
         scan_every_hours: hours("scan_every_hours"),
         low_disk: low_disk_gib << 30,
-        chat_ai: Ai::from_name(text("chat_ai")).expect("the schema lists each AI"),
         chat_level: match text("chat_level") {
             "auto" => Level::Auto,
             _ => Level::Ask,
@@ -140,6 +136,10 @@ fn document(path: &Path) -> Result<Option<DocumentMut>> {
         .map_err(|error| format!("{} is not TOML: {error}", path.display()))
 }
 
+/// Settings Trubbish once had, which a file may still hold and a load passes over: `chat_ai`,
+/// now each chat's own choice, made in the chat's header (`chat.rs`).
+const RETIRED: [&str; 1] = ["chat_ai"];
+
 /// The schema's defaults under the file's values. A value TOML holds that JSON can't, such as a
 /// date or a table, reads as null, which the schema then refuses.
 fn values(document: Option<&DocumentMut>) -> Map<String, Value> {
@@ -150,6 +150,9 @@ fn values(document: Option<&DocumentMut>) -> Map<String, Value> {
         .filter_map(|(key, property)| Some((key.clone(), property.get("default")?.clone())))
         .collect();
     for (key, item) in document.into_iter().flat_map(DocumentMut::iter) {
+        if RETIRED.contains(&key) {
+            continue;
+        }
         let value = match item.as_value() {
             Some(toml_edit::Value::Integer(number)) => Value::from(*number.value()),
             Some(toml_edit::Value::Float(number)) => whole(Value::from(*number.value())),
@@ -247,7 +250,7 @@ mod tests {
         let state = folder.path();
         fs::write(
             state.join(state::SETTINGS),
-            "smallest_mib = 100.0\nrecent_hours = 48.0\n",
+            "smallest_mib = 100.0\nrecent_hours = 48.0\nchat_ai = \"Devin\"\n",
         )
         .unwrap();
         assert_eq!(
@@ -257,13 +260,12 @@ mod tests {
                 recent_hours: 48,
                 scan_every_hours: 6,
                 low_disk: 50 << 30,
-                chat_ai: Ai::Claude,
                 chat_level: Level::Ask,
             }
         );
         assert_eq!(
             read(state).unwrap(),
-            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 6, "low_disk_gib": 50, "chat_ai": "Claude Code", "chat_level": "ask"})
+            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 6, "low_disk_gib": 50, "chat_level": "ask"})
         );
 
         let saved = save(state, r#"{"recent_hours": 12.0}"#).unwrap();

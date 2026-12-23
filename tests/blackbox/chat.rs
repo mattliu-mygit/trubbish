@@ -1,9 +1,7 @@
 //! The chat end to end, through the binary: `trubbish run` runs eevee-chat's host, and the agents
-//! are eevee's stand-ins on its `PATH`, copied from rust-eevee's `crates/eevee/tests/fixtures` at
-//! the rev Trubbish pins into `tests/fixtures/eevee` (`claude-session` as `claude`, `acp-agent`
-//! as `devin`, `codex-app-server` as `codex`), each logging what it saw to `agent-log.jsonl` in
-//! the chat's folder. A message `mcp trubbish <tool> <input>` has the stand-in call that tool of
-//! `trubbish mcp`.
+//! are eevee's stand-ins (`eevee::fake`) on its `PATH` under each CLI's name, each logging what it
+//! saw to `agent-log.jsonl` in the chat's folder. A message `mcp trubbish <tool> <input>` has the
+//! stand-in call that tool of `trubbish mcp`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -11,8 +9,6 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::common::*;
-
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/eevee");
 
 /// The `python3` on this process's `PATH`, which runs the stand-ins.
 fn python() -> PathBuf {
@@ -23,25 +19,14 @@ fn python() -> PathBuf {
         .expect("python3 on PATH")
 }
 
-/// Writes the stand-ins into `<root>/bin` and returns the `PATH` that finds them first.
+/// Writes eevee's stand-ins into `<root>/stand-ins`, installs them in `<root>/bin`, and returns
+/// the `PATH` that finds them first.
 fn stand_ins(trubbish: &Trubbish) -> PathBuf {
     let bin = trubbish.root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    for (name, fixture, version) in [
-        ("claude", "claude-session", "2.1.314 (Claude Code)"),
-        ("devin", "acp-agent", "devin 3000.11.234 (0a1b2c3)"),
-        ("codex", "codex-app-server", "codex-cli 0.162.1"),
-    ] {
-        let script = format!(
-            "#!/bin/sh\n[ \"$1\" = --version ] && echo '{version}' && exit 0\n\
-             exec '{}' '{FIXTURES}/{fixture}' \"$@\"\n",
-            python().display()
-        );
-        let path = bin.join(name);
-        std::fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    eevee::fake::stand_ins(&trubbish.root.join("stand-ins"))
+        .unwrap()
+        .install(&bin, &python())
+        .unwrap();
     PathBuf::from(format!("{}:/usr/bin:/bin", bin.display()))
 }
 
@@ -118,8 +103,21 @@ fn the_agent_calls_explain_without_asking_and_no_tool_deletes() {
     assert_eq!(trubbish.json(&["chat-read"])["chat"], Value::Null);
     let target = trubbish.path("~/repos/idle/target");
     let message = format!("mcp trubbish explain {}", json!({"item": target}));
-    let sent = trubbish.json(&["chat-send", &message]);
-    assert_eq!(sent["ai"], "Claude Code");
+    let sent = trubbish.json(&[
+        "chat-send",
+        "--new",
+        "--ai",
+        "claude",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        &message,
+    ]);
+    assert_eq!(
+        (&sent["ai"], &sent["model"], &sent["effort"]),
+        (&json!("claude"), &json!("opus"), &json!("high"))
+    );
     let id = sent["chat_id"].as_str().unwrap().to_owned();
     let done = ended(&trubbish, 1);
     assert_eq!(done["chat"]["items"][0]["text"], message);
@@ -157,6 +155,13 @@ fn the_agent_calls_explain_without_asking_and_no_tool_deletes() {
         .find(|entry| entry["event"] == "started")
         .unwrap();
     assert_eq!(started["env"]["EEVEE_CHAT_AGENT"], id.as_str());
+    // The chat's model and effort reach the CLI.
+    assert!(
+        (started["argv"].as_array().unwrap()).contains(&json!("--model=opus")),
+        "{}",
+        started["argv"]
+    );
+    assert_eq!(started["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "high");
     let refused = trubbish
         .command(&[
             "chat-answer",
@@ -187,7 +192,13 @@ fn propose_shows_a_card_and_filter_view_switches_the_pages_view() {
         "body": "repos/idle/target is Rust build output nothing uses.",
         "target": format!("select:{}", json!([target])),
     });
-    let first = trubbish.json(&["chat-send", &format!("mcp trubbish propose {proposal}")]);
+    let first = trubbish.json(&[
+        "chat-send",
+        "--new",
+        "--ai",
+        "claude",
+        &format!("mcp trubbish propose {proposal}"),
+    ]);
     let done = ended(&trubbish, 1);
     let cards = kinds(&done, "proposal");
     assert_eq!(cards.len(), 1, "{done:#}");
@@ -225,4 +236,140 @@ fn propose_shows_a_card_and_filter_view_switches_the_pages_view() {
     assert_ne!(new["chat_id"], first["chat_id"]);
     assert_eq!(new["chat"]["items"][0]["text"], "Hello", "{new:#}");
     assert_eq!(trubbish.json(&["chat-read"])["chat_id"], new["chat_id"]);
+}
+
+/// Puts a stand-in `devin` in `<root>/bin` that answers `--version` as Devin does and lists one
+/// family of models, and returns the `PATH` that finds it first.
+fn devin_listing(trubbish: &Trubbish) -> String {
+    let bin = trubbish.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let listed = json!({"families": [{"slug": "claude-opus-5.5", "family_label": "Claude Opus 5.5",
+    "aliases": [], "variants": [
+        {"model_uid": "claude-opus-5-5-medium", "label": "Claude Opus 5.5 Medium"},
+        {"model_uid": "claude-opus-5-5-medium-fast", "label": "Claude Opus 5.5 Medium Fast"},
+    ]}]});
+    std::fs::write(trubbish.root.join("models.json"), listed.to_string()).unwrap();
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo '{}'; exit 0; }}\n\
+         [ \"$*\" = 'models list --format json' ] || exit 2\n\
+         cat '{}'\n",
+        eevee::fake::version_line(eevee::registry::Cli::Devin),
+        trubbish.root.join("models.json").display()
+    );
+    let path = bin.join("devin");
+    std::fs::write(&path, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:/usr/bin:/bin", bin.display())
+}
+
+#[test]
+fn the_models_come_from_the_cli_and_a_choice_is_the_chats_and_the_next_chats() {
+    let trubbish = Trubbish::new();
+    let path = devin_listing(&trubbish);
+    let json = |args: &[&str]| -> Value {
+        let out = trubbish.command(args).env("PATH", &path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    // A fresh install starts a chat with Devin at its default model.
+    assert_eq!(json(&["chat-read"])["next"], json!({"ai": "devin"}));
+
+    let listed = json(&["chat-choices", "devin"]);
+    assert_eq!(listed["ai"], "devin");
+    assert_eq!(listed["stale"], false);
+    let options = &listed["families"][0]["options"];
+    assert_eq!(
+        options[1],
+        json!({"model": "claude-opus-5-5-medium-fast", "effort": "medium", "fast": true,
+               "label": "Claude Opus 5.5 Medium Fast"})
+    );
+    // Kept in Trubbish's cache, and read again with --refresh.
+    assert!(
+        trubbish
+            .root
+            .join("cache/trubbish/choices/devin.json")
+            .is_file()
+    );
+    assert_eq!(
+        json(&["chat-choices", "--refresh", "devin"])["families"],
+        listed["families"]
+    );
+    // Claude Code lists no models; eevee's own list needs no CLI.
+    assert!(
+        !json(&["chat-choices", "claude"])["families"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        trubbish
+            .refused(&["chat-choices", "gemini"])
+            .contains("gemini")
+    );
+
+    // Before any chat, a choice is the next chat's; a model the list doesn't have is refused.
+    let fast = json!({"ai": "devin", "model": "claude-opus-5-5-medium-fast"});
+    assert_eq!(json(&["chat-choose", &fast.to_string()])["next"], fast);
+    let unlisted = json!({"ai": "devin", "model": "gpt-0"}).to_string();
+    assert!(
+        trubbish
+            .refused(&["chat-choose", &unlisted])
+            .contains("gpt-0")
+    );
+
+    // A new chat runs it, and a choice for the chat changes its model from the next message.
+    let sent = json(&["chat-send", "--new", "Hello"]);
+    let id = sent["chat_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (&sent["ai"], &sent["model"]),
+        (&json!("devin"), &fast["model"])
+    );
+    let medium = json!({"ai": "devin", "model": "claude-opus-5-5-medium"}).to_string();
+    let chosen = json(&["chat-choose", "--item", &id, &medium]);
+    assert_eq!(chosen["model"], "claude-opus-5-5-medium");
+    assert_eq!(chosen["next"]["model"], "claude-opus-5-5-medium");
+    // Another AI is a new chat's.
+    let claude = json!({"ai": "claude", "model": "opus"}).to_string();
+    assert!(
+        trubbish
+            .refused(&["chat-choose", "--item", &id, &claude])
+            .contains("new chat")
+    );
+
+    // --new --ai starts a chat with that AI, model, and effort, which the next chat starts with.
+    let codex = json(&[
+        "chat-send",
+        "--new",
+        "--ai",
+        "codex",
+        "--effort",
+        "high",
+        "Hi",
+    ]);
+    assert_eq!(
+        (&codex["ai"], &codex["effort"]),
+        (&json!("codex"), &json!("high"))
+    );
+    assert_ne!(codex["chat_id"], json!(id));
+    assert_eq!(codex["next"], json!({"ai": "codex", "effort": "high"}));
+    assert!(
+        trubbish
+            .refused(&["chat-send", "--ai", "claude", "Hi"])
+            .contains("--new")
+    );
+    let devin_effort = [
+        "chat-send",
+        "--new",
+        "--ai",
+        "devin",
+        "--effort",
+        "high",
+        "Hi",
+    ];
+    assert!(trubbish.refused(&devin_effort).contains("effort"));
 }

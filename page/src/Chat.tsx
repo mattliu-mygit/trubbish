@@ -1,7 +1,7 @@
-import { createSignal, For, Show } from "solid-js";
-import { Button } from "solid-ditto";
-import { AgentChat, type ChatProposal, type ChatState } from "solid-ditto/chat";
-import type { Item } from "./api.gen";
+import { createEffect, createSignal, For, Show } from "solid-js";
+import { Button, Markdown } from "solid-ditto";
+import { AgentChat, AgentPicker, type AgentChoice, type AgentChoices, type ChatProposal, type ChatState } from "solid-ditto/chat";
+import type { ChatAi, ChatChoice, Item } from "./api.gen";
 import { size } from "./format";
 import { offered } from "./Items";
 import { proposedIds, type PageStore } from "./store";
@@ -12,34 +12,136 @@ const NONE: ChatState = { format: 1, id: "", status: "idle", items: [], queue: [
 /** How many suggested items a card names before it gives the rest as a count. */
 const NAMED = 3;
 
+/** The AIs the chat's header offers, as eevee-chat names them. */
+const AIS = [
+  { id: "claude", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+  { id: "devin", label: "Devin" },
+] as const;
+
+/** What a fresh install's first chat runs. */
+const FIRST: ChatChoice = { ai: "devin" };
+
+const isAi = (ai: string): ai is ChatAi => AIS.some((known) => known.id === ai);
+
+/**
+ * `text` with each line break kept: Markdown joins a paragraph's lines, so each line but the
+ * last of a paragraph ends in a hard break (two spaces), outside code blocks.
+ */
+export function keepBreaks(text: string): string {
+  let fenced = false;
+  const lines = text.split("\n");
+  return lines
+    .map((line, index) => {
+      if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+      const next = lines[index + 1];
+      return !fenced && next !== undefined && line.trim() !== "" && next.trim() !== "" && !line.endsWith("  ") ? `${line}  ` : line;
+    })
+    .join("\n");
+}
+
+/** The agent's words as Markdown, which Ditto renders as untrusted text: no HTML, no images, and
+ * only http(s) links. */
+const said = (text: () => string) => <Markdown content={keepBreaks(text())} />;
+
 /**
  * The chat with Trubbish's agent, beside the page: solid-ditto's AgentChat over eevee-chat's
- * format, every text drawn as text, since the agent's words come from what it read on the disk.
- * The agent's suggestions are cards whose Add to selection checks the items on the page; the card
- * has no Clean button, so the page's one Clean, which Prompting Time confirms, still deletes.
+ * format, the agent's words drawn as Markdown, since they come from what it read on the disk.
+ * The header chooses the AI, model, and effort (Ditto's AgentPicker): a model or effort applies
+ * from the chat's next message, another AI starts a new chat. The agent's suggestions are cards
+ * whose Add to selection checks the items on the page; the card has no Clean button, so the
+ * page's one Clean, which Prompting Time confirms, still deletes.
  */
 export function Chat(props: { store: PageStore }) {
+  let panel: HTMLElement | undefined;
   const chat = () => props.store.state.chat;
-  // After New chat, the panel is empty until the next message starts the new chat.
+  // After New chat, or another AI, the panel is empty until the next message starts the new chat.
   const [fresh, setFresh] = createSignal(false);
-  const send = (text: string) => {
-    if (!fresh()) return void props.store.chat.send(text);
-    setFresh(false);
-    void props.store.chat.newChat(text);
+  const shown = () => (chat()?.chat_id && !fresh() ? chat() : null);
+  /** What the header shows: the shown chat's choice, else what a new chat starts with. */
+  const choice = (): ChatChoice => {
+    const now = shown();
+    if (now?.ai) return { ai: now.ai, ...(now.model ? { model: now.model } : {}), ...(now.effort ? { effort: now.effort } : {}) };
+    return chat()?.next ?? FIRST;
+  };
+  const [choices, setChoices] = createSignal<AgentChoices | undefined>(undefined);
+  const [loading, setLoading] = createSignal(false);
+  const [listError, setListError] = createSignal<string | null>(null);
+  // Each AI's list is refreshed at most once a visit when it comes back stale.
+  const refreshed = new Set<string>();
+  const list = async (ai: ChatAi, refresh: boolean) => {
+    if (refresh) setLoading(true);
+    try {
+      const listed = await props.store.chat.choices(ai, refresh);
+      setListError(null);
+      if (choice().ai === ai) setChoices(listed);
+      if (listed.stale && !refreshed.has(ai)) {
+        refreshed.add(ai);
+        void list(ai, true);
+      }
+    } catch (error) {
+      setListError(`Can't list ${AIS.find((known) => known.id === ai)?.label ?? ai}'s models: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (refresh) setLoading(false);
+    }
+  };
+  // The header's AI's list, read when the AI changes.
+  let asked: ChatAi | undefined;
+  createEffect(
+    () => choice().ai,
+    (ai) => {
+      if (ai === asked) return;
+      asked = ai;
+      void list(ai, false);
+    },
+  );
+
+  /** Puts a message that didn't send back in the composer, unless Matt has started another. */
+  const restore = (text: string) => {
+    const field = panel?.querySelector<HTMLTextAreaElement>(".sc-composer-field");
+    if (!field || field.value.trim() !== "") return;
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const send = async (text: string) => {
+    const sent = fresh() || !chat()?.chat_id ? await props.store.chat.newChat(text, choice()) : await props.store.chat.send(text);
+    if (sent) setFresh(false);
+    else restore(text);
+  };
+  const steer = async (message: { text: string } | { queued: string }) => {
+    if (!("text" in message)) return void props.store.chat.steer(message);
+    if (fresh()) return send(message.text);
+    if (!(await props.store.chat.steer(message))) restore(message.text);
+  };
+  const choose = (picked: AgentChoice) => {
+    if (isAi(picked.ai)) void props.store.chat.choose({ ...picked, ai: picked.ai }, shown() !== null);
+  };
+  const newChat = async (ai: string) => {
+    if (!isAi(ai)) return;
+    if (await props.store.chat.choose({ ai }, false)) setFresh(true);
   };
   const running = () => props.store.state.view?.running ?? true;
   return (
-    <aside class="t-chat" aria-labelledby="chat-heading">
-      <div class="t-heading">
-        <h2 id="chat-heading">Ask Trubbish{chat()?.ai ? ` · ${chat()!.ai}` : ""}</h2>
-        <Show when={chat()?.chat_id && !fresh()}>
+    <aside class="t-chat" aria-labelledby="chat-heading" ref={(element: HTMLElement) => (panel = element)}>
+      <div class="t-chat-header">
+        <h2 id="chat-heading">Ask Trubbish</h2>
+        <AgentPicker
+          ais={AIS}
+          choice={choice()}
+          choices={choices()}
+          loading={loading()}
+          onChoose={choose}
+          onNewChat={(ai) => void newChat(ai)}
+          onRefresh={() => void list(choice().ai, true)}
+        />
+        <Show when={shown()}>
           <Button onClick={() => setFresh(true)}>New chat</Button>
         </Show>
       </div>
       <Show when={!running()}>
         <p class="t-quiet">Trubbish isn't running, so a message waits until it starts.</p>
       </Show>
-      <Show when={props.store.state.chatError}>
+      <Show when={props.store.state.chatError ?? listError()}>
         {(error) => (
           <p class="t-error" role="status">
             {error()}
@@ -47,13 +149,14 @@ export function Chat(props: { store: PageStore }) {
         )}
       </Show>
       <AgentChat
-        state={fresh() ? NONE : (chat()?.chat ?? NONE)}
+        state={shown()?.chat ?? NONE}
         label="Message Trubbish"
         empty={<p class="t-quiet">Ask about the disk, such as "I need 100 GiB: what can go?" The agent reads Trubbish's scans and suggests items; only Clean on the page deletes.</p>}
+        renderText={(text) => said(text)}
         renderProposal={(proposal) => <Proposal store={props.store} proposal={proposal()} />}
         actions={{
-          send,
-          steer: (message) => ("text" in message && fresh() ? send(message.text) : void props.store.chat.steer(message)),
+          send: (text) => void send(text),
+          steer: (message) => void steer(message),
           stop: () => void props.store.chat.stop(),
           answer: (request, reply) => void props.store.chat.answer(request, reply),
           queueEdit: (id, text) => void props.store.chat.queueEdit(id, text),
@@ -79,9 +182,7 @@ function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
   return (
     <section class="t-proposal" aria-label={props.proposal.title}>
       <h4>{props.proposal.title}</h4>
-      <Show when={props.proposal.body}>
-        <p>{props.proposal.body}</p>
-      </Show>
+      <Show when={props.proposal.body}>{(body) => said(body)}</Show>
       <Show when={ids()}>
         <p class="t-quiet">
           Suggested:{" "}

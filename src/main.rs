@@ -108,14 +108,38 @@ enum Command {
         #[arg(long)]
         item: Option<String>,
     },
-    /// Sends a message to the chat; with --new, or before the first chat, to a new chat.
+    /// Sends a message to the chat; with --new, or before the first chat, to a new chat, which
+    /// runs --ai with --model and --effort, else the last AI, model, and effort chosen.
     ChatSend {
         #[arg(long)]
         item: Option<String>,
         #[arg(long)]
         new: bool,
+        /// The new chat's AI: claude, codex, or devin.
+        #[arg(long, requires = "new")]
+        ai: Option<String>,
+        /// The new chat's model, as its CLI's --model takes it.
+        #[arg(long, requires = "ai")]
+        model: Option<String>,
+        /// The new chat's effort, such as high, on claude and codex.
+        #[arg(long, requires = "ai")]
+        effort: Option<String>,
         #[arg(allow_hyphen_values = true)]
         text: String,
+    },
+    /// Prints the models and efforts an AI (claude, codex, or devin) offers, as JSON; with
+    /// --refresh, read from its CLI now.
+    ChatChoices {
+        #[arg(long)]
+        refresh: bool,
+        ai: String,
+    },
+    /// Chooses the chat's model and effort (with --item) for its next message, and what a new
+    /// chat starts with, given as JSON such as {"ai": "devin", "model": "..."}.
+    ChatChoose {
+        #[arg(long)]
+        item: Option<String>,
+        choice: String,
     },
     /// Stops the agent's turn and holds the queue.
     ChatStop {
@@ -258,9 +282,27 @@ fn main() -> ExitCode {
             config_home,
         } => tools::serve(state_home, home, config_home),
         Command::ChatRead { item } => print_chat(chat::read(item.as_deref())),
-        Command::ChatSend { item, new, text } => {
-            print_chat(chat::send(item.as_deref(), new, &text))
-        }
+        Command::ChatSend {
+            item,
+            new,
+            ai,
+            model,
+            effort,
+            text,
+        } => (ai.as_deref().map(str::parse::<eevee_chat::choices::Ai>))
+            .transpose()
+            .map_err(|error| error.to_string())
+            .and_then(|ai| {
+                let with = ai.map(|ai| eevee_chat::choice::Choice { ai, model, effort });
+                print_chat(chat::send(item.as_deref(), new, with, &text))
+            }),
+        Command::ChatChoices { refresh, ai } => chat::choices(&ai, refresh).map(|choices| {
+            println!(
+                "{}",
+                serde_json::to_string(&choices).expect("a list is JSON")
+            )
+        }),
+        Command::ChatChoose { item, choice } => print_chat(chat::choose(item.as_deref(), &choice)),
         Command::ChatStop { item } => print_chat(chat::stop(item.as_deref())),
         Command::ChatSteer { item, queue, text } => print_chat(chat::steer(
             item.as_deref(),

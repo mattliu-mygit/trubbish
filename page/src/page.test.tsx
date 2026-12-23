@@ -1,5 +1,5 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
 import type { ChatResponse, Cleaning, CleaningItem, Held, Node, ScanProgress, ScanTile, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, node, scanOf, temporary, viewOf } from "./fixtures";
@@ -11,11 +11,36 @@ import { renderWithFakeHost } from "./test/host";
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
  * `held`, counting its calls and keeping the arguments of each keep, unkeep, clean, and put-back. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, chat: null } as ChatResponse, sent: [] as string[][], held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, model: null, effort: null, next: { ai: "devin", model: "claude-opus-5-5-medium-fast" }, chat: null } as ChatResponse, sent: [] as string[][], chosen: [] as string[][], listed: [] as string[][], sendRefuses: null as string | null, held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null };
   const actions = {
     view: () => (fake.views++, fake.current),
     "chat-read": () => fake.chat,
-    "chat-send": (args: string[]) => (fake.sent.push(args), fake.chat),
+    "chat-send": (args: string[]) => {
+      fake.sent.push(args);
+      if (fake.sendRefuses) throw new CallError(fake.sendRefuses, { stage: "run", exit_code: 1, stderr: fake.sendRefuses });
+      return fake.chat;
+    },
+    "chat-choose": (args: string[]) => (fake.chosen.push(args), fake.chat),
+    // Devin's models, the first answer stale, as a list kept over an hour comes back.
+    "chat-choices": (args: string[]) => (
+      fake.listed.push(args),
+      {
+        ai: args.at(-1),
+        fetchedAt: "2026-12-23T09:00:00Z",
+        stale: fake.listed.length === 1,
+        families: [
+          {
+            id: "claude-opus-5.5",
+            label: "Claude Opus 5.5",
+            options: [
+              { model: "claude-opus-5-5-medium", effort: "medium", fast: false, label: "Claude Opus 5.5 Medium" },
+              { model: "claude-opus-5-5-medium-fast", effort: "medium", fast: true, label: "Claude Opus 5.5 Medium Fast" },
+              { model: "swe-1-6", effort: null, fast: false, label: "SWE-1.6" },
+            ],
+          },
+        ],
+      }
+    ),
     "clean-progress": () => ({ cleaning: fake.cleaning }),
     "scan-progress": () => ({ format: 1, progress: fake.progress }),
     clean: (args: string[]) => (fake.cleaned.push(args), "Trubbish is cleaning."),
@@ -828,7 +853,10 @@ describe("the chat", () => {
   const proposing = (ids: string[]): ChatResponse => ({
     format: 1,
     chat_id: "0123456789abcdef0123456789abcdef",
-    ai: "Claude Code",
+    ai: "devin",
+    model: "claude-opus-5-5-medium",
+    effort: null,
+    next: { ai: "devin", model: "claude-opus-5-5-medium" },
     chat: {
       format: 1,
       id: "0123456789abcdef0123456789abcdef",
@@ -853,7 +881,91 @@ describe("the chat", () => {
     const send = container.querySelector(".t-chat button[type=submit]") as HTMLButtonElement;
     await waitFor(() => expect(send).not.toBeDisabled());
     fireEvent.click(send);
-    await waitFor(() => expect(fake.sent).toEqual([["I need 100 GiB"]]));
+    // The first chat runs what a new chat starts with.
+    await waitFor(() => expect(fake.sent).toEqual([["--new", "--ai=devin", "--model=claude-opus-5-5-medium-fast", "I need 100 GiB"]]));
+  });
+
+  it("a message that doesn't send stays in the composer, with why", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.chat = proposing([]);
+    fake.sendRefuses = "Trubbish can't save the message";
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Free 153 GiB" });
+    const composer = container.querySelector(".t-chat textarea") as HTMLTextAreaElement;
+    fireEvent.input(composer, { target: { value: "What can go?" } });
+    const send = container.querySelector(".t-chat button[type=submit]") as HTMLButtonElement;
+    await waitFor(() => expect(send).not.toBeDisabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(fake.sent).toEqual([["--item", "0123456789abcdef0123456789abcdef", "What can go?"]]));
+    await within(container).findByText(/can't save the message/);
+    await waitFor(() => expect(composer.value).toBe("What can go?"));
+  });
+
+  it("the header chooses the model, refreshes a stale list once, and another AI starts a new chat", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.chat = proposing([]);
+    const { container } = renderWithFakeHost({ actions });
+    const picker = await within(container).findByRole("group", { name: "Agent" });
+    const select = (name: string) => within(picker).getByRole<HTMLSelectElement>("combobox", { name });
+    expect(select("AI").value).toBe("devin");
+    // The list came back stale, so it is read again from the CLI, once.
+    await waitFor(() => expect(fake.listed).toEqual([["devin"], ["--refresh", "devin"]]));
+    await waitFor(() => expect(select("Model").value).toBe("claude-opus-5.5"));
+    expect([...select("Effort").options].map((option) => option.value)).toEqual(["medium"]);
+    // Fast picks the chat's fast variant, from the chat's next message.
+    fireEvent.click(within(picker).getByRole("checkbox", { name: "Fast" }));
+    await waitFor(() => expect(fake.chosen).toEqual([["--item", "0123456789abcdef0123456789abcdef", JSON.stringify({ ai: "devin", model: "claude-opus-5-5-medium-fast" })]]));
+    // Refresh asks the CLI again.
+    fireEvent.click(within(picker).getByRole("button", { name: "Refresh models" }));
+    await waitFor(() => expect(fake.listed).toHaveLength(3));
+    expect(fake.listed[2]).toEqual(["--refresh", "devin"]);
+
+    // Another AI is what a new chat starts with, and the panel empties for it.
+    fake.chat = { ...fake.chat, next: { ai: "claude" } };
+    fireEvent.change(select("AI"), { target: { value: "claude" } });
+    await waitFor(() => expect(fake.chosen[1]).toEqual([JSON.stringify({ ai: "claude" })]));
+    await waitFor(() => expect(within(container).queryByRole("region", { name: "Free 153 GiB" })).toBeNull());
+    await waitFor(() => expect(select("AI").value).toBe("claude"));
+    const composer = container.querySelector(".t-chat textarea") as HTMLTextAreaElement;
+    fireEvent.input(composer, { target: { value: "Hello" } });
+    const send = container.querySelector(".t-chat button[type=submit]") as HTMLButtonElement;
+    await waitFor(() => expect(send).not.toBeDisabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(fake.sent).toEqual([["--new", "--ai=claude", "Hello"]]));
+  });
+
+  it("the chat sits in a pane whose border Matt drags, its width kept for the next visit", async () => {
+    const kept = new Map<string, string>([["trubbish.chat.width", "500"]]);
+    vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) });
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    const border = await within(container).findByRole("separator", { name: "Resize the chat" });
+    expect(border).toHaveAttribute("aria-valuenow", "500");
+    expect(container.querySelector(".sc-split-pane .t-chat")).not.toBeNull();
+    expect(container.querySelector(".sc-split-main .t-page")).not.toBeNull();
+    fireEvent.keyDown(border, { key: "ArrowLeft" });
+    expect(kept.get("trubbish.chat.width")).toBe("516");
+    vi.unstubAllGlobals();
+  });
+
+  it("draws the agent's words and a proposal's body as Markdown, keeping line breaks", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const chat = proposing([target]);
+    chat.chat!.items = [
+      { kind: "assistant", id: "a1", text: "**150 GiB** in `target`\nand more", streaming: false },
+      { kind: "proposal", id: "p1", title: "Free 150 GiB", body: "Why:\n- Rust build output\n- nothing uses it\n\nSee <b>this</b>", target: `select:${JSON.stringify([target])}` },
+    ];
+    fake.chat = chat;
+    const { container } = renderWithFakeHost({ actions });
+    const card = await within(container).findByRole("region", { name: "Free 150 GiB" });
+    const said = container.querySelector(".t-chat .sc-message .pt-markdown") as HTMLElement;
+    expect(said.querySelector("strong")?.textContent).toBe("150 GiB");
+    expect(said.querySelector("code")?.textContent).toBe("target");
+    expect(said.querySelector("br")).not.toBeNull();
+    expect([...card.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["Rust build output", "nothing uses it"]);
+    // HTML in the agent's words is never markup.
+    expect(card.querySelector("b")).toBeNull();
+    expect(card.textContent).toContain("See");
   });
 
   it("Add to selection checks the proposed rows, highlights them, shows a view that has them all, and scrolls to them", async () => {

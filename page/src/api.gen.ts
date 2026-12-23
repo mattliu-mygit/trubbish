@@ -3,6 +3,9 @@
 
 import type { ChatState } from "solid-ditto/chat";
 
+/** An AI a chat runs, as eevee-chat names it. */
+export type ChatAi = "claude" | "codex" | "devin";
+
 export type ViewResponse = { format: 1, 
 /**
  * None before the first scan.
@@ -41,14 +44,30 @@ export type ChatResponse = { format: 1,
  */
 chat_id: string | null, 
 /**
- * The AI it runs, as the `chat_ai` setting names it, such as `Claude Code`.
+ * The AI it runs: `claude`, `codex`, or `devin`.
  */
-ai: string | null, 
+ai: ChatAi | null, 
+/**
+ * The model it runs, as its CLI's `--model` takes it, such as `claude-opus-5-5-medium-fast`;
+ * None is the CLI's default.
+ */
+model: string | null, 
+/**
+ * Its effort, such as `high`, on Claude Code and Codex; None is the CLI's default.
+ */
+effort: string | null, 
+/**
+ * What a new chat starts with: the last AI, model, and effort chosen, else Devin.
+ */
+next: ChatChoice, 
 /**
  * The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
- * from what it read on the disk, so the page shows them as text, never as HTML.
+ * from what it read on the disk, so the page draws them with solid-ditto's Markdown, which
+ * renders no HTML, no images, and only http(s) links.
  */
 chat: ChatState | null, };
+
+export type ChatChoice = { ai: ChatAi, model?: string, effort?: string, };
 
 export type Scan = { format: 1, 
 /**

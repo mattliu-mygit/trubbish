@@ -103,8 +103,11 @@ list once its item is gone.
 
 ## The chat
 
-Beside the page is a chat with Trubbish's agent: Claude Code, Devin, or Codex CLI, as the `chat_ai`
-setting says. Ask it such as **I need 100 GiB: what can go?** It answers from Trubbish's scans with
+Beside the page is a chat with Trubbish's agent: Claude Code, Devin, or Codex CLI, with the model
+and effort chosen in the chat's header, from the lists each CLI gives (`chat-choices`, kept an hour
+in `~/.cache/trubbish/choices`). A new model or effort applies from the chat's next message; another
+AI starts a new chat. A new chat starts with the last choice, Devin at its default model at first
+(`chat-choice.json` in the state folder). Drag the chat's border to widen it. Ask it such as **I need 100 GiB: what can go?** It answers from Trubbish's scans with
 its own tools, which it runs without asking: `list_items`, `explain`, `history` (30 days of the disk
 or one item), `scan_now`, `filter_view`, which switches the page's list to a view, and `keep`, which
 puts something on the Keep list. Read-only commands such as `du`, `ls`, and `lsof` run without

@@ -83,12 +83,44 @@ pub struct ChatResponse {
     pub format: u32,
     /// Its ID, 32 hex digits; None before the first message.
     pub chat_id: Option<String>,
-    /// The AI it runs, as the `chat_ai` setting names it, such as `Claude Code`.
+    /// The AI it runs: `claude`, `codex`, or `devin`.
+    #[ts(type = "ChatAi | null")]
     pub ai: Option<String>,
+    /// The model it runs, as its CLI's `--model` takes it, such as `claude-opus-5-5-medium-fast`;
+    /// None is the CLI's default.
+    pub model: Option<String>,
+    /// Its effort, such as `high`, on Claude Code and Codex; None is the CLI's default.
+    pub effort: Option<String>,
+    /// What a new chat starts with: the last AI, model, and effort chosen, else Devin.
+    pub next: ChatChoice,
     /// The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
-    /// from what it read on the disk, so the page shows them as text, never as HTML.
+    /// from what it read on the disk, so the page draws them with solid-ditto's Markdown, which
+    /// renders no HTML, no images, and only http(s) links.
     #[ts(type = "ChatState | null")]
     pub chat: Option<eevee_chat::format::Chat>,
+}
+
+/// An AI, model, and effort for a chat (`chat.rs`), as `chat-choose` takes it.
+#[derive(Serialize, TS)]
+pub struct ChatChoice {
+    #[ts(type = "ChatAi")]
+    pub ai: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
+}
+
+impl From<eevee_chat::choice::Choice> for ChatChoice {
+    fn from(choice: eevee_chat::choice::Choice) -> Self {
+        ChatChoice {
+            ai: choice.ai.name().to_owned(),
+            model: choice.model,
+            effort: choice.effort,
+        }
+    }
 }
 
 /// One scan, as `scans/<time>.json` holds it.
@@ -479,7 +511,7 @@ pub enum CleaningState {
 }
 
 #[cfg(test)]
-const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n\nimport type { ChatState } from \"solid-ditto/chat\";\n";
+const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n\nimport type { ChatState } from \"solid-ditto/chat\";\n\n/** An AI a chat runs, as eevee-chat names it. */\nexport type ChatAi = \"claude\" | \"codex\" | \"devin\";\n";
 
 /// page/src/api.gen.ts as the types render now; only the test below uses it.
 #[cfg(test)]
@@ -490,6 +522,7 @@ fn render() -> String {
         ItemView::decl(&config),
         AgentView::decl(&config),
         ChatResponse::decl(&config),
+        ChatChoice::decl(&config),
         Scan::decl(&config),
         Space::decl(&config),
         Node::decl(&config),

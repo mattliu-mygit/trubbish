@@ -57,15 +57,15 @@ rewrites it, and `cargo test` fails while it is stale.
 - `src/history.rs`: `scans/history.jsonl`, pruning after each scan, each item's size a day
   before, and the totals rule: each byte counts once, in the innermost item that holds it.
 - `src/chat.rs`: the chat on eevee-chat: the `Product` whose plan each chat's session opens with
-  (the `chat_ai` CLI at `chat_level`, Trubbish's tools, the read-only commands, eevee-chat's deny
+  (the chat's chosen AI, model, and effort at `chat_level`, Trubbish's tools, the read-only commands, eevee-chat's deny
   list over the whole state folder), the host `trubbish run` runs on a thread, and the chat
-  actions. `src/tools.rs`: the agent's tools, served by `trubbish mcp`; there is no delete tool.
+  actions, `chat-choices` and `chat-choose` among them. `src/tools.rs`: the agent's tools, served by `trubbish mcp`; there is no delete tool.
 - `src/run.rs`: the start command, its schedule, and `scan-now`; `src/status.rs`: status format 2
   with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
 - `tests/blackbox/`: the real binary against a throwaway `XDG_STATE_HOME` and `HOME`, and with
   `Trubbish::on_helper` a stand-in for the storage helper (`fake_helper.rs`); the chat
-  tests run eevee's stand-in CLIs, copied into `tests/fixtures/eevee` from rust-eevee's
-  `crates/eevee/tests/fixtures` at the rev `Cargo.toml` pins: copy them again when bumping it.
+  tests run eevee's stand-in CLIs from `eevee::fake` (the dev-dependency's `fake` feature), at
+  the rev `Cargo.toml` pins.
 - `tests/replay/`: each kept or removed item of three past cleanup sessions, as a synthetic fixture
   with the session's reason. Trubbish must never rate an item a session kept as Can be deleted.
   When a new kind or check changes a verdict, add the case here; the mapping from the real

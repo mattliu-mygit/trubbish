@@ -1,7 +1,7 @@
 import { createSignal, createStore, flush } from "solid-js";
 import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
-import type { ChatReply } from "solid-ditto/chat";
-import type { ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemView, ScanProgress, ScanProgressResponse, ViewResponse } from "./api.gen";
+import type { AgentChoices, ChatReply } from "solid-ditto/chat";
+import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemView, ScanProgress, ScanProgressResponse, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
 
 /** The views of the items, filters over one list (Items.tsx). */
@@ -9,6 +9,24 @@ export type View = ItemView;
 
 /** How long rows Add to selection checked stay highlighted. */
 export const HIGHLIGHT_MS = 4000;
+
+/** The arguments of chat-send for a new chat with `text`, running `choice`. */
+export function newChatArgs(text: string, choice: ChatChoice): string[] {
+  return ["--new", `--ai=${choice.ai}`, ...(choice.model ? [`--model=${choice.model}`] : []), ...(choice.effort ? [`--effort=${choice.effort}`] : []), text];
+}
+
+/** An AI's models as `chat-choices` prints them (eevee-chat's list, an option with no effort
+ * having `effort: null`), as Ditto's AgentPicker takes them, with no effort left out. */
+export function pickerChoices(listed: unknown): AgentChoices {
+  const list = listed as { ai: string; fetchedAt?: string; stale: boolean; families: { id: string; label: string; options: { model: string; effort?: string | null; fast: boolean; label: string }[] }[] };
+  return {
+    ...list,
+    families: list.families.map((family) => ({
+      ...family,
+      options: family.options.map(({ effort, ...option }) => (effort == null ? option : { ...option, effort })),
+    })),
+  };
+}
 
 /** The item IDs a proposal's target names, `select:` and a JSON array of them; null for any
  * other target. */
@@ -153,10 +171,11 @@ export function createPageStore(link: HostLink) {
 
   /** Runs the chat action `action`, which prints the chat. An answer goes through Prompting
    * Time's confirmation; a cancelled one changes nothing. */
-  async function chatAct(action: string, args: string[] = []) {
+  async function chatAct(action: string, args: string[] = []): Promise<boolean> {
     const number = ++chatStarted;
     const item = state.chat?.chat_id;
-    const withItem = item && action !== "chat-send" ? ["--item", item, ...args] : args;
+    // chat-send and chat-choose name the chat themselves: a new chat and the next chat's choice have none.
+    const withItem = item && action !== "chat-send" && action !== "chat-choose" ? ["--item", item, ...args] : args;
     setState((s) => {
       s.chatError = null;
     });
@@ -164,11 +183,13 @@ export function createPageStore(link: HostLink) {
       const printed = await host.call(action, withItem);
       if (action === "chat-answer") readChat();
       else showChat(number, printed as ChatResponse);
+      return true;
     } catch (error) {
-      if (error instanceof CallError && error.failure.stage === "cancelled") return;
+      if (error instanceof CallError && error.failure.stage === "cancelled") return false;
       setState((s) => {
         s.chatError = message(error);
       });
+      return false;
     }
   }
 
@@ -364,10 +385,17 @@ export function createPageStore(link: HostLink) {
       row?.scrollIntoView({ block: "center", behavior: "smooth" });
       return offeredNow.length;
     },
-    /** The chat's actions, which AgentChat calls; each prints the chat, which the page shows. */
+    /** The chat's actions, which AgentChat and the chat's header call; each prints the chat,
+     * which the page shows, and says whether it did what it was asked. */
     chat: {
       send: (text: string) => chatAct("chat-send", state.chat?.chat_id ? ["--item", state.chat.chat_id, text] : [text]),
-      newChat: (text: string) => chatAct("chat-send", ["--new", text]),
+      /** Starts a new chat with `text`, running `choice`. */
+      newChat: (text: string, choice: ChatChoice) => chatAct("chat-send", newChatArgs(text, choice)),
+      /** Chooses the model and effort the shown chat runs from its next message (with `forChat`),
+       * and what a new chat starts with. */
+      choose: (choice: ChatChoice, forChat: boolean) => chatAct("chat-choose", [...(forChat && state.chat?.chat_id ? ["--item", state.chat.chat_id] : []), JSON.stringify(choice)]),
+      /** The models `ai` offers; `refresh` reads them from its CLI now. */
+      choices: async (ai: ChatAi, refresh: boolean): Promise<AgentChoices> => pickerChoices(await host.call("chat-choices", refresh ? ["--refresh", ai] : [ai])),
       steer: (message: { text: string } | { queued: string }) => chatAct("chat-steer", "text" in message ? [message.text] : ["--queue", message.queued]),
       stop: () => chatAct("chat-stop"),
       answer: (request: string, reply: ChatReply) => chatAct("chat-answer", answerArgs(request, reply)),

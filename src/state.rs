@@ -24,6 +24,8 @@ pub const SETTINGS: &str = "settings.toml";
 pub const CHAT: &str = "chat";
 /// The answer to the chat's agent `chat-answer --print` saves for Prompting Time to show.
 pub const CHAT_ANSWER: &str = "chat-answer-request.json";
+/// The AI, model, and effort a new chat starts with, the last chosen (`chat.rs`).
+pub const CHAT_CHOICE: &str = "chat-choice.json";
 /// The view the agent's `filter_view` tool last switched the page's list to (`tools.rs`).
 pub const AGENT_VIEW: &str = "agent-view.json";
 
