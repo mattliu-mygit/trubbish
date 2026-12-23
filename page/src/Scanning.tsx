@@ -1,8 +1,7 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
-import { formatElapsed } from "solid-ditto";
 import { Treemap } from "solid-ditto/viz";
 import type { ScanProgress, ScanStep, ScanTile } from "./api.gen";
-import { count, size } from "./format";
+import { count, formatElapsed, size } from "./format";
 import type { PageStore } from "./store";
 import { distinctLabels, type PathTile, pathsByName, showPath } from "./tileNames";
 

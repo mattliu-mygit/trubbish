@@ -38,3 +38,9 @@ export function shortTime(at: string, now: Date = new Date()): string {
   if (Number.isNaN(date.getTime())) return at;
   return date.toDateString() === now.toDateString() ? date.toLocaleTimeString(undefined, { timeStyle: "short" }) : localTime(at);
 }
+
+/** "12 s", or "3 min 5 s" from a minute on. */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}

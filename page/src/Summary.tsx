@@ -1,8 +1,8 @@
 import { createSignal, onCleanup, Show } from "solid-js";
-import { BulkProgress, Button, formatElapsed } from "solid-ditto";
+import { BulkProgress, Button } from "solid-ditto";
 import type { ScanProgress, ViewResponse } from "./api.gen";
 import { CleaningRow } from "./Cleaning";
-import { count, shortTime, size } from "./format";
+import { count, formatElapsed, shortTime, size } from "./format";
 import { History } from "./History";
 import { Scanning } from "./Scanning";
 import type { PageStore } from "./store";
