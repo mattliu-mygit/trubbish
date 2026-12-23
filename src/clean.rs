@@ -104,6 +104,10 @@ pub enum How {
         uncommitted: u32,
         /// Commits no branch holds, saved as a git bundle.
         unheld: u32,
+        /// The files git ignores, less build output (`disk::git::ignored`), saved as a tarball:
+        /// how many, and the first few.
+        ignored: u32,
+        ignored_examples: Vec<String>,
     },
     /// A Docker command, such as `docker volume rm app_db`.
     Docker { argv: Vec<String> },
@@ -334,6 +338,8 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             Remove::SaveThenRemoveWorktree => {
                 let admin = disk::worktree_admin(path)?;
                 let git = disk.git(path, false)?;
+                let ignored = disk::git::ignored(path)
+                    .map_err(|error| format!("can't list what git ignores in {id}: {error}"))?;
                 let name = path.file_name().map_or_else(
                     || "worktree".into(),
                     |name| name.to_string_lossy().into_owned(),
@@ -357,6 +363,8 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
                         .is_ok_and(|metadata| metadata.is_dir()),
                     uncommitted: git.uncommitted,
                     unheld: git.unheld,
+                    ignored: u32::try_from(ignored.len()).unwrap_or(u32::MAX),
+                    ignored_examples: ignored.into_iter().take(3).collect(),
                 }
             }
             Remove::Docker(argv) => {
@@ -458,6 +466,8 @@ pub fn render(request: &Request) -> String {
                 artifacts,
                 uncommitted,
                 unheld,
+                ignored,
+                ignored_examples,
             } => {
                 let mut saves = Vec::new();
                 if *artifacts {
@@ -473,6 +483,13 @@ pub fn render(request: &Request) -> String {
                     saves.push(format!(
                         "a git bundle of its {unheld} {} no branch holds",
                         if *unheld == 1 { "commit" } else { "commits" }
+                    ));
+                }
+                if *ignored > 0 {
+                    saves.push(format!(
+                        "a tarball of {ignored} ignored {}, such as {}",
+                        if *ignored == 1 { "file" } else { "files" },
+                        shown(&ignored_examples.join(", "))
                     ));
                 }
                 if saves.is_empty() {

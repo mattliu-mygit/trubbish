@@ -373,6 +373,18 @@ pub const KINDS: &[Kind] = &[
     },
 ];
 
+/// The names of the build output folders the kinds recognize, such as `target` and
+/// `node_modules`: what a build makes again.
+pub fn build_folders() -> Vec<&'static str> {
+    KINDS
+        .iter()
+        .filter_map(|kind| match kind.matches {
+            Match::Dir { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn by_id(id: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.id == id)
 }

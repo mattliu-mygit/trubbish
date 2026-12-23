@@ -686,3 +686,80 @@ fn an_item_whose_tool_is_missing_is_refused_naming_it() {
         "{error}"
     );
 }
+
+/// What git ignores in a worktree, such as `.env`, is often the only copy: the clean lists it and
+/// saves it before `git worktree remove` deletes it, all but build output such as `target/`.
+#[test]
+fn a_worktree_s_ignored_files_are_saved_but_not_its_build_output() {
+    let trubbish = Trubbish::new();
+    let home = &trubbish.home;
+    let main = home.join("repos/main");
+    fs::create_dir_all(&main).unwrap();
+    git(home, &main, &["init", "-q", "-b", "main"]);
+    fs::write(main.join(".gitignore"), ".env\ntarget/\n").unwrap();
+    git(home, &main, &["add", ".gitignore"]);
+    git(home, &main, &["commit", "-q", "-m", "one"]);
+    let wt = home.join("repos/wt");
+    git(
+        home,
+        &main,
+        &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+    );
+    fs::write(wt.join(".env"), "TOKEN=only-copy\n").unwrap();
+    fs::create_dir_all(wt.join("target/debug")).unwrap();
+    fs::write(wt.join("target/debug/app"), "build output").unwrap();
+    trubbish.machine(
+        400 * GIB,
+        json!([
+            {"path": "~/repos", "kind": "folder"},
+            {"path": "~/repos/wt", "kind": "folder"},
+            {"path": "~/repos/wt/.git", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/repos/wt/data", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
+        ]),
+        json!({"git": {"~/repos/wt": {}}}),
+    );
+    let _running = scanned(&trubbish, false);
+    let id = wt.display().to_string();
+    let text = confirm(&trubbish, &[&id]);
+    assert!(
+        text.contains("a tarball of 1 ignored file, such as .env"),
+        "{text}"
+    );
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    assert!(!wt.exists());
+    let day = fs::read_dir(home.join("archive/trubbish"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let saved = day.join("wt");
+    let listed = Command::new("tar")
+        .arg("-tzf")
+        .arg(saved.join("ignored.tar.gz"))
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(listed.trim(), ".env", "{listed}");
+    let back = trubbish.root.join("back");
+    fs::create_dir_all(&back).unwrap();
+    assert!(
+        Command::new("tar")
+            .arg("-xzf")
+            .arg(saved.join("ignored.tar.gz"))
+            .arg("-C")
+            .arg(&back)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(back.join(".env")).unwrap(),
+        "TOKEN=only-copy\n"
+    );
+}

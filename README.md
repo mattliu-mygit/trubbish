@@ -152,8 +152,10 @@ items first, through a remover that can write only in them:
   so its space comes back once you empty the Trash.
 - **Worktrees.** Before `git worktree remove`, Trubbish saves into
   `~/archive/trubbish/<day>/<worktree>/` its `.agents/artifacts`, a patch of its uncommitted
-  changes and a tarball of its untracked files, a git bundle of the commits no branch holds, and a
-  `README.txt` saying how to bring them back.
+  changes and a tarball of its untracked files, a tarball of the files git ignores (such as
+  `.env`, often the only copy) but build output (`target/`, `node_modules/`), a git bundle of the
+  commits no branch holds, and a `README.txt` saying how to bring them back. The confirmation says
+  how many ignored files it saves, naming the first few.
 - **Stop** ends the clean once the item it's on is done; the rest stay checked. The summary stays
   until dismissed: **Deleted 150 GiB · Moved to Trash 6.0 GiB · Freed 149 GiB**, Freed being the
   volume's free space after minus before, and each item skipped or failed with why, in words.

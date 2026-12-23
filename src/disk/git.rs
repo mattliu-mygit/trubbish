@@ -62,6 +62,48 @@ fn count(folder: &Path, args: &[&str]) -> Result<u32> {
         .map_err(|error| format!("git {} printed {text:?}: {error}", args.join(" ")))
 }
 
+/// The files git ignores in the checkout at `folder`, such as `.env`, which deleting it loses with
+/// no copy anywhere, less those in the build output folders the kinds table names (`target/`,
+/// `node_modules/`), which a build makes again. Git first names each ignored folder once without
+/// looking inside it, so a large `target/` costs nothing; any other ignored folder is listed file
+/// by file, leaving out build output inside it.
+pub fn ignored(folder: &Path) -> Result<Vec<String>> {
+    let build = crate::kinds::build_folders();
+    let list = |more: &[&str]| -> Result<Vec<String>> {
+        let mut args = vec![
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ];
+        args.extend(more);
+        Ok(git(folder, &args)?
+            .split('\0')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect())
+    };
+    let leave_out: Vec<String> = build
+        .iter()
+        .map(|name| format!(":(exclude,glob)**/{name}/**"))
+        .collect();
+    let mut files = Vec::new();
+    for entry in list(&["--directory"])? {
+        let Some(inner) = entry.strip_suffix('/') else {
+            files.push(entry);
+            continue;
+        };
+        if build.contains(&inner.rsplit('/').next().unwrap_or(inner)) {
+            continue;
+        }
+        let mut more = vec!["--", entry.as_str()];
+        more.extend(leave_out.iter().map(String::as_str));
+        files.extend(list(&more)?);
+    }
+    Ok(files)
+}
+
 fn git(folder: &Path, args: &[&str]) -> Result<String> {
     let mut git = Command::new("git");
     git.arg("-C")
@@ -88,6 +130,31 @@ mod tests {
             .output()
             .unwrap();
         assert!(status.status.success(), "git {args:?}: {status:?}");
+    }
+
+    #[test]
+    fn ignored_lists_what_git_ignores_less_build_output() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        run(&root, &["init", "--quiet", "-b", "main"]);
+        fs::write(
+            root.join(".gitignore"),
+            ".env\ntarget/\nnode_modules/\ndata/\n",
+        )
+        .unwrap();
+        for file in [
+            ".env",
+            "target/debug/app",
+            "web/node_modules/x/index.js",
+            "data/db.sqlite",
+        ] {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "x").unwrap();
+        }
+        let mut ignored = ignored(&root).unwrap();
+        ignored.sort();
+        assert_eq!(ignored, [".env", "data/db.sqlite"]);
     }
 
     /// A repository with one pushed commit and one more on `main`, and a worktree beside it.

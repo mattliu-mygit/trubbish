@@ -534,7 +534,14 @@ fn worktree(
     .trim()
     .parse()
     .map_err(|error| format!("git's count of commits no branch holds isn't a number: {error}"))?;
-    let total = 2 + u64::from(artifacts) + 2 * u64::from(dirty) + u64::from(unheld > 0);
+    // What git ignores, such as `.env`, which `git worktree remove` deletes too; less build
+    // output, which a build makes again.
+    let ignored = super::git::ignored(path)?;
+    let total = 2
+        + u64::from(artifacts)
+        + 2 * u64::from(dirty)
+        + u64::from(!ignored.is_empty())
+        + u64::from(unheld > 0);
     let mut done = 0;
     let mut step = |words: &str| {
         emit(&Event::Working {
@@ -574,23 +581,14 @@ fn worktree(
         step("Saving the untracked files");
         let untracked = git(path, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         if !untracked.is_empty() {
-            let list = archive.join("untracked-files.txt");
-            fs::write(&list, &untracked)
-                .map_err(|error| format!("can't write {}: {error}", list.display()))?;
-            let mut tar = Command::new("tar");
-            if cfg!(target_os = "macos") {
-                tar.arg("--no-mac-metadata");
-            }
-            tar.arg("-czf")
-                .arg(archive.join("untracked.tar.gz"))
-                .arg("-C")
-                .arg(path)
-                .arg("--null")
-                .arg("-T")
-                .arg(&list);
-            super::command::stdout(tar, GIT_LIMIT)?;
+            tarball(path, archive, "untracked", &untracked)?;
             saved.push("untracked.tar.gz");
         }
+    }
+    if !ignored.is_empty() {
+        step("Saving the files git ignores");
+        tarball(path, archive, "ignored", &(ignored.join("\0") + "\0"))?;
+        saved.push("ignored.tar.gz");
     }
     if unheld > 0 {
         step("Saving the commits no branch holds");
@@ -622,6 +620,11 @@ fn worktree(
             restore.push_str(" and `tar -xzf <this folder>/untracked.tar.gz`");
         }
         restore.push_str(".\n");
+    }
+    if !ignored.is_empty() {
+        restore.push_str(
+            "In it, `tar -xzf <this folder>/ignored.tar.gz` brings back what git ignored.\n",
+        );
     }
     if unheld > 0 {
         restore.push_str(
@@ -669,6 +672,26 @@ fn worktree(
     remove.arg(path).env("GIT_TERMINAL_PROMPT", "0");
     super::command::stdout(remove, GIT_LIMIT)?;
     Ok(format!("saved into {}", archive.display()))
+}
+
+/// Saves the entries `list` names (NUL-separated, relative to `folder`) into
+/// `<archive>/<name>.tar.gz`, beside the list as `<name>-files.txt`.
+fn tarball(folder: &Path, archive: &Path, name: &str, list: &str) -> Result<()> {
+    let names = archive.join(format!("{name}-files.txt"));
+    fs::write(&names, list).map_err(|error| format!("can't write {}: {error}", names.display()))?;
+    let mut tar = Command::new("tar");
+    if cfg!(target_os = "macos") {
+        tar.arg("--no-mac-metadata");
+    }
+    tar.arg("-czf")
+        .arg(archive.join(format!("{name}.tar.gz")))
+        .arg("-C")
+        .arg(folder)
+        .arg("--null")
+        .arg("-T")
+        .arg(&names);
+    super::command::stdout(tar, GIT_LIMIT)?;
+    Ok(())
 }
 
 /// Moves the folder `name` in `parent` into the Trash, under a name no entry there has, never

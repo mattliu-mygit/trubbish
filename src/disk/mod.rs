@@ -14,7 +14,7 @@ mod command;
 mod direct;
 mod docker;
 mod fake;
-mod git;
+pub mod git;
 mod processes;
 pub mod programs;
 mod remove;
