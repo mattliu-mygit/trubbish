@@ -1,9 +1,10 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { formatElapsed } from "solid-ditto";
-import { Treemap, type TreemapTile } from "solid-ditto/viz";
+import { Treemap } from "solid-ditto/viz";
 import type { ScanProgress, ScanStep, ScanTile } from "./api.gen";
 import { count, size } from "./format";
 import type { PageStore } from "./store";
+import { distinctLabels, type PathTile, pathsByName, showPath } from "./tileNames";
 
 /** A tile's label: a folder in the home folder by its path in it, such as `repos`; else its whole
  * path, such as `/private/tmp/build`. A child's is its path in its folder's. */
@@ -16,20 +17,22 @@ function labelOf(path: string, from?: string): string {
  * The map of a running scan from its tiles: each folder in a root a group of the largest folders
  * in it the walk finished, the rest of it, its files and smaller folders, as "other". A folder
  * still being walked shows what it has counted so far, its "other" striped "scanning… so far".
- * Every tile is gray: verdicts come once the scan has checked its items.
+ * Every tile is gray: verdicts come once the scan has checked its items. Names that repeat, such
+ * as many worktrees' `target`, take their folder's name, such as `app/target`.
  */
-export function liveTiles(tiles: ScanTile[]): TreemapTile[] {
-  return tiles.map((tile): TreemapTile => {
+export function liveTiles(tiles: ScanTile[]): PathTile[] {
+  const drawn = tiles.map((tile): PathTile => {
     const id = `live:${tile.path}`;
     if (tile.rest) return { id, label: `${count(tile.folded, "smaller folder")} in ${tile.path}`, value: tile.private };
     const label = labelOf(tile.path);
     const busy = tile.busy ? "scanning… so far" : undefined;
-    const children: TreemapTile[] = tile.children.map((child) => ({ id: `live:${child.path}`, label: labelOf(child.path, tile.path), value: child.private }));
-    if (children.length === 0) return { id, label, value: tile.private, busy };
+    const children: PathTile[] = tile.children.map((child) => ({ id: `live:${child.path}`, label: labelOf(child.path, tile.path), value: child.private, path: child.path }));
+    if (children.length === 0) return { id, label, value: tile.private, busy, path: tile.path };
     const left = tile.private - children.reduce((sum, child) => sum + child.value, 0);
     if (left > 0) children.push({ id: `${id}:other`, label: "other", value: left, busy });
-    return { id: `group:${id}`, label, value: tile.private, children };
+    return { id: `group:${id}`, label, value: tile.private, children, path: tile.path };
   });
+  return distinctLabels(drawn);
 }
 
 const STEP_WORDS: Record<ScanStep, string> = { walking: "walking", checking: "checking items", saving: "saving" };
@@ -66,14 +69,16 @@ export function Scanning(props: { store: PageStore; progress: ScanProgress }) {
   onCleanup(() => clearInterval(timer));
   const elapsed = () => props.progress.elapsed_seconds * 1000 + Math.max(0, now() - props.store.state.scanProgressAt);
   const log = () => [...props.progress.log].reverse();
+  const tiles = () => liveTiles(props.progress.tiles);
+  const paths = () => pathsByName(tiles(), size);
   return (
     <details class="t-scan-live" aria-label="Scan in progress" open>
       <summary>
         <h2>Scan in progress</h2>
       </summary>
-      <section class="t-map" aria-label="Disk map so far">
+      <section class="t-map" aria-label="Disk map so far" onMouseOver={showPath(paths)} onFocusIn={showPath(paths)}>
         <Show when={props.progress.tiles.length > 0} fallback={<p class="t-quiet">The map fills in as the scan finishes each folder.</p>}>
-          <Treemap label="Disk map so far: area is the space each folder uses" tiles={liveTiles(props.progress.tiles)} format={size} legend={[{ tone: "neutral", label: "Not labeled yet: verdicts come once the scan checks its items" }]} />
+          <Treemap label="Disk map so far: area is the space each folder uses" tiles={tiles()} format={size} legend={[{ tone: "neutral", label: "Not labeled yet: verdicts come once the scan checks its items" }]} />
         </Show>
       </section>
       <p class="t-quiet t-scan-counts">{scanCounts(props.progress, elapsed())}</p>

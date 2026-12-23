@@ -1,9 +1,10 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
-import type { ChatResponse, Cleaning, CleaningItem, Held, ScanProgress, ScanTile, ViewResponse } from "./api.gen";
+import type { ChatResponse, Cleaning, CleaningItem, Held, Node, ScanProgress, ScanTile, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, scanOf, temporary, viewOf } from "./fixtures";
-import { localTime } from "./format";
+import { localTime, shortTime } from "./format";
+import { mapTiles } from "./DiskMap";
 import { renderWithFakeHost } from "./test/host";
 
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
@@ -105,15 +106,80 @@ describe("the summary", () => {
     expect(fake.views).toBe(views);
   });
 
-  it("keeps the last scan in view while a new one runs", async () => {
-    const { fake, actions } = trubbish(viewOf(scanOf([home]), { scanning_since: "2026-12-23T10:00:00Z" }));
+  it("folds the last scan to one line while a new one runs, and opens it on Show", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home]), { scanning_since: "2026-12-23T10:00:00Z", totals: { can_be_deleted: 173 * GIB, check_first: 22.9 * GIB } }));
     fake.progress = progressOf({ root: "/private/tmp", folders: 12, files: 48_210, bytes: 3 * GIB, elapsed_seconds: 130 });
-    const { container } = renderWithFakeHost({ actions });
+    const { host, container } = renderWithFakeHost({ actions });
     const summary = await within(container).findByRole("region", { name: "Summary" });
     await within(summary).findByText("Scanning again: the temporary folder…");
     expect(within(summary).getByText(/^48,210 files, 3\.0 GiB so far · 2 min 1\d s$/)).toBeInTheDocument();
-    expect(summary.textContent).toContain("358 GiB free of 926 GiB");
+    // The last scan folds to one line with its totals; Show opens it, and the choice lasts.
+    const last = within(container).getByRole("region", { name: "Last scan" });
+    expect(within(last).getByRole("heading").textContent).toBe(`Last scan ${shortTime("2026-12-23T09:56:24Z")} · 173 GiB can be deleted · 22.9 GiB to check first`);
+    expect(summary.textContent).not.toContain("358 GiB free of 926 GiB");
+    expect(within(container).queryByRole("region", { name: "What uses the disk" })).toBeNull();
+    expect(within(container).queryByRole("region", { name: "Disk map" })).toBeNull();
+    fireEvent.click(within(last).getByRole("button", { name: /Show/ }));
+    expect(await within(last).findByRole("region", { name: "What uses the disk" })).toBeInTheDocument();
+    expect(within(last).getByRole("region", { name: "Disk map" })).toBeInTheDocument();
+    expect(last.textContent).toContain("358 GiB free of 926 GiB");
+    expect(within(last).getByRole("button", { name: /Hide/ })).toHaveAttribute("aria-expanded", "true");
+    host.send({ type: "changed", files: ["scan-progress.json"] });
+    host.send({ type: "changed", files: ["scanning"] });
+    await waitFor(() => expect(fake.views).toBeGreaterThan(1));
+    expect(within(container).getByRole("region", { name: "Disk map" })).toBeInTheDocument();
+
+    // The scan ends: its whole view replaces both, with no Last scan line.
+    fake.current = viewOf(scanOf([home]), { totals: { can_be_deleted: 173 * GIB, check_first: 22.9 * GIB } });
+    host.send({ type: "changed", files: ["scanning"] });
+    await waitFor(() => expect(within(container).queryByRole("region", { name: "Last scan" })).toBeNull());
+    expect(within(container).queryByRole("group", { name: "Scan in progress" })).toBeNull();
+    expect(within(container).getByRole("region", { name: "Summary" }).textContent).toContain("358 GiB free of 926 GiB");
     expect(within(container).getByRole("region", { name: "What uses the disk" })).toBeInTheDocument();
+
+    // The next scan folds the last one again.
+    fake.current = viewOf(scanOf([home]), { scanning_since: "2026-12-23T11:00:00Z", totals: { can_be_deleted: 173 * GIB, check_first: 22.9 * GIB } });
+    host.send({ type: "changed", files: ["scanning"] });
+    const again = await within(container).findByRole("region", { name: "Last scan" });
+    expect(within(again).getByRole("button", { name: /Show/ })).toHaveAttribute("aria-expanded", "false");
+    expect(within(container).queryByRole("region", { name: "What uses the disk" })).toBeNull();
+  });
+
+  it("keeps the last scan open while a clean runs, since its progress shows there", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home]), { scanning_since: "2026-12-23T10:00:00Z" }));
+    fake.progress = progressOf({});
+    fake.cleaning = cleaningOf([cleaningItem("/home/me/repos/app/target", 2 * GIB, { state: "working" })]);
+    const { container } = renderWithFakeHost({ actions });
+    const last = await within(container).findByRole("region", { name: "Last scan" });
+    expect(await within(last).findByRole("region", { name: "What uses the disk" })).toBeInTheDocument();
+    expect(within(last).queryByRole("button", { name: /Show|Hide/ })).toBeNull();
+  });
+
+  it("shows the first scan's progress with nothing folded", async () => {
+    const { fake, actions } = trubbish(viewOf(null, { scanning_since: "2026-12-23T10:00:00Z" }));
+    fake.progress = progressOf({ tiles: [tileOf("~/repos", 60)] });
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("group", { name: "Scan in progress" });
+    expect(within(container).queryByRole("region", { name: "Last scan" })).toBeNull();
+    expect(within(container).getByText("Trubbish is measuring your disk for the first time; this takes a few minutes.")).toBeInTheDocument();
+  });
+
+  it("labels repeated names on the map so far with their folders, the whole path on hover", async () => {
+    const { fake, actions } = trubbish(viewOf(null, { scanning_since: "2026-12-23T10:00:00Z" }));
+    fake.progress = progressOf({
+      tiles: [
+        tileOf("/private/tmp/whooper-gaps-oom", 40, { children: [tileOf("/private/tmp/whooper-gaps-oom/target", 30)] }),
+        tileOf("/private/tmp/review", 20, { children: [tileOf("/private/tmp/review/target", 15), tileOf("/private/tmp/review/src", 2)] }),
+      ],
+    });
+    const { container } = renderWithFakeHost({ actions });
+    const map = await within(container).findByRole("region", { name: "Disk map so far" });
+    const tile = within(map).getByRole("button", { name: /^whooper-gaps-oom\/target, 30\.0 GiB$/ });
+    expect(within(map).getByRole("button", { name: /^review\/target, 15\.0 GiB$/ })).toBeInTheDocument();
+    // A name seen once keeps its short label.
+    expect(within(map).getByRole("button", { name: /^src, 2\.0 GiB$/ })).toBeInTheDocument();
+    fireEvent.mouseOver(tile);
+    expect(tile).toHaveAttribute("title", "/private/tmp/whooper-gaps-oom/target");
   });
 
   it("draws the map as the scan builds it, with its counts and the log of what it has seen, newest first", async () => {
@@ -172,8 +238,12 @@ describe("the summary", () => {
   it("names the folders it couldn't read and how to let it", async () => {
     const { actions } = trubbish(viewOf(scanOf([home])));
     const { container } = renderWithFakeHost({ actions });
-    await within(container).findByText(/1 folder is Not readable/);
-    expect(container.textContent).toContain("Full Disk Access");
+    const why = await within(container).findByText(/1 folder is Not readable, so their sizes are left out\./);
+    // One line; why, and how to let it, behind Why?.
+    const notice = why.closest("details")!;
+    expect(notice).not.toHaveAttribute("open");
+    expect(within(notice).getByText("Why?")).toBeInTheDocument();
+    expect(notice.textContent).toContain("Full Disk Access");
   });
 });
 
@@ -545,6 +615,15 @@ describe("the disk map", () => {
     expect(await tile(container, "Library")).toHaveAttribute("data-tone", "neutral");
     // The temporary folder and a 2 MiB file are each under 1% of the map and offer nothing.
     expect(await tile(container, "Everything else")).toHaveAccessibleName("Everything else, 2.0 GiB");
+  });
+
+  it("labels a name that repeats across folders with more of its path", () => {
+    const folder = (name: string, children: Node[] = []) => ({ ...home.children[0], name, private: 50 * GIB, blocks: 50 * GIB, children });
+    const scan = scanOf([{ ...home, children: [folder("repos", [folder("app", [folder("target")])]), folder("work", [folder("app", [folder("target")])])] }], {
+      items: [item("/home/me/repos/app/target", { private: 50 * GIB }), item("/home/me/work/app/target", { private: 50 * GIB })],
+    });
+    const labels = mapTiles(scan).flatMap((tile) => (tile.children ?? [tile]).map((child) => child.label));
+    expect(labels).toEqual(["repos/app/target", "work/app/target"]);
   });
 
   it("scrolls to the row of the tile clicked and marks it, switching to the view that shows it", async () => {

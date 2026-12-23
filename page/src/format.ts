@@ -30,3 +30,11 @@ export function count(n: number, thing: string): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} million ${things}`;
   return `${n.toLocaleString("en-US")} ${things}`;
 }
+
+/** An RFC 3339 time as a short local time: such as "9:58 AM" on the day `now` is, else as
+ * `localTime` writes it. */
+export function shortTime(at: string, now: Date = new Date()): string {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return at;
+  return date.toDateString() === now.toDateString() ? date.toLocaleTimeString(undefined, { timeStyle: "short" }) : localTime(at);
+}

@@ -2,19 +2,20 @@ import { Treemap, type TreemapTile } from "solid-ditto/viz";
 import type { Cleaning, Item, Node, Scan } from "./api.gen";
 import { busyWords, working } from "./Cleaning";
 import { size } from "./format";
+import { distinctLabels, type PathTile, pathsByName, showPath } from "./tileNames";
 
 /** A group smaller than this share of the map, holding nothing offered, joins Everything else. */
 const SMALL = 0.01;
 
 /** The tile of an item: red when it can be deleted, amber to check first, gray in use or kept. */
-function itemTile(item: Item, label: string, value: number): TreemapTile {
+function itemTile(item: Item, label: string, value: number): PathTile {
   const [tone, detail] = {
     can_be_deleted: ["danger", "Can be deleted"],
     check_first: ["warning", "Check first"],
     in_use: ["neutral", "In use"],
     kept: ["neutral", "Kept"],
   }[item.verdict.is] as [TreemapTile["tone"], string];
-  return { id: item.id, label, value, tone, detail };
+  return { id: item.id, label, value, tone, detail, path: item.id };
 }
 
 /**
@@ -23,10 +24,10 @@ function itemTile(item: Item, label: string, value: number): TreemapTile {
  * tile; anything else splits into its children, an item keeping a tile for what its inner items
  * leave. Labels are paths from `from`, such as `app/target` in `repos`.
  */
-function leaves(node: Node, path: string, from: string, items: Map<string, Item>, holds: (path: string) => boolean): TreemapTile[] {
+function leaves(node: Node, path: string, from: string, items: Map<string, Item>, holds: (path: string) => boolean): PathTile[] {
   const item = items.get(path);
   const label = path.slice(from.length + 1) || path;
-  if (!holds(path)) return item ? [itemTile(item, label, node.private)] : [{ id: path, label, value: node.private }];
+  if (!holds(path)) return item ? [itemTile(item, label, node.private)] : [{ id: path, label, value: node.private, path }];
   const inner = node.children.flatMap((child) => leaves(child, `${path}/${child.name}`, from, items, holds));
   if (item) {
     const left = node.private - inner.reduce((sum, tile) => sum + tile.value, 0);
@@ -40,16 +41,17 @@ function leaves(node: Node, path: string, from: string, items: Map<string, Item>
  * it, any other root (the temporary folder) as one group, each holding its items and the folders
  * with no item; small groups with nothing offered fold into Everything else. A tile's ID is its
  * item's ID, or a folder's path in the size list. Docker's items stay off the map: their bytes are
- * inside Docker's disk image, which the map already counts in its folder.
+ * inside Docker's disk image, which the map already counts in its folder. Labels that repeat, such
+ * as `app/target` in two folders, take more of their paths.
  */
-export function mapTiles(scan: Scan): TreemapTile[] {
+export function mapTiles(scan: Scan): PathTile[] {
   const items = new Map(scan.items.map((item) => [item.id, item]));
   const holds = (path: string) => scan.items.some((item) => item.id.startsWith(`${path}/`));
   const groups = scan.roots.flatMap((root, index) =>
     index === 0 ? root.children.map((child) => ({ node: child, path: `${root.name}/${child.name}`, label: child.name })) : [{ node: root, path: root.name, label: root.name }],
   );
   const whole = groups.reduce((sum, group) => sum + group.node.private, 0);
-  const tiles: TreemapTile[] = [];
+  const tiles: PathTile[] = [];
   let rest = 0;
   for (const group of groups) {
     const children = leaves(group.node, group.path, group.path, items, holds);
@@ -59,18 +61,18 @@ export function mapTiles(scan: Scan): TreemapTile[] {
       continue;
     }
     const lone = children.length === 1 && children[0].id === group.path;
-    tiles.push(lone ? { ...children[0], label: group.label } : { id: `group:${group.path}`, label: group.label, value: group.node.private, children });
+    tiles.push(lone ? { ...children[0], label: group.label } : { id: `group:${group.path}`, label: group.label, value: group.node.private, children, path: group.path });
   }
   if (rest > 0) tiles.push({ id: "everything-else", label: "Everything else", value: rest });
-  return tiles;
+  return distinctLabels(tiles);
 }
 
 /** `tiles` with the tile of the item a clean is on striped with how far it is, such as
  * "Cleaning 41%". */
-export function markCleaning(tiles: TreemapTile[], cleaning: Cleaning | null): TreemapTile[] {
+export function markCleaning(tiles: PathTile[], cleaning: Cleaning | null): PathTile[] {
   const item = working(cleaning);
   if (!item) return tiles;
-  const mark = (tile: TreemapTile): TreemapTile =>
+  const mark = (tile: PathTile): PathTile =>
     tile.id === item.id ? { ...tile, busy: busyWords(item) } : tile.children ? { ...tile, children: tile.children.map(mark) } : tile;
   return tiles.map(mark);
 }
@@ -78,11 +80,13 @@ export function markCleaning(tiles: TreemapTile[], cleaning: Cleaning | null): T
 /** The disk map: area is what deleting frees, color the verdict. A tile picked calls `onSelect`
  * with its ID, an item's or a folder's path. */
 export function DiskMap(props: { scan: Scan; current: string | null; cleaning: Cleaning | null; onSelect: (id: string) => void }) {
+  const tiles = () => markCleaning(mapTiles(props.scan), props.cleaning);
+  const paths = () => pathsByName(tiles(), size);
   return (
-    <section class="t-map" aria-label="Disk map">
+    <section class="t-map" aria-label="Disk map" onMouseOver={showPath(paths)} onFocusIn={showPath(paths)}>
       <Treemap
         label="Disk map: area is what deleting frees"
-        tiles={markCleaning(mapTiles(props.scan), props.cleaning)}
+        tiles={tiles()}
         format={size}
         selected={props.current ?? undefined}
         onSelect={props.onSelect}

@@ -292,3 +292,40 @@ ol {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* The last scan while a new one runs: one line, opened with Show into its verdict, map, items,
+   and folders. */
+.t-last-scan {
+  display: grid;
+  gap: var(--s-space-16);
+}
+
+.t-last-scan-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-space-12);
+}
+
+.t-last-scan-line h2 {
+  font-size: var(--s-size-sm);
+  font-weight: var(--s-weight-semibold);
+}
+
+/* Folders macOS keeps from Trubbish: one line, with why and how to let it behind "Why?". */
+.t-unreadable > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.t-unreadable > summary::-webkit-details-marker {
+  display: none;
+}
+
+.t-why {
+  text-decoration: underline;
+}
+
+.t-unreadable > p {
+  margin-block-start: var(--s-space-4);
+}

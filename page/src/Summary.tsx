@@ -48,9 +48,34 @@ function ScanRow(props: { store: PageStore; again: boolean }) {
   return <BulkProgress class="t-scanning" title={scanTitle(progress(), props.again)} detail={progress() ? scanDetail(progress()!, elapsed() || 0) : undefined} />;
 }
 
+/** What the scan found: what can be deleted, free and used space, when it scanned, and the
+ * 30-day chart. */
+export function Verdict(props: { view: ViewResponse }) {
+  const scan = () => props.view.scan!;
+  return (
+    <div class="t-verdict">
+      <div class="t-verdict-words">
+        <Show when={props.view.totals}>{(totals) => <p class="t-big">{size(totals().can_be_deleted)} can be deleted</p>}</Show>
+        <p class="t-space">
+          {[
+            `${size(scan().space.free)} free of ${size(scan().space.total)}`,
+            `${size(scan().space.total - scan().space.free)} used`,
+            props.view.totals && `${size(props.view.totals.check_first)} to check first`,
+            `scanned ${localTime(scan().finished_at)}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      </div>
+      <History history={props.view.history} />
+    </div>
+  );
+}
+
 /** Free and used space when Trubbish last scanned, when that was, Scan now, and what keeps a scan
- * from running or from seeing everything. */
-export function Summary(props: { store: PageStore; view: ViewResponse }) {
+ * from running or from seeing everything. While a scan runs again, `rescanning`, the last scan's
+ * verdict moves into its folded section (LastScan). */
+export function Summary(props: { store: PageStore; view: ViewResponse; rescanning?: boolean }) {
   const scan = () => props.view.scan;
   const unreadable = () => unreadableCount(scan()?.roots ?? []);
   const action = () => props.store.state.action;
@@ -71,25 +96,10 @@ export function Summary(props: { store: PageStore; view: ViewResponse }) {
           </Button>
         </Show>
       </div>
-      <Show when={scan()} fallback={<p class="t-quiet">{props.view.running ? "Trubbish is measuring your disk for the first time; this takes a few minutes." : "No scan yet."}</p>}>
-        {(scan) => (
-          <div class="t-verdict">
-            <div class="t-verdict-words">
-              <Show when={props.view.totals}>{(totals) => <p class="t-big">{size(totals().can_be_deleted)} can be deleted</p>}</Show>
-              <p class="t-space">
-                {[
-                  `${size(scan().space.free)} free of ${size(scan().space.total)}`,
-                  `${size(scan().space.total - scan().space.free)} used`,
-                  props.view.totals && `${size(props.view.totals.check_first)} to check first`,
-                  `scanned ${localTime(scan().finished_at)}`,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            </div>
-            <History history={props.view.history} />
-          </div>
-        )}
+      <Show when={!props.rescanning}>
+        <Show when={scan()} fallback={<p class="t-quiet">{props.view.running ? "Trubbish is measuring your disk for the first time; this takes a few minutes." : "No scan yet."}</p>}>
+          <Verdict view={props.view} />
+        </Show>
       </Show>
       <Show when={props.view.scanning_since}>
         <ScanRow store={props.store} again={scan() !== null} />
@@ -112,9 +122,12 @@ export function Summary(props: { store: PageStore; view: ViewResponse }) {
         </ul>
       </Show>
       <Show when={unreadable() > 0}>
-        <p class="t-quiet">
-          {unreadable() === 1 ? "1 folder is" : `${unreadable()} folders are`} Not readable: macOS keeps them from apps without Full Disk Access, so their sizes are left out. To measure them, turn on Prompting Time in System Settings → Privacy & Security → Full Disk Access.
-        </p>
+        <details class="t-quiet t-unreadable">
+          <summary>
+            {unreadable() === 1 ? "1 folder is" : `${unreadable()} folders are`} Not readable, so their sizes are left out. <span class="t-why">Why?</span>
+          </summary>
+          <p>macOS keeps them from apps without Full Disk Access. To measure them, turn on Prompting Time in System Settings → Privacy & Security → Full Disk Access.</p>
+        </details>
       </Show>
     </section>
   );
