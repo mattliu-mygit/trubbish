@@ -192,7 +192,18 @@ describe("the items", () => {
     fireEvent.input(within(container).getByLabelText("Why keep it"), { target: { value: "benchmark baseline" } });
     await waitFor(() => expect(keep).toBeEnabled());
     fireEvent.click(keep);
-    await waitFor(() => expect(fake.kept).toEqual([["/home/me/repos/app/target", "--why", "benchmark baseline"]]));
+    await waitFor(() => expect(fake.kept).toEqual([["/home/me/repos/app/target", "--why=benchmark baseline"]]));
+  });
+
+  it("sends a Keep reason that starts with a dash as one argument", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    fireEvent.click(await within(container).findByRole("button", { name: /^\/home\/me\/repos\/app\/target/ }));
+    fireEvent.input(await within(container).findByLabelText("Why keep it"), { target: { value: "- scratch for PR 12" } });
+    const keep = within(container).getByRole("button", { name: "Keep" });
+    await waitFor(() => expect(keep).toBeEnabled());
+    fireEvent.click(keep);
+    await waitFor(() => expect(fake.kept).toEqual([["/home/me/repos/app/target", "--why=- scratch for PR 12"]]));
   });
 
   it("shows what's in use or kept with why, and Stop keeping takes an item off the Keep list", async () => {

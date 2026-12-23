@@ -319,3 +319,16 @@ fn a_checkout_under_the_size_floor_is_still_an_item() {
         json!({"is": "check_first"})
     );
 }
+
+/// The page sends a reason as one `--why=<text>` argument, which keeps one starting with a dash
+/// from reading as an option.
+#[test]
+fn keep_takes_a_reason_starting_with_a_dash_as_one_argument() {
+    let trubbish = Trubbish::new();
+    let path = trubbish.path("~/scratch");
+    let said = trubbish.ok(&["keep", &path, "--why=- scratch for PR 12"]);
+    assert_eq!(
+        said.trim(),
+        format!("Trubbish keeps {path}: - scratch for PR 12")
+    );
+}

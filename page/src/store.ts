@@ -91,8 +91,9 @@ export function createPageStore(link: HostLink) {
       setState((s) => {
         s.openItem = id;
       }),
-    /** Puts the item on the Keep list; its row reads Kept once Trubbish's files change. */
-    keep: (id: string, why: string) => act("Keeping it…", () => host.call("keep", [id, "--why", why])),
+    /** Puts the item on the Keep list; its row reads Kept once Trubbish's files change. The reason
+     * goes as one `--why=<text>` argument, so one starting with a dash isn't read as an option. */
+    keep: (id: string, why: string) => act("Keeping it…", () => host.call("keep", [id, `--why=${why}`])),
     unkeep: (id: string) => act("Taking it off the Keep list…", () => host.call("unkeep", [id])),
     /** Asks the running Trubbish to scan now; the new scan shows once its file is written. */
     scanNow: () => act("Asking Trubbish to scan…", () => host.call("scan-now")),
