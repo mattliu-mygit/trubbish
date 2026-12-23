@@ -40,7 +40,8 @@ enum Unoffered {
     Unnamed,
     /// Prompting Time keeps it or something in it.
     Kept,
-    /// Deeper than the scan lists, so what's in it went unrecognized and unchecked.
+    /// Deeper than the scan lists, and holding a checkout or a folder the scan couldn't read or
+    /// measure in full, which went unchecked.
     Unlisted,
 }
 
@@ -463,15 +464,20 @@ fn tree(
             // item, which an item holding it can be no safer than: a small repository's own
             // `git status` misses a worktree inside it that `.gitignore` leaves out.
             let checkout = own.has(Markers::GIT_FILE) || own.has(Markers::GIT_FOLDER);
-            let wanted = is_root
-                || sizes.private.max(sizes.blocks) >= smallest
-                || sizes.unreadable
+            // What would change the verdict of an item holding it: a checkout, which would be an
+            // item of its own, or a folder the scan couldn't read or measure in full.
+            let telling = sizes.unreadable
                 || sizes.holds_unreadable
                 || sizes.short
                 || checkout
                 || sizes.holds_checkout;
+            let wanted = is_root || sizes.private.max(sizes.blocks) >= smallest || telling;
             let listed = wanted && depth(&entry.path) <= LISTED_DEPTH;
-            if wanted && depth(&entry.path) == LISTED_DEPTH + 1 {
+            // Deeper than the list goes, it's counted in the folder at that depth; only when it
+            // holds what would change a verdict does an item holding it go unoffered. What
+            // Prompting Time keeps, and what's too deep or unnamed for its storage helper, is
+            // marked whatever its depth (`EntryKind::Kept`, `TooDeep`, `Unnamed`).
+            if telling && depth(&entry.path) == LISTED_DEPTH + 1 {
                 unoffered.push((entry.path.clone(), Unoffered::Unlisted));
             }
             if listed && !own.is_empty() {

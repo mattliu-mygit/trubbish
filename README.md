@@ -15,7 +15,8 @@ after waking), and when you choose **Scan now**, one scan at a time. Its page li
 It never follows a link, never crosses to another volume, and never downloads iCloud files. Folders
 macOS keeps from apps without Full Disk Access show as **Not readable**. The list goes 48 folders
 deep below the home or temporary folder, counting anything deeper in the folder at that depth; an
-item holding such a folder is never offered, since what's in it went unchecked.
+item is never offered when what's that deep in it holds a checkout or a folder Trubbish couldn't
+read or measure in full, since that went unchecked.
 
 ## What it recognizes, and whether it can go
 

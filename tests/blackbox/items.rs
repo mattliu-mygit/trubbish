@@ -375,3 +375,67 @@ fn a_checkout_inside_a_cache_item_makes_it_no_safer() {
     let web = Trubbish::item(&scan, &trubbish.path("~/web/node_modules"));
     assert_eq!(web["verdict"]["is"], "check_first", "{web:#}");
 }
+
+/// `~/app/node_modules` holding a 2 GiB file and `d/d/…` folders `levels` deep, with `last` in
+/// the deepest, each path relative to it; and the deepest folder's path.
+fn deep_modules(levels: usize, last: &[Value]) -> (Vec<Value>, String) {
+    let old = now() - 60 * 86_400;
+    let mut entries = vec![
+        folder("~/app"),
+        file("~/app/package.json", 1, old),
+        folder("~/app/node_modules"),
+        file("~/app/node_modules/big", 2 * GIB, old),
+    ];
+    let mut deep = "~/app/node_modules".to_owned();
+    for _ in 0..levels {
+        deep.push_str("/d");
+        entries.push(folder(&deep));
+    }
+    for entry in last {
+        let mut entry = entry.clone();
+        entry["path"] = format!("{deep}/{}", entry["path"].as_str().unwrap()).into();
+        entries.push(entry);
+    }
+    (entries, deep)
+}
+
+/// A scan lists folders 48 deep and counts deeper ones in the folder at that depth: a large file
+/// below that, with nothing that changes a verdict, leaves the cache Can be deleted, and a tree 60
+/// deep still reads back.
+#[test]
+fn a_large_file_deeper_than_the_list_goes_leaves_a_cache_can_be_deleted() {
+    for levels in [46, 47, 48, 60] {
+        let trubbish = Trubbish::new();
+        let (entries, _) = deep_modules(levels, &[file("huge.bin", GIB, now() - 60 * 86_400)]);
+        trubbish.disk(400 * GIB, json!(entries));
+        let scan = trubbish.scan_once();
+        let item = Trubbish::item(&scan, &trubbish.path("~/app/node_modules"));
+        assert_eq!(
+            item["verdict"]["is"], "can_be_deleted",
+            "{levels}: {item:#}"
+        );
+        assert_eq!(item["private"], 3 * GIB, "{levels}: {item:#}");
+    }
+}
+
+/// A checkout deeper than the list goes, with uncommitted files, makes the cache holding it In
+/// use, since the scan can't check it.
+#[test]
+fn a_checkout_deeper_than_the_list_goes_makes_a_cache_in_use() {
+    let trubbish = Trubbish::new();
+    let (entries, deep) = deep_modules(47, &[file(".git", 1, now() - 60 * 86_400)]);
+    trubbish.machine(
+        400 * GIB,
+        json!(entries),
+        json!({"git": {deep: {"uncommitted": 3}}}),
+    );
+    let scan = trubbish.scan_once();
+    let item = Trubbish::item(&scan, &trubbish.path("~/app/node_modules"));
+    assert_eq!(item["verdict"]["is"], "in_use", "{item:#}");
+    assert!(
+        item["verdict"]["reasons"]
+            .to_string()
+            .contains("more than 48 folders deep"),
+        "{item:#}"
+    );
+}
