@@ -11,6 +11,7 @@
 use std::path::Path;
 
 use crate::checks::Check;
+use crate::disk::{Disk, EntryKind};
 use crate::page_types::{Node, NodeKind, Verdict};
 
 pub struct Kind {
@@ -391,9 +392,9 @@ pub fn by_id(id: &str) -> Option<&'static Kind> {
 
 impl Kind {
     /// Whether this kind recognizes the item `id` on the machine as it is now, as a scan would:
-    /// a folder's name and the markers beside or in it, its place in the home folder, or a
-    /// Docker ID's form.
-    pub fn fits(&self, id: &str, home: &Path) -> bool {
+    /// a folder's name and the markers beside or in it, as `disk` finds them, its place in the
+    /// home folder, or a Docker ID's form.
+    pub fn fits(&self, id: &str, home: &Path, disk: &dyn Disk) -> bool {
         let path = Path::new(id);
         let marked = |folder: &Path, markers: Markers| {
             [
@@ -405,12 +406,12 @@ impl Kind {
             .iter()
             .filter(|(marker, ..)| markers.has(*marker))
             .all(|(_, name, folder_wanted)| {
-                std::fs::symlink_metadata(folder.join(name)).is_ok_and(|metadata| {
-                    if *folder_wanted {
-                        metadata.is_dir()
+                disk.kind_at(&folder.join(name)).is_ok_and(|kind| {
+                    kind == Some(if *folder_wanted {
+                        EntryKind::Folder
                     } else {
-                        metadata.is_file()
-                    }
+                        EntryKind::File
+                    })
                 })
             })
         };

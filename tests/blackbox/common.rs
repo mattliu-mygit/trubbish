@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::fake_helper::FakeHelper;
+
 pub const MIB: u64 = 1 << 20;
 pub const GIB: u64 = 1 << 30;
 
@@ -30,6 +32,8 @@ pub struct Trubbish {
     pub state: PathBuf,
     /// `<root>/home`, the home folder, which exists only in the fake disk.
     pub home: PathBuf,
+    /// Prompting Time's storage helper, which `on_helper` gives Trubbish.
+    pub helper: Option<FakeHelper>,
 }
 
 impl Trubbish {
@@ -48,9 +52,30 @@ impl Trubbish {
             state: root.join("trubbish"),
             home: root.join("home"),
             root,
+            helper: None,
         };
         trubbish.disk(400 * GIB, json!([]));
         trubbish
+    }
+
+    /// A Trubbish on Prompting Time's storage helper, a stand-in that answers from the fake disk
+    /// beneath the home and temporary folders, rather than `/data` and `/tmp`; the fake disk still
+    /// says what Trubbish's own user reads (git, Docker, the programs running, free space).
+    pub fn on_helper() -> Trubbish {
+        let mut trubbish = Trubbish::new();
+        trubbish.helper = Some(FakeHelper::start(
+            trubbish.root.join("helper.sock"),
+            trubbish.root.join("disk.json"),
+            vec![trubbish.home.clone(), PathBuf::from(TEMPORARY)],
+        ));
+        trubbish
+    }
+
+    /// Notes, as Prompting Time does once Matt confirms its dialog, that he confirmed `text`.
+    pub fn prompting_time_confirms(&self, text: &str, fingerprint: &str) {
+        if let Some(helper) = &self.helper {
+            helper.confirm(fingerprint, text);
+        }
     }
 
     /// Makes the fake disk `free` bytes free of 1000 GiB, holding the home folder, the temporary
@@ -135,6 +160,18 @@ impl Trubbish {
             .env_remove("XDG_DATA_HOME")
             .env("PATH", "/usr/bin:/bin")
             .stdin(Stdio::null());
+        match &self.helper {
+            Some(helper) => {
+                let roots =
+                    std::env::join_paths([self.home.as_path(), TEMPORARY.as_ref()]).unwrap();
+                command
+                    .env("PROMPTING_TIME_STORAGE_HELPER", &helper.socket)
+                    .env("TRUBBISH_TEST_HELPER_ROOTS", roots);
+            }
+            None => {
+                command.env_remove("PROMPTING_TIME_STORAGE_HELPER");
+            }
+        }
         command
     }
 

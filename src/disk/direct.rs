@@ -318,7 +318,7 @@ fn entry_of(path: PathBuf, metadata: &Metadata) -> Entry {
 
 // statvfs's fields are u32 on some Linux targets and u64 on others.
 #[cfg_attr(not(target_os = "macos"), allow(clippy::useless_conversion))]
-fn free_space(path: &Path) -> io::Result<Space> {
+pub(super) fn free_space(path: &Path) -> io::Result<Space> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     #[cfg(target_os = "macos")]

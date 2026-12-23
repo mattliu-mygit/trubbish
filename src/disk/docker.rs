@@ -71,6 +71,22 @@ pub fn read(home: &Path) -> Result<Option<Docker>> {
     )
 }
 
+/// `read` for a Trubbish running as a user of its own (`Helper`): a Docker whose socket is there
+/// but refuses that user is an error rather than Docker not running, since its containers may use
+/// the folders Trubbish would clean.
+pub fn read_as_own_user(home: &Path) -> Result<Option<Docker>> {
+    let host = endpoint(&Env::of_process(home))?;
+    if let Some(path) = host.strip_prefix("unix://")
+        && let Err(error) = UnixStream::connect(path)
+        && error.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return Err(format!(
+            "Docker's socket {path} doesn't let Trubbish's user ask it: {error}"
+        ));
+    }
+    read(home)
+}
+
 /// `read` with the `docker` program at `program`, None when there is none, and the environment
 /// `env`. A daemon that answers when there is no program is an error, so the containers check
 /// counts every folder a container could use as in use.

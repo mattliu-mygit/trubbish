@@ -228,12 +228,12 @@ pub fn child(file: &Path) -> Result<()> {
         );
     }
     let home = run::home()?;
-    let confirmed = Confirmed::reread(file, &home)?;
+    let disk = super::choose(&home)?;
+    let confirmed = Confirmed::reread(file, &home, disk.as_ref())?;
     sandbox::enter(&confirmed.request, &home)?;
     let state = state::dir()?;
     let stop = state.join(clean::FOLDER).join(clean::STOP);
     let recent_hours = settings::load(&state).unwrap_or_default().recent_hours;
-    let disk = super::choose(&home)?;
     // `trubbish run`, whose scan may hold a folder open in an item as it walks it.
     let parent = std::os::unix::process::parent_id();
     // The folders that held items this clean removed: removing one wrote to its folder, which says
@@ -285,7 +285,7 @@ fn emit(event: &Event) {
 
 /// In a debug build, waits before item `at` until `<TRUBBISH_TEST_REMOVE_GATE>/<at>` exists, so a
 /// test can change the machine between the confirmation and the item's turn.
-fn test_gate(at: usize) {
+pub(super) fn test_gate(at: usize) {
     if !cfg!(debug_assertions) {
         return;
     }
@@ -300,7 +300,7 @@ fn test_gate(at: usize) {
 }
 
 /// Runs the item's kind's checks again on the machine as it is now: why it's in use, or None.
-fn recheck(
+pub(super) fn recheck(
     planned: &Planned,
     disk: &dyn Disk,
     home: &Path,
@@ -329,8 +329,12 @@ fn recheck(
         }) {
             return Ok(Some(format!("can't read it again: {error}")));
         }
+        let project = match project_of(&path, home, disk) {
+            Ok(project) => project,
+            Err(error) => return Ok(Some(format!("can't read it again: {error}"))),
+        };
         let target = Target::Path {
-            project: project_of(&path, home),
+            project,
             main_checkout: matches!(kind.matches, kinds::Match::GitClone),
             path,
         };
@@ -382,19 +386,23 @@ fn recheck(
 }
 
 /// The project an item belongs to, as the scan finds it (`kinds::Found::project`): the nearest
-/// checkout holding it beneath the scanned folder it is in, else the folder holding it.
-fn project_of(path: &Path, home: &Path) -> PathBuf {
+/// checkout holding it beneath the scanned folder it is in, else the folder holding it. An error
+/// when `disk` can't tell whether a folder above it is a checkout.
+fn project_of(path: &Path, home: &Path, disk: &dyn Disk) -> Result<PathBuf> {
     let holder = path.parent().unwrap_or(home);
     let roots = scan::roots(home);
     let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
-        return holder.to_owned();
+        return Ok(holder.to_owned());
     };
-    holder
+    for folder in holder
         .ancestors()
         .take_while(|folder| folder != root && folder.starts_with(root))
-        .find(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
-        .unwrap_or(holder)
-        .to_owned()
+    {
+        if disk.kind_at(&folder.join(".git"))?.is_some() {
+            return Ok(folder.to_owned());
+        }
+    }
+    Ok(holder.to_owned())
 }
 
 fn remove_one(
@@ -473,6 +481,10 @@ fn remove_one(
             Ok((CleaningState::Deleted, Some(saved)))
         }
         How::Docker { .. } => unreachable!("handled above"),
+        How::Helper { .. } => Err(
+            "only Prompting Time's storage helper removes this item, and it isn't here; nothing was removed"
+                .into(),
+        ),
     }
 }
 
@@ -1325,13 +1337,14 @@ mod tests {
         let home = root.join("home");
         fs::create_dir_all(home.join("wt/web/node_modules")).unwrap();
         fs::create_dir_all(home.join("loose/target")).unwrap();
+        let disk = super::super::Direct::new(&home);
         assert_eq!(
-            project_of(&home.join("loose/target"), &home),
+            project_of(&home.join("loose/target"), &home, &disk).unwrap(),
             home.join("loose")
         );
         fs::write(home.join("wt/.git"), "gitdir: x").unwrap();
         assert_eq!(
-            project_of(&home.join("wt/web/node_modules"), &home),
+            project_of(&home.join("wt/web/node_modules"), &home, &disk).unwrap(),
             home.join("wt")
         );
     }

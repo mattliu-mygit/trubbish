@@ -111,6 +111,9 @@ pub enum How {
     },
     /// A Docker command, such as `docker volume rm app_db`.
     Docker { argv: Vec<String> },
+    /// Deleted by Prompting Time's storage helper (`disk::Helper`), which takes the id it listed
+    /// the folder by and removes it only for a request Matt confirmed that names that id.
+    Helper { id: String },
 }
 
 impl How {
@@ -126,6 +129,8 @@ pub struct Confirmed {
     pub request: Request,
     /// The file it's saved in, which `trubbish remove` reads for itself.
     pub file: PathBuf,
+    /// The fingerprint Matt confirmed, which Prompting Time's storage helper's `remove` takes.
+    pub fingerprint: String,
 }
 
 /// A confirmed request as `clean/confirmed.json` and `clean/running.json` hold it.
@@ -140,7 +145,7 @@ impl Confirmed {
     /// saved with it, which is the one Matt confirmed, and each item is what the kinds table says
     /// and goes as its kind says (`check`): the fingerprint is the text's own hash, so the file
     /// alone can't be trusted to choose a command or a folder the sandbox lets the remover write.
-    pub fn reread(file: &Path, home: &Path) -> Result<Confirmed> {
+    pub fn reread(file: &Path, home: &Path, disk: &dyn Disk) -> Result<Confirmed> {
         let text = fs::read_to_string(file).map_err(|error| {
             format!(
                 "can't read the confirmed request {}: {error}",
@@ -156,7 +161,7 @@ impl Confirmed {
             ));
         }
         for planned in &saved.request.items {
-            check(planned, &saved.request.date, home).map_err(|why| {
+            check(planned, &saved.request.date, home, disk).map_err(|why| {
                 format!(
                     "{} isn't a request Trubbish makes, so nothing is cleaned: {why}",
                     file.display()
@@ -166,6 +171,7 @@ impl Confirmed {
         Ok(Confirmed {
             request: saved.request,
             file: file.to_owned(),
+            fingerprint: saved.fingerprint,
         })
     }
 }
@@ -272,8 +278,10 @@ fn hand_over(state: &Path, request: &Request, fingerprint: &str) -> Result<()> {
 
 /// The request for `ids`, from the newest scan with the Keep list as it is now: each must be an
 /// item the scan offers (Can be deleted or Check first), outside the places Trubbish never
-/// deletes from, and, for a folder, a folder still, not a link.
+/// deletes from, and, for a folder, a folder still, not a link. On Prompting Time's storage
+/// helper, only a Can be deleted folder, which the helper deletes.
 pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Result<Request> {
+    let on_helper = disk::on_helper();
     if ids.is_empty() {
         return Err("name the items to clean".into());
     }
@@ -303,6 +311,20 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             }
             Verdict::Kept { why } => return Err(format!("{id} is kept: {why}")),
         };
+        // A Check first item holds work no command makes again, which on the cloud instance is to
+        // wait 7 days in a holding folder before it goes; the helper can't move anything there yet.
+        if on_helper && item.verdict == Verdict::CheckFirst {
+            return Err(format!(
+                "{id} is Check first: it holds work no command makes again, and on Prompting Time's \
+                 cloud instance Trubbish cleans only Can be deleted items for now, since it has \
+                 nowhere to hold such an item before it goes"
+            ));
+        }
+        if on_helper && !id.starts_with('/') {
+            return Err(format!(
+                "{id} is Docker's; on Prompting Time's cloud instance Trubbish cleans only files"
+            ));
+        }
         let kind = kinds::by_id(&item.kind).ok_or_else(|| {
             format!(
                 "{id} is of kind {}, which Trubbish no longer knows",
@@ -310,79 +332,77 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             )
         })?;
         let path = Path::new(id);
-        let identity = if id.starts_with('/') {
+        let found = if id.starts_with('/') {
             if let Some(why) = disk::protected(path, home) {
                 return Err(format!("{id}: {why}"));
             }
-            let metadata =
-                fs::symlink_metadata(path).map_err(|error| format!("can't read {id}: {error}"))?;
-            if metadata.file_type().is_symlink() {
-                return Err(format!("{id} is a link now, which Trubbish never follows"));
-            }
-            if !metadata.is_dir() {
-                return Err(format!("{id} isn't a folder"));
-            }
-            use std::os::unix::fs::MetadataExt;
-            Some((metadata.dev(), metadata.ino()))
+            Some(disk.identify(path)?)
         } else {
             None
         };
-        let how = match &kind.remove {
-            Remove::Command {
-                argv,
-                in_parent,
-                env,
-            } => How::Command {
-                argv: with_program(id, argv, home)?,
-                cwd: if *in_parent {
-                    path.parent().unwrap_or(home).to_owned()
-                } else {
-                    home.to_owned()
+        let identity = found.as_ref().map(|found| (found.dev, found.ino));
+        // On the helper, the helper deletes the folder, whatever tool would on a Mac: Trubbish's
+        // own user can't run one on files it can't write.
+        let how = if let Some(id) = found.and_then(|found| found.helper) {
+            How::Helper { id }
+        } else {
+            match &kind.remove {
+                Remove::Command {
+                    argv,
+                    in_parent,
+                    env,
+                } => How::Command {
+                    argv: with_program(id, argv, home)?,
+                    cwd: if *in_parent {
+                        path.parent().unwrap_or(home).to_owned()
+                    } else {
+                        home.to_owned()
+                    },
+                    env: (*env).to_owned(),
                 },
-                env: (*env).to_owned(),
-            },
-            Remove::Rm => How::Rm,
-            Remove::Trash => How::Trash {
-                trash: disk::trash_folder(home),
-            },
-            Remove::SaveThenRemoveWorktree => {
-                let admin = disk::worktree_admin(path)?;
-                let git = disk.git(path, false)?;
-                let ignored = disk::git::ignored(path)
-                    .map_err(|error| format!("can't list what git ignores in {id}: {error}"))?;
-                let name = path.file_name().map_or_else(
-                    || "worktree".into(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                let day = home.join("archive/trubbish").join(&date);
-                let archive = (1..)
-                    .map(|n| {
-                        day.join(if n == 1 {
-                            name.clone()
-                        } else {
-                            format!("{name}-{n}")
+                Remove::Rm => How::Rm,
+                Remove::Trash => How::Trash {
+                    trash: disk::trash_folder(home),
+                },
+                Remove::SaveThenRemoveWorktree => {
+                    let admin = disk::worktree_admin(path)?;
+                    let git = disk.git(path, false)?;
+                    let ignored = disk::git::ignored(path)
+                        .map_err(|error| format!("can't list what git ignores in {id}: {error}"))?;
+                    let name = path.file_name().map_or_else(
+                        || "worktree".into(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    let day = home.join("archive/trubbish").join(&date);
+                    let archive = (1..)
+                        .map(|n| {
+                            day.join(if n == 1 {
+                                name.clone()
+                            } else {
+                                format!("{name}-{n}")
+                            })
                         })
-                    })
-                    .find(|archive| !archive.exists() && !archives.contains(archive))
-                    .expect("some name is free");
-                archives.push(archive.clone());
-                How::Worktree {
-                    admin,
-                    archive,
-                    artifacts: fs::symlink_metadata(path.join(".agents/artifacts"))
-                        .is_ok_and(|metadata| metadata.is_dir()),
-                    uncommitted: git.uncommitted,
-                    unheld: git.unheld,
-                    ignored: u32::try_from(ignored.len()).unwrap_or(u32::MAX),
-                    ignored_examples: ignored.into_iter().take(3).collect(),
+                        .find(|archive| !archive.exists() && !archives.contains(archive))
+                        .expect("some name is free");
+                    archives.push(archive.clone());
+                    How::Worktree {
+                        admin,
+                        archive,
+                        artifacts: fs::symlink_metadata(path.join(".agents/artifacts"))
+                            .is_ok_and(|metadata| metadata.is_dir()),
+                        uncommitted: git.uncommitted,
+                        unheld: git.unheld,
+                        ignored: u32::try_from(ignored.len()).unwrap_or(u32::MAX),
+                        ignored_examples: ignored.into_iter().take(3).collect(),
+                    }
                 }
-            }
-            Remove::Docker(argv) => {
-                let mut argv = with_program(id, argv, home)?;
-                if !matches!(kind.matches, kinds::Match::DockerBuildCache) {
-                    argv.push(docker_name(id).to_owned());
+                Remove::Docker(argv) => {
+                    let mut argv = with_program(id, argv, home)?;
+                    if !matches!(kind.matches, kinds::Match::DockerBuildCache) {
+                        argv.push(docker_name(id).to_owned());
+                    }
+                    How::Docker { argv }
                 }
-                How::Docker { argv }
             }
         };
         items.push(Planned {
@@ -412,14 +432,14 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
 /// folder is outside the protected places and has its identity, and its `How` is its kind's, with
 /// the same command (its program one `disk::programs` could have found), folder, Trash, worktree
 /// folder in the main `.git`, and an archive folder for this day.
-fn check(planned: &Planned, date: &str, home: &Path) -> Result<()> {
+fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<()> {
     let kind = kinds::by_id(&planned.kind)
         .ok_or_else(|| format!("no kind is {}", shown(&planned.kind)))?;
     let id = &planned.id;
     // The first kind that fits, as a scan recognizes it.
     if kinds::KINDS
         .iter()
-        .find(|kind| kind.fits(id, home))
+        .find(|kind| kind.fits(id, home, disk))
         .map(|kind| kind.id)
         != Some(kind.id)
     {
@@ -447,7 +467,15 @@ fn check(planned: &Planned, date: &str, home: &Path) -> Result<()> {
             )
             .contains(&PathBuf::from(&got[0]))
     };
+    // On the helper every item is a Can be deleted folder the helper deletes, and only there.
+    let on_helper = disk::on_helper();
+    if on_helper != matches!(planned.how, How::Helper { .. }) {
+        return Err(format!("{} doesn't go as a {} goes", shown(id), kind.label));
+    }
     let fits = match (&kind.remove, &planned.how) {
+        (Remove::Command { .. } | Remove::Rm, How::Helper { id }) => {
+            kind.if_unused == Verdict::CanBeDeleted && !id.is_empty()
+        }
         (
             Remove::Command {
                 argv,
@@ -608,6 +636,12 @@ pub fn render(request: &Request) -> String {
             How::Docker { argv } => {
                 text.push_str(&format!("  by `{}`\n", shown(&argv.join(" "))));
             }
+            How::Helper { id } => {
+                text.push_str(&format!(
+                    "  deleted file by file by Prompting Time's storage helper, as its entry {}\n",
+                    shown(id)
+                ));
+            }
         }
         if let Some((dev, ino)) = planned.identity {
             text.push_str(&format!(
@@ -743,7 +777,8 @@ pub fn work(state: &Path, home: &Path) {
         problem: None,
         items: Vec::new(),
     };
-    let result = Confirmed::reread(&running, home).and_then(|confirmed| {
+    let result = disk::choose(home).and_then(|disk| {
+        let confirmed = Confirmed::reread(&running, home, disk.as_ref())?;
         cleaning.items = confirmed
             .request
             .items
@@ -760,7 +795,6 @@ pub fn work(state: &Path, home: &Path) {
                 says: None,
             })
             .collect();
-        let disk = disk::choose(home)?;
         cleaning.free_before = disk.free_space().ok().map(|space| space.free);
         write_progress(state, &cleaning);
         let mut written = Instant::now();
@@ -895,7 +929,7 @@ mod tests {
     fn a_request_whose_items_go_as_their_kinds_say_is_read() {
         let (_folder, home, item) = project();
         let file = saved(&home, &item, "node-modules", How::Rm);
-        assert!(Confirmed::reread(&file, &home).is_ok());
+        assert!(Confirmed::reread(&file, &home, &disk::Direct::new(&home)).is_ok());
     }
 
     /// The fingerprint is the text's own hash, so a request file written with a command, a Trash,
@@ -935,7 +969,7 @@ mod tests {
         ];
         for (kind, how) in forged {
             let file = saved(&home, &item, kind, how.clone());
-            let error = Confirmed::reread(&file, &home)
+            let error = Confirmed::reread(&file, &home, &disk::Direct::new(&home))
                 .err()
                 .unwrap_or_else(|| panic!("{how:?} was read"));
             assert!(error.contains("isn't a request Trubbish makes"), "{error}");

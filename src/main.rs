@@ -389,10 +389,16 @@ fn explain(item: &str) -> Result<String> {
         let _ = writeln!(out, "  {word:<6}  {}: {}", check.check, check.says);
     }
     if let Some(kind) = kind {
+        let removal = if !disk::on_helper() {
+            kind.removal(&found.id, &home)
+        } else if found.id.starts_with('/') && kind.if_unused == page_types::Verdict::CanBeDeleted {
+            "deleted by Prompting Time's storage helper".into()
+        } else {
+            "nothing on Prompting Time's cloud instance yet, where Trubbish cleans only Can be deleted folders".into()
+        };
         let _ = writeln!(
             out,
-            "Removed by: {}, only in a clean you confirm in Prompting Time",
-            kind.removal(&found.id, &home)
+            "Removed by: {removal}, only in a clean you confirm in Prompting Time"
         );
     }
     Ok(out)

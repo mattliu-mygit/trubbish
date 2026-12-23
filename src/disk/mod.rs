@@ -1,9 +1,15 @@
 //! How Trubbish reads the machine: one `Disk`, chosen at start. `Direct` reads the files, the
-//! process table, git, and Docker itself, as their owner; `Fake` reads a fixture, for tests.
-//! Phase 8's `Helper` asks Prompting Time's storage helper. `remove` deletes, and takes only a
-//! `Confirmed`, which only a clean Matt confirmed makes (`clean.rs`).
+//! process table, git, and Docker itself, as their owner; `Helper` asks Prompting Time's storage
+//! helper, on a cloud instance where Trubbish runs as a user of its own; `Fake` reads a fixture,
+//! for tests. `remove` deletes, and takes only a `Confirmed`, which only a clean Matt confirmed
+//! makes (`clean.rs`).
 
+use std::fmt;
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -15,6 +21,7 @@ mod direct;
 mod docker;
 mod fake;
 pub mod git;
+mod helper;
 mod processes;
 pub mod programs;
 mod remove;
@@ -22,6 +29,7 @@ mod sandbox;
 
 pub use direct::Direct;
 pub use fake::Fake;
+pub use helper::Helper;
 pub use remove::{
     Event as RemoveEvent, child as remove_child, protected, trash_folder, worktree_admin,
 };
@@ -37,7 +45,8 @@ pub trait Disk: Send + Sync {
     fn walk(&self, root: &Path, visit: &mut dyn FnMut(Entry)) -> Result<()>;
     /// The processes running now, from one look at the process table: each one's name, the folder
     /// it works in, and the files it holds open. `Holders::of` then answers for any path, so a scan
-    /// reads the table once for all its items rather than once per item.
+    /// reads the table once for all its items rather than once per item; `Helper` reads only the
+    /// names and asks the storage helper per path.
     fn holders(&self) -> Result<Holders>;
     /// What `git` says of the checkout at `folder` that deleting it would lose. `main` is a main
     /// checkout, whose `.git` holds every branch, rather than a linked worktree.
@@ -51,6 +60,46 @@ pub trait Disk: Send + Sync {
     /// item's end. Fails only when the remover couldn't run at all, such as with no sandbox for
     /// it; an item that fails or is skipped is an event.
     fn remove(&self, request: &Confirmed, progress: &mut dyn FnMut(RemoveEvent)) -> Result<()>;
+    /// What is at `path`, not following a link, or None when nothing is: how a clean finds the
+    /// markers its kind names, such as the `Cargo.toml` beside `target/` or a checkout's `.git`.
+    fn kind_at(&self, path: &Path) -> Result<Option<EntryKind>> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() => Ok(Some(EntryKind::Folder)),
+            Ok(metadata) if metadata.is_file() => Ok(Some(EntryKind::File)),
+            Ok(metadata) if metadata.is_symlink() => Ok(Some(EntryKind::Link)),
+            Ok(_) => Ok(Some(EntryKind::Other)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("can't read {}: {error}", path.display())),
+        }
+    }
+    /// The folder at `path` as a clean confirms it: its device and inode now, and with `Helper`
+    /// the id the storage helper lists it by, which the helper's `remove` takes. Refuses a link or
+    /// a file.
+    fn identify(&self, path: &Path) -> Result<Identity> {
+        let id = path.display();
+        let metadata =
+            fs::symlink_metadata(path).map_err(|error| format!("can't read {id}: {error}"))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("{id} is a link now, which Trubbish never follows"));
+        }
+        if !metadata.is_dir() {
+            return Err(format!("{id} isn't a folder"));
+        }
+        Ok(Identity {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            helper: None,
+        })
+    }
+}
+
+/// A folder a clean confirms (`Disk::identify`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Identity {
+    pub dev: u64,
+    pub ino: u64,
+    /// The storage helper's id for it, with `Helper`.
+    pub helper: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,7 +113,8 @@ pub struct Entry {
     pub blocks: u64,
     pub dev: u64,
     pub ino: u64,
-    /// Its hard links; a file with more than one is counted once, by `dev` and `ino`.
+    /// Its hard links; a file with more than one is counted once, by `dev` and `ino`. `Helper`
+    /// doesn't learn it and gives 2 for every file, so each counts once.
     pub nlink: u32,
     /// Last modified, in seconds since 1970.
     pub mtime: i64,
@@ -100,10 +150,44 @@ pub struct Process {
     pub files: Vec<PathBuf>,
 }
 
-/// The processes running at one moment (`Disk::holders`).
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(transparent)]
-pub struct Holders(Vec<Process>);
+/// The processes running at one moment (`Disk::holders`). `Helper`, which can't look into other
+/// users' processes, gives only their names and asks Prompting Time's storage helper, for each
+/// path, which processes work in it or hold a file in it (`Ask`).
+#[derive(Clone, Default, Deserialize)]
+#[serde(from = "Vec<Process>")]
+pub struct Holders {
+    processes: Vec<Process>,
+    ask: Option<Arc<dyn Ask>>,
+    /// The processes whose folders and files say nothing of what's in use: this one, and
+    /// `without`'s.
+    left_out: Vec<u32>,
+}
+
+/// Answers which processes work in a path or beneath it, or hold a file at or beneath it, for a
+/// `Disk` that can't read every process's folder and files itself.
+pub trait Ask: Send + Sync {
+    fn holders(&self, path: &Path) -> Result<Vec<Holder>>;
+}
+
+impl From<Vec<Process>> for Holders {
+    fn from(processes: Vec<Process>) -> Holders {
+        Holders {
+            processes,
+            ask: None,
+            left_out: Vec::new(),
+        }
+    }
+}
+
+impl fmt::Debug for Holders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Holders")
+            .field("processes", &self.processes)
+            .field("asks", &self.ask.is_some())
+            .field("left_out", &self.left_out)
+            .finish()
+    }
+}
 
 /// A process working in a folder, holding a file in it, or running a tool's program.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,15 +209,29 @@ pub enum How {
 
 impl Holders {
     /// Leaves out this process, whose own working folder and files say nothing of what's in use.
-    pub fn new(mut processes: Vec<Process>) -> Holders {
-        processes.retain(|process| process.pid != std::process::id());
-        Holders(processes)
+    pub fn new(processes: Vec<Process>) -> Holders {
+        Holders::from(processes).without(std::process::id())
+    }
+
+    /// These processes by name only, with `ask` answering for each path which work in it or hold
+    /// a file in it.
+    pub fn asking(mut self, ask: Arc<dyn Ask>) -> Holders {
+        for process in &mut self.processes {
+            process.cwd = None;
+            process.files.clear();
+        }
+        self.ask = Some(ask);
+        self
     }
 
     /// The processes working in `path` or beneath it, or holding a file at or beneath it, each
     /// once, with the first such folder or file.
-    pub fn of(&self, path: &Path) -> Vec<Holder> {
-        self.0
+    pub fn of(&self, path: &Path) -> Result<Vec<Holder>> {
+        if let Some(ask) = &self.ask {
+            return Ok(self.kept(ask.holders(path)?));
+        }
+        Ok(self
+            .processes
             .iter()
             .filter_map(|process| {
                 let how =
@@ -150,34 +248,46 @@ impl Holders {
                     };
                 Some(process.holder(how))
             })
-            .collect()
+            .collect())
     }
 
     /// The processes working in `folder` or beneath it.
-    pub fn working_in(&self, folder: &Path) -> Vec<Holder> {
-        self.0
+    pub fn working_in(&self, folder: &Path) -> Result<Vec<Holder>> {
+        if let Some(ask) = &self.ask {
+            let mut holders = self.kept(ask.holders(folder)?);
+            holders.retain(|holder| matches!(holder.how, How::WorksIn(_)));
+            return Ok(holders);
+        }
+        Ok(self
+            .processes
             .iter()
             .filter_map(|process| {
                 let cwd = process.cwd.as_ref().filter(|cwd| cwd.starts_with(folder))?;
                 Some(process.holder(How::WorksIn(cwd.clone())))
             })
-            .collect()
+            .collect())
     }
 
     /// These processes less `pid`'s, such as the remover's parent, `trubbish run`, whose scan may
     /// hold folders open in an item it walks.
     pub fn without(mut self, pid: u32) -> Holders {
-        self.0.retain(|process| process.pid != pid);
+        self.processes.retain(|process| process.pid != pid);
+        self.left_out.push(pid);
         self
     }
 
     /// The processes whose program is `name`, ignoring case: `codex` finds Codex's app-server.
     pub fn named(&self, name: &str) -> Vec<Holder> {
-        self.0
+        self.processes
             .iter()
             .filter(|process| process.name.eq_ignore_ascii_case(name))
             .map(|process| process.holder(How::Runs))
             .collect()
+    }
+
+    fn kept(&self, mut holders: Vec<Holder>) -> Vec<Holder> {
+        holders.retain(|holder| !self.left_out.contains(&holder.pid));
+        holders
     }
 }
 
@@ -264,13 +374,48 @@ pub struct Space {
     pub free: u64,
 }
 
-/// The `Disk` this process uses: `Direct` on `home`'s volume. A debug build reads the fixture tree
-/// named by `TRUBBISH_TEST_DISK` instead, so the black-box tests never walk a real folder.
-pub fn choose(home: &Path) -> Result<Box<dyn Disk>> {
+/// The variable naming the storage helper's socket, which Prompting Time sets only for a plugin
+/// the user allowed `machine_storage`, on the cloud instance where the helper runs.
+const HELPER_SOCKET: &str = "PROMPTING_TIME_STORAGE_HELPER";
+
+fn helper_socket() -> Option<PathBuf> {
+    std::env::var_os(HELPER_SOCKET)
+        .filter(|socket| !socket.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Whether Prompting Time's storage helper reads and removes for Trubbish (`Helper`).
+pub fn on_helper() -> bool {
+    helper_socket().is_some()
+}
+
+/// The folders the storage helper works beneath, which a scan walks on it: `/data` and `/tmp`. A
+/// debug build takes them from `TRUBBISH_TEST_HELPER_ROOTS` instead, for tests. None without the
+/// helper.
+pub fn helper_roots() -> Option<Vec<PathBuf>> {
+    helper_socket()?;
     if cfg!(debug_assertions)
-        && let Some(fixture) = std::env::var_os("TRUBBISH_TEST_DISK")
+        && let Some(roots) = std::env::var_os("TRUBBISH_TEST_HELPER_ROOTS")
     {
-        return Ok(Box::new(Fake::read(Path::new(&fixture))?));
+        return Some(std::env::split_paths(&roots).collect());
+    }
+    Some(vec![PathBuf::from("/data"), PathBuf::from("/tmp")])
+}
+
+/// The `Disk` this process uses: `Helper` when Prompting Time gives it the storage helper, else
+/// `Direct` on `home`'s volume. A debug build reads the fixture tree named by `TRUBBISH_TEST_DISK`
+/// instead of `Direct`, so the black-box tests never walk a real folder, and with the helper
+/// reads what Trubbish's own user would (git, Docker, process names, free space) from it.
+pub fn choose(home: &Path) -> Result<Box<dyn Disk>> {
+    let fake = match std::env::var_os("TRUBBISH_TEST_DISK") {
+        Some(fixture) if cfg!(debug_assertions) => Some(Fake::read(Path::new(&fixture))?),
+        _ => None,
+    };
+    if let Some(socket) = helper_socket() {
+        return Ok(Box::new(Helper::new(socket, home, fake)));
+    }
+    if let Some(fake) = fake {
+        return Ok(Box::new(fake));
     }
     Ok(Box::new(Direct::new(home)))
 }

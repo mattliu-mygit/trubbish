@@ -4,6 +4,7 @@
 mod chat;
 mod clean;
 mod common;
+mod fake_helper;
 mod history;
 mod items;
 mod manifest;

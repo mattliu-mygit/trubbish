@@ -39,7 +39,11 @@ rewrites it, and `cargo test` fails while it is stale.
   (libproc on macOS, `/proc` on Linux), `git.rs` asks git with optional locks off, `docker.rs` asks
   `docker system df -v` and `docker ps -a`; `fake.rs` reads a JSON fixture of all of it, which a
   debug build uses when `TRUBBISH_TEST_DISK` names one. `remove.rs` is the remover, `trubbish
-  remove`, and `sandbox.rs` its per-request Seatbelt profile or Landlock rules.
+  remove`, and `sandbox.rs` its per-request Seatbelt profile or Landlock rules. `helper.rs` is the
+  `Disk` on Prompting Time's cloud instance, chosen when `PROMPTING_TIME_STORAGE_HELPER` names the
+  storage helper's socket: the helper, which runs as root, lists sizes, says which processes use a
+  path, and removes a folder only for a request Prompting Time showed and Matt confirmed; a scan
+  there walks `/data` and `/tmp`, and a clean takes only Can be deleted folders.
 - `src/clean.rs`: `clean --print`/`--expect`, the only code that makes a `Confirmed`; the clean
   `trubbish run` works through, its progress file, `clean-stop`, and the end summary.
 - `src/kinds.rs`: `KINDS`, the one reviewed table of what Trubbish recognizes, its checks, how it
@@ -59,7 +63,8 @@ rewrites it, and `cargo test` fails while it is stale.
   actions. `src/tools.rs`: the agent's tools, served by `trubbish mcp`; there is no delete tool.
 - `src/run.rs`: the start command, its schedule, and `scan-now`; `src/status.rs`: status format 2
   with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
-- `tests/blackbox/`: the real binary against a throwaway `XDG_STATE_HOME` and `HOME`; the chat
+- `tests/blackbox/`: the real binary against a throwaway `XDG_STATE_HOME` and `HOME`, and with
+  `Trubbish::on_helper` a stand-in for the storage helper (`fake_helper.rs`); the chat
   tests run eevee's stand-in CLIs, copied into `tests/fixtures/eevee` from rust-eevee's
   `crates/eevee/tests/fixtures` at the rev `Cargo.toml` pins: copy them again when bumping it.
 - `tests/replay/`: each kept or removed item of three past cleanup sessions, as a synthetic fixture
@@ -75,7 +80,8 @@ rewrites it, and `cargo test` fails while it is stale.
 - **Only the confirmed clean deletes.** Nothing in Trubbish removes a file outside its own state
   folder (where `history.rs` deletes scans older than 30 days) except the `clean` action
   after Prompting Time's confirmation (`--print`, then `--expect <fingerprint>`), through the
-  sandboxed remover. Scans, status, the page, and the agent only read; the agent gets no delete tool
+  sandboxed remover, or on the cloud instance through Prompting Time's storage helper, which takes
+  that fingerprint. Scans, status, the page, and the agent only read; the agent gets no delete tool
   and suggests items for Matt to select, and every confirmed action refuses `--expect` from a
   process the agent started (`eevee_chat::started_by_agent`). Keep every new path that could delete behind that one
   confirmed action.

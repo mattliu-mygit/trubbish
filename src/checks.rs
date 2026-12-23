@@ -160,19 +160,15 @@ fn one(check: Check, target: &Target, modified: i64, machine: &Machine) -> Check
             let Target::Path { path, .. } = target else {
                 return result("processes", false, "no process can hold it".into());
             };
-            match &machine.holders {
-                Ok(holders) => {
-                    let found = holders.of(path);
-                    if found.is_empty() {
-                        result(
-                            "processes",
-                            false,
-                            "no process works in it or holds a file in it".into(),
-                        )
-                    } else {
-                        result("processes", true, describe(&found, path, "it"))
-                    }
-                }
+            let found = (machine.holders.as_ref().map_err(Clone::clone))
+                .and_then(|holders| holders.of(path));
+            match found {
+                Ok(found) if found.is_empty() => result(
+                    "processes",
+                    false,
+                    "no process works in it or holds a file in it".into(),
+                ),
+                Ok(found) => result("processes", true, describe(&found, path, "it")),
                 Err(error) => result(
                     "processes",
                     true,
@@ -188,11 +184,12 @@ fn one(check: Check, target: &Target, modified: i64, machine: &Machine) -> Check
                     "it has no project folder".into(),
                 );
             };
-            match &machine.holders {
-                Ok(holders) => {
+            let found = (machine.holders.as_ref().map_err(Clone::clone))
+                .and_then(|holders| holders.working_in(project));
+            match found {
+                Ok(found) => {
                     // A process working in the item itself is the Processes check's.
-                    let found: Vec<Holder> = holders
-                        .working_in(project)
+                    let found: Vec<Holder> = found
                         .into_iter()
                         .filter(|holder| !matches!(&holder.how, How::WorksIn(cwd) if cwd.starts_with(path)))
                         .collect();
@@ -324,7 +321,17 @@ fn tool_lock(tool: &Tool, target: &Target, machine: &Machine) -> CheckResult {
     };
     if let (Some(lock), Target::Path { path, .. }) = (tool.lock, target) {
         let file = path.join(lock);
-        if let Some(holder) = holders.of(&file).first() {
+        let found = match holders.of(&file) {
+            Ok(found) => found,
+            Err(error) => {
+                return result(
+                    "tool",
+                    true,
+                    format!("can't read what holds {}'s lock: {error}", tool.name),
+                );
+            }
+        };
+        if let Some(holder) = found.first() {
             return result(
                 "tool",
                 true,

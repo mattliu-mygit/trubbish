@@ -33,9 +33,13 @@ const TEMPORARY: &str = "/private/tmp";
 #[cfg(not(target_os = "macos"))]
 const TEMPORARY: &str = "/tmp";
 
-/// The folders a scan walks: the home folder and the temporary folder, less one inside the other,
+/// The folders a scan walks: on Prompting Time's storage helper, the folders it works beneath
+/// (`/data` and `/tmp`); else the home folder and the temporary folder, less one inside the other,
 /// such as a home folder under `/tmp` in a sandbox, which would count twice.
 pub fn roots(home: &Path) -> Vec<PathBuf> {
+    if let Some(roots) = crate::disk::helper_roots() {
+        return roots;
+    }
     let temporary = Path::new(TEMPORARY);
     if home.starts_with(temporary) {
         vec![temporary.to_owned()]

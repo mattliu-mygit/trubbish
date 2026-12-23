@@ -173,6 +173,27 @@ items first, through a remover that can write only in them:
 A clean's files are in the state folder's `clean/`: the request being worked through and its
 progress.
 
+## On Prompting Time's cloud instance
+
+There each plugin runs as a Linux user of its own that reads only its own folders, so Trubbish asks
+for `machine_storage`, which Prompting Time names as a risk at install. With it allowed, Prompting
+Time's storage helper, part of its server, which runs as root, works for Trubbish over the socket
+`PROMPTING_TIME_STORAGE_HELPER` names, and Trubbish scans `/data` and `/tmp` through it:
+
+- **Sizes** are the blocks each file uses, each hard link once; the instance's ext4 has no clones.
+  What Prompting Time keeps (its secrets, database, sockets, and the helper's log) and other
+  mounts are listed with their size and nothing in them.
+- **In use.** The helper says which processes work in a folder or hold a file in it; the names of
+  running programs, for a tool's check, come from `/proc`. Trubbish runs git only in a checkout its
+  own user owns, and treats a Docker whose socket refuses its user as able to use anything, so an
+  item whose check can't run is In use, saying why.
+- **Cleaning** takes only Can be deleted folders. The helper deletes each one file by file, whatever
+  tool would clean it on a Mac, and only for a request Prompting Time showed and you confirmed that
+  names the folder's helper ID; Prompting Time keeps those requests in memory, so a clean confirmed
+  before it restarted fails and asks you to clean again. Check first items and Docker's are refused
+  before the confirmation: a Check first item is to wait 7 days in a holding folder before it goes,
+  which the helper can't make yet.
+
 ## Install from a checkout
 
 ```sh

@@ -85,6 +85,7 @@ fn expect_args<'a>(ids: &[&'a str], fingerprint: &'a str) -> Vec<&'a str> {
 /// Prints the request, then confirms it as Prompting Time does.
 fn confirm(trubbish: &Trubbish, ids: &[&str]) -> String {
     let (text, fingerprint) = print(trubbish, ids);
+    trubbish.prompting_time_confirms(&text, &fingerprint);
     trubbish.ok(&expect_args(ids, &fingerprint));
     text
 }
@@ -179,12 +180,21 @@ fn only_the_confirmed_items_go_and_check_first_goes_to_the_trash() {
 
 #[test]
 fn an_item_that_became_busy_is_skipped_and_reported() {
-    let trubbish = Trubbish::new();
+    became_busy(Trubbish::new());
+}
+
+#[test]
+fn on_the_helper_an_item_that_became_busy_is_skipped_and_reported() {
+    became_busy(Trubbish::on_helper());
+}
+
+fn became_busy(trubbish: Trubbish) {
     let entries = project(&trubbish, "a");
     trubbish.disk(400 * GIB, json!(entries.clone()));
     let _running = scanned(&trubbish, false);
     let a = trubbish.path("~/a/node_modules");
-    let (_, fingerprint) = print(&trubbish, &[&a]);
+    let (text, fingerprint) = print(&trubbish, &[&a]);
+    trubbish.prompting_time_confirms(&text, &fingerprint);
     // After Matt confirms, a dev server starts in the project.
     trubbish.machine(
         400 * GIB,
@@ -201,7 +211,15 @@ fn an_item_that_became_busy_is_skipped_and_reported() {
 
 #[test]
 fn a_link_swapped_in_after_confirmation_is_refused() {
-    let trubbish = Trubbish::new();
+    link_swapped_in(Trubbish::new());
+}
+
+#[test]
+fn on_the_helper_a_link_swapped_in_after_confirmation_is_refused() {
+    link_swapped_in(Trubbish::on_helper());
+}
+
+fn link_swapped_in(trubbish: Trubbish) {
     trubbish.disk(400 * GIB, json!(project(&trubbish, "a")));
     let outside = trubbish.home.join("outside");
     fs::create_dir_all(&outside).unwrap();
@@ -226,7 +244,15 @@ fn a_link_swapped_in_after_confirmation_is_refused() {
 
 #[test]
 fn a_folder_replaced_before_the_confirmed_run_changes_the_request() {
-    let trubbish = Trubbish::new();
+    replaced_before_the_run(Trubbish::new());
+}
+
+#[test]
+fn on_the_helper_a_folder_replaced_before_the_confirmed_run_changes_the_request() {
+    replaced_before_the_run(Trubbish::on_helper());
+}
+
+fn replaced_before_the_run(trubbish: Trubbish) {
     trubbish.disk(400 * GIB, json!(project(&trubbish, "a")));
     let _running = scanned(&trubbish, false);
     let a = trubbish.path("~/a/node_modules");
@@ -286,7 +312,15 @@ fn the_agent_marker_refuses_the_confirmed_run() {
 
 #[test]
 fn stop_leaves_the_rest() {
-    let trubbish = Trubbish::new();
+    stop_leaves(Trubbish::new());
+}
+
+#[test]
+fn on_the_helper_stop_leaves_the_rest() {
+    stop_leaves(Trubbish::on_helper());
+}
+
+fn stop_leaves(trubbish: Trubbish) {
     let mut entries = project(&trubbish, "a");
     entries.extend(project(&trubbish, "b"));
     trubbish.disk(400 * GIB, json!(entries));
@@ -762,4 +796,77 @@ fn a_worktree_s_ignored_files_are_saved_but_not_its_build_output() {
         fs::read_to_string(back.join(".env")).unwrap(),
         "TOKEN=only-copy\n"
     );
+}
+
+/// On Prompting Time's storage helper, a Can be deleted folder goes by the helper's `remove`,
+/// named in the confirmation by the id the helper listed it by, whatever tool would clean it on a
+/// Mac: Trubbish's own user can't run one there.
+#[test]
+fn on_the_helper_a_can_be_deleted_folder_goes_through_the_helper() {
+    let trubbish = Trubbish::on_helper();
+    let mut entries = project(&trubbish, "a");
+    entries.extend(project(&trubbish, "b"));
+    trubbish.disk(400 * GIB, json!(entries));
+    let _running = scanned(&trubbish, false);
+    let a = trubbish.path("~/a/node_modules");
+    let text = confirm(&trubbish, &[&a]);
+    assert!(text.contains(&format!("Delete {a}\n")), "{text}");
+    assert!(
+        text.contains("deleted file by file by Prompting Time's storage helper, as its entry t"),
+        "{text}"
+    );
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(a.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    assert!(!Path::new(&a).exists());
+    assert!(trubbish.home.join("a/package.json").exists());
+    assert!(trubbish.home.join("b/node_modules/pkg/index.js").exists());
+}
+
+/// A Check first item would wait in a holding folder before it goes, which the helper can't make
+/// yet, and Docker's items aren't files: both are refused before the confirmation.
+#[test]
+fn on_the_helper_check_first_and_docker_items_are_refused() {
+    let trubbish = Trubbish::on_helper();
+    trubbish.machine(
+        400 * GIB,
+        json!([
+            {"path": "~/.codex", "kind": "folder"},
+            {"path": "~/.codex/sessions", "kind": "folder"},
+            {"path": "~/.codex/sessions/2025", "kind": "folder"},
+            {"path": "~/.codex/sessions/2025/01", "kind": "folder"},
+            {"path": "~/.codex/sessions/2025/01/chat.jsonl", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
+        ]),
+        json!({"docker": {"volumes": [{"name": "a".repeat(64), "size": 2 * GIB}]}}),
+    );
+    let _running = scanned(&trubbish, false);
+    let sessions = trubbish.path("~/.codex/sessions/2025/01");
+    let error = trubbish.refused(&["clean", &sessions, "--print"]);
+    assert!(
+        error.contains("is Check first") && error.contains("only Can be deleted items"),
+        "{error}"
+    );
+    let volume = format!("docker:volume:{}", "a".repeat(64));
+    let error = trubbish.refused(&["clean", &volume, "--print"]);
+    assert!(error.contains("cleans only files"), "{error}");
+}
+
+/// The helper removes nothing for a request Prompting Time didn't confirm, as after it restarted,
+/// since it keeps what Matt confirmed only in memory.
+#[test]
+fn on_the_helper_a_request_prompting_time_did_not_confirm_removes_nothing() {
+    let trubbish = Trubbish::on_helper();
+    trubbish.disk(400 * GIB, json!(project(&trubbish, "a")));
+    let _running = scanned(&trubbish, false);
+    let a = trubbish.path("~/a/node_modules");
+    let (_, fingerprint) = print(&trubbish, &[&a]);
+    trubbish.ok(&expect_args(&[&a], &fingerprint));
+    let cleaning = finished(&trubbish);
+    assert_eq!(states(&cleaning), [(a.clone(), "failed".into())]);
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(says.contains("only until it restarts"), "{says}");
+    assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
 }

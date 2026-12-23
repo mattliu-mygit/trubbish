@@ -14,6 +14,8 @@
 #[path = "../blackbox/common.rs"]
 #[allow(dead_code)]
 mod common;
+#[path = "../blackbox/fake_helper.rs"]
+mod fake_helper;
 
 use std::collections::BTreeSet;
 
@@ -153,9 +155,14 @@ impl Fixture {
             .push(json!({"pid": pid, "name": name, "cwd": Fixture::real(cwd), "files": files}));
     }
 
-    /// Scans the fixture with `recent_hours` and the shared keep file `keep`, and returns the scan.
-    fn scan(self, recent_hours: u32, keep: &str) -> (Trubbish, Value) {
-        let trubbish = Trubbish::new();
+    /// Scans the fixture with `recent_hours` and the shared keep file `keep`, on Prompting Time's
+    /// storage helper when `helper`, and returns the scan.
+    fn scan(self, helper: bool, recent_hours: u32, keep: &str) -> (Trubbish, Value) {
+        let trubbish = if helper {
+            Trubbish::on_helper()
+        } else {
+            Trubbish::new()
+        };
         trubbish.ok(&[
             "save-settings",
             &json!({"recent_hours": recent_hours}).to_string(),
@@ -250,6 +257,16 @@ fn hex(digit: char) -> String {
 /// saved somewhere else".
 #[test]
 fn session_one_week_window() {
+    session_one(false);
+}
+
+/// The same on Prompting Time's storage helper, which gives the same verdicts and reasons.
+#[test]
+fn session_one_week_window_on_the_helper() {
+    session_one(true);
+}
+
+fn session_one(helper: bool) {
     let mut fx = Fixture::new();
     // Kept: a running `uv run` job held uv's cache lock.
     fx.data("~/.cache/uv", 2 * HOUR);
@@ -297,7 +314,7 @@ fn session_one_week_window() {
         "build_cache": {"size": 3 * GIB, "in_use": false, "last_used": fx.now - 20 * DAY}
     });
 
-    let (trubbish, scan) = fx.scan(168, "");
+    let (trubbish, scan) = fx.scan(helper, 168, "");
     replay(
         &trubbish,
         &scan,
@@ -342,6 +359,16 @@ fn session_one_week_window() {
 /// its checks.
 #[test]
 fn session_two_new_actions() {
+    session_two(false);
+}
+
+/// The same on Prompting Time's storage helper, which gives the same verdicts and reasons.
+#[test]
+fn session_two_new_actions_on_the_helper() {
+    session_two(true);
+}
+
+fn session_two(helper: bool) {
     let mut fx = Fixture::new();
     // Kept: an overnight `uv run` job held the cache lock.
     fx.data("~/.cache/uv", 30 * HOUR);
@@ -391,7 +418,7 @@ fn session_two_new_actions() {
         "containers": [{"name": "service-mysql-1", "running": true, "mounts": ["service_mysql-data"]}]
     });
 
-    let (trubbish, scan) = fx.scan(168, "");
+    let (trubbish, scan) = fx.scan(helper, 168, "");
     replay(
         &trubbish,
         &scan,
@@ -436,6 +463,16 @@ fn session_two_new_actions() {
 /// `/tmp` worktrees changed in the last 24 hours skipped, while other agents worked on the machine.
 #[test]
 fn session_three_actively_used() {
+    session_three(false);
+}
+
+/// The same on Prompting Time's storage helper, which gives the same verdicts and reasons.
+#[test]
+fn session_three_actively_used_on_the_helper() {
+    session_three(true);
+}
+
+fn session_three(helper: bool) {
     let mut fx = Fixture::new();
     // Kept: cargo clippy and test ran in this project.
     fx.rust("~/repos/hosted", 2 * HOUR);
@@ -500,7 +537,7 @@ fn session_three_actively_used() {
     });
 
     let keep = format!("{TEMPORARY}/wt-kept # another session's PR worktree, still under review\n");
-    let (trubbish, scan) = fx.scan(24, &keep);
+    let (trubbish, scan) = fx.scan(helper, 24, &keep);
     replay(
         &trubbish,
         &scan,
