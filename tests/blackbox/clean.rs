@@ -1,0 +1,410 @@
+//! Cleaning: `clean --print`, then `clean --expect` as Prompting Time runs it once Matt confirms,
+//! and the running Trubbish's sandboxed remover, on real folders in the test's own temporary home
+//! folder. The fake disk tells the scan and the remover's checks what the machine holds; the
+//! remover deletes the real folders.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+use crate::common::*;
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn old() -> i64 {
+    now() - 60 * 86_400
+}
+
+/// A project `~/<name>` with a `node_modules` the fake disk sizes at 2 GiB, written 60 days ago,
+/// and a real one holding a package.
+fn project(trubbish: &Trubbish, name: &str) -> Vec<Value> {
+    let real = trubbish.home.join(name);
+    fs::create_dir_all(real.join("node_modules/pkg")).unwrap();
+    fs::write(real.join("package.json"), "{}").unwrap();
+    fs::write(real.join("node_modules/pkg/index.js"), "x".repeat(10_000)).unwrap();
+    vec![
+        json!({"path": format!("~/{name}"), "kind": "folder"}),
+        json!({"path": format!("~/{name}/package.json"), "kind": "file", "private": 1, "blocks": 1, "mtime": old()}),
+        json!({"path": format!("~/{name}/node_modules"), "kind": "folder"}),
+        json!({"path": format!("~/{name}/node_modules/big"), "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()}),
+    ]
+}
+
+/// Starts Trubbish and waits for its first scan; with `gated`, the remover waits before item `n`
+/// until the test writes `<root>/gate/<n>` (`open_gate`).
+fn scanned(trubbish: &Trubbish, gated: bool) -> Running {
+    let gate = trubbish.root.join("gate");
+    fs::create_dir_all(&gate).unwrap();
+    let running = if gated {
+        trubbish.start_with(&[("TRUBBISH_TEST_REMOVE_GATE", &gate)])
+    } else {
+        trubbish.start()
+    };
+    wait_for("the first scan", || !trubbish.scans().is_empty());
+    wait_for("the scan to end", || {
+        !trubbish.state.join("scanning").exists()
+    });
+    running
+}
+
+fn open_gate(trubbish: &Trubbish, at: usize) {
+    fs::write(trubbish.root.join("gate").join(at.to_string()), "").unwrap();
+}
+
+/// `clean <ids> --print`: the request's text, and its fingerprint.
+fn print(trubbish: &Trubbish, ids: &[&str]) -> (String, String) {
+    let mut args = vec!["clean"];
+    args.extend(ids);
+    args.push("--print");
+    let out = trubbish.ok(&args);
+    let fingerprint = out
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("fingerprint: ")
+        .unwrap()
+        .to_owned();
+    let file = out.lines().next().unwrap();
+    (fs::read_to_string(file).unwrap(), fingerprint)
+}
+
+fn expect_args<'a>(ids: &[&'a str], fingerprint: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["clean"];
+    args.extend(ids);
+    args.extend(["--expect", fingerprint]);
+    args
+}
+
+/// Prints the request, then confirms it as Prompting Time does.
+fn confirm(trubbish: &Trubbish, ids: &[&str]) -> String {
+    let (text, fingerprint) = print(trubbish, ids);
+    trubbish.ok(&expect_args(ids, &fingerprint));
+    text
+}
+
+/// The clean's progress once it ends.
+fn finished(trubbish: &Trubbish) -> Value {
+    wait_for("the clean to end", || {
+        trubbish.json(&["clean-progress"])["cleaning"]["finished_at"].is_string()
+    });
+    trubbish.json(&["clean-progress"])["cleaning"].clone()
+}
+
+fn states(cleaning: &Value) -> Vec<(String, String)> {
+    cleaning["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["id"].as_str().unwrap().to_owned(),
+                item["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_confirmed_items_go_and_check_first_goes_to_the_trash() {
+    let trubbish = Trubbish::new();
+    let mut entries = project(&trubbish, "a");
+    entries.extend(project(&trubbish, "b"));
+    let sessions = trubbish.home.join(".codex/sessions/2025/01");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("chat.jsonl"), "{}").unwrap();
+    entries.extend([
+        json!({"path": "~/.codex", "kind": "folder"}),
+        json!({"path": "~/.codex/sessions", "kind": "folder"}),
+        json!({"path": "~/.codex/sessions/2025", "kind": "folder"}),
+        json!({"path": "~/.codex/sessions/2025/01", "kind": "folder"}),
+        json!({"path": "~/.codex/sessions/2025/01/chat.jsonl", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()}),
+    ]);
+    trubbish.disk(400 * GIB, json!(entries));
+    let _running = scanned(&trubbish, false);
+    let (a, b) = (
+        trubbish.path("~/a/node_modules"),
+        trubbish.path("~/b/node_modules"),
+    );
+    let sessions_id = sessions.display().to_string();
+
+    let text = confirm(&trubbish, &[&a, &sessions_id]);
+    assert!(
+        text.starts_with("Clean 2 items, freeing up to 3.0 GiB"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("Delete {a}\n")), "{text}");
+    assert!(
+        text.contains(&format!("Move to the Trash {sessions_id}\n")),
+        "{text}"
+    );
+    assert!(!text.contains(&b), "{text}");
+
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [
+            (sessions_id.clone(), "trashed".into()),
+            (a.clone(), "deleted".into())
+        ],
+        "{cleaning:#}"
+    );
+    assert!(!Path::new(&a).exists());
+    assert!(trubbish.home.join("a/package.json").exists());
+    assert!(trubbish.home.join("b/node_modules/pkg/index.js").exists());
+    assert!(!sessions.exists());
+    assert!(trubbish.home.join(".Trash/01/chat.jsonl").exists());
+    // A scan follows, so the page's lists catch up.
+    wait_for("the scan after the clean", || {
+        trubbish.log().matches("scanned into").count() >= 2
+    });
+}
+
+#[test]
+fn an_item_that_became_busy_is_skipped_and_reported() {
+    let trubbish = Trubbish::new();
+    let entries = project(&trubbish, "a");
+    trubbish.disk(400 * GIB, json!(entries.clone()));
+    let _running = scanned(&trubbish, false);
+    let a = trubbish.path("~/a/node_modules");
+    let (_, fingerprint) = print(&trubbish, &[&a]);
+    // After Matt confirms, a dev server starts in the project.
+    trubbish.machine(
+        400 * GIB,
+        json!(entries),
+        json!({"processes": [{"pid": 77, "name": "vite", "cwd": "~/a"}]}),
+    );
+    trubbish.ok(&expect_args(&[&a], &fingerprint));
+    let cleaning = finished(&trubbish);
+    assert_eq!(states(&cleaning), [(a.clone(), "skipped".into())]);
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(says.contains("vite (process 77)"), "{says}");
+    assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
+}
+
+#[test]
+fn a_link_swapped_in_after_confirmation_is_refused() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(project(&trubbish, "a")));
+    let outside = trubbish.home.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), "keep").unwrap();
+    let _running = scanned(&trubbish, true);
+    let a = trubbish.path("~/a/node_modules");
+    confirm(&trubbish, &[&a]);
+    // Between the confirmation and the item's turn, the folder becomes a link to another.
+    fs::rename(&a, trubbish.home.join("a/moved")).unwrap();
+    std::os::unix::fs::symlink(&outside, &a).unwrap();
+    open_gate(&trubbish, 0);
+    let cleaning = finished(&trubbish);
+    assert_eq!(states(&cleaning), [(a.clone(), "skipped".into())]);
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(says.contains("link"), "{says}");
+    assert_eq!(
+        fs::read_to_string(outside.join("keep.txt")).unwrap(),
+        "keep"
+    );
+    assert!(trubbish.home.join("a/moved/pkg/index.js").exists());
+}
+
+#[test]
+fn a_folder_replaced_before_the_confirmed_run_changes_the_request() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(project(&trubbish, "a")));
+    let _running = scanned(&trubbish, false);
+    let a = trubbish.path("~/a/node_modules");
+    let (_, fingerprint) = print(&trubbish, &[&a]);
+    fs::rename(&a, trubbish.home.join("a/old")).unwrap();
+    fs::create_dir(&a).unwrap();
+    let out = trubbish.run(&expect_args(&[&a], &fingerprint));
+    assert_eq!(out.status.code(), Some(13));
+    assert!(trubbish.home.join("a/old/pkg/index.js").exists());
+    assert!(Path::new(&a).exists());
+}
+
+#[test]
+fn protected_places_are_refused() {
+    let trubbish = Trubbish::new();
+    trubbish.machine(
+        400 * GIB,
+        json!([
+            {"path": "~/Desktop", "kind": "folder"},
+            {"path": "~/Desktop/wt", "kind": "folder"},
+            {"path": "~/Desktop/wt/.git", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/Desktop/wt/data", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
+        ]),
+        json!({"git": {"~/Desktop/wt": {}}}),
+    );
+    let _running = scanned(&trubbish, false);
+    let wt = trubbish.path("~/Desktop/wt");
+    let error = trubbish.refused(&["clean", &wt, "--print"]);
+    assert!(
+        error.contains("Desktop, which Trubbish never deletes from"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_agent_marker_refuses_the_confirmed_run() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(project(&trubbish, "a")));
+    let _running = scanned(&trubbish, false);
+    let a = trubbish.path("~/a/node_modules");
+    let (_, fingerprint) = print(&trubbish, &[&a]);
+    let out = trubbish
+        .command(&expect_args(&[&a], &fingerprint))
+        .env("EEVEE_CHAT_AGENT", "0123456789abcdef0123456789abcdef")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("agent"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
+    assert!(trubbish.json(&["clean-progress"])["cleaning"].is_null());
+}
+
+#[test]
+fn stop_leaves_the_rest() {
+    let trubbish = Trubbish::new();
+    let mut entries = project(&trubbish, "a");
+    entries.extend(project(&trubbish, "b"));
+    trubbish.disk(400 * GIB, json!(entries));
+    let _running = scanned(&trubbish, true);
+    let (a, b) = (
+        trubbish.path("~/a/node_modules"),
+        trubbish.path("~/b/node_modules"),
+    );
+    confirm(&trubbish, &[&a, &b]);
+    open_gate(&trubbish, 0);
+    wait_for("the first item to go", || {
+        trubbish.json(&["clean-progress"])["cleaning"]["items"][0]["state"] == "deleted"
+    });
+    assert!(trubbish.ok(&["clean-stop"]).contains("rest stay selected"));
+    assert_eq!(
+        trubbish.json(&["clean-progress"])["cleaning"]["stopping"],
+        true
+    );
+    open_gate(&trubbish, 1);
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(a.clone(), "deleted".into()), (b.clone(), "waiting".into())]
+    );
+    assert!(!Path::new(&a).exists());
+    assert!(trubbish.home.join("b/node_modules/pkg/index.js").exists());
+    trubbish.ok(&["clean-dismiss"]);
+    assert!(trubbish.json(&["clean-progress"])["cleaning"].is_null());
+}
+
+fn git(home: &Path, folder: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .env("HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_worktree_s_notes_uncommitted_work_and_unheld_commits_are_saved_first() {
+    let trubbish = Trubbish::new();
+    let home = &trubbish.home;
+    let main = home.join("repos/main");
+    fs::create_dir_all(&main).unwrap();
+    git(home, &main, &["init", "-q", "-b", "main"]);
+    fs::write(main.join("app.txt"), "one\n").unwrap();
+    git(home, &main, &["add", "app.txt"]);
+    git(home, &main, &["commit", "-q", "-m", "one"]);
+    let wt = home.join("repos/wt");
+    git(
+        home,
+        &main,
+        &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+    );
+    fs::write(wt.join("app.txt"), "two\n").unwrap();
+    git(home, &wt, &["commit", "-q", "-am", "two, on no branch"]);
+    let unheld = git(home, &wt, &["rev-parse", "HEAD"]);
+    fs::write(wt.join("app.txt"), "three\n").unwrap();
+    fs::write(wt.join("scratch.txt"), "untracked\n").unwrap();
+    fs::create_dir_all(wt.join(".agents/artifacts")).unwrap();
+    fs::write(wt.join(".agents/artifacts/plan.md"), "the plan\n").unwrap();
+    trubbish.machine(
+        400 * GIB,
+        json!([
+            {"path": "~/repos", "kind": "folder"},
+            {"path": "~/repos/wt", "kind": "folder"},
+            {"path": "~/repos/wt/.git", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/repos/wt/data", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
+        ]),
+        // As the scan saw it: nothing unsaved, so it is offered; the remover saves what is there.
+        json!({"git": {"~/repos/wt": {}}}),
+    );
+    let _running = scanned(&trubbish, false);
+    let id = wt.display().to_string();
+    let text = confirm(&trubbish, &[&id]);
+    assert!(
+        text.contains(&format!("Remove the worktree {id}\n")),
+        "{text}"
+    );
+    assert!(text.contains(".agents/artifacts"), "{text}");
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+
+    let days: Vec<PathBuf> = fs::read_dir(home.join("archive/trubbish"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(days.len(), 1);
+    let archive = days[0].join("wt");
+    assert_eq!(
+        fs::read_to_string(archive.join("artifacts/plan.md")).unwrap(),
+        "the plan\n"
+    );
+    let patch = fs::read_to_string(archive.join("uncommitted.patch")).unwrap();
+    assert!(patch.contains("+three"), "{patch}");
+    let listed = Command::new("tar")
+        .arg("-tzf")
+        .arg(archive.join("untracked.tar.gz"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("scratch.txt"));
+    let heads = git(
+        home,
+        &main,
+        &[
+            "bundle",
+            "list-heads",
+            archive.join("unheld-commits.bundle").to_str().unwrap(),
+        ],
+    );
+    assert!(heads.contains(unheld.trim()), "{heads}");
+    assert!(archive.join("README.txt").exists());
+
+    assert!(!wt.exists());
+    assert!(!git(home, &main, &["worktree", "list"]).contains("repos/wt"));
+    assert!(!main.join(".git/worktrees/wt").exists());
+    assert!(main.join(".git/HEAD").exists());
+}

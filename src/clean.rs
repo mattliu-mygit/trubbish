@@ -1,0 +1,693 @@
+//! Cleaning: `clean <item>… (--print | --expect <fingerprint>)`, the one action that deletes
+//! anything outside Trubbish's state folder, and only after Prompting Time's confirmation.
+//!
+//! `--print` builds the request from the newest scan: each item, what deleting it frees, how it
+//! goes (its tool's command, deleted, moved to the Trash, or for a worktree what is saved first),
+//! and the folder's device and inode now. Prompting Time shows that text, and once Matt confirms
+//! runs `--expect` with its fingerprint, which builds the request again and goes on only if it is
+//! the same text, else exits 13 so Prompting Time asks again. Only that path makes a `Confirmed`:
+//! it saves the request with its fingerprint as `clean/confirmed.json`, and the running Trubbish
+//! takes it (`run.rs`), so the clean goes on after the action returns.
+//!
+//! `trubbish run` works through it in `work`: `Disk::remove` starts `trubbish remove` in a sandbox
+//! made for this request (`disk/remove.rs`, `disk/sandbox.rs`), which reads the request again,
+//! checks its fingerprint itself, checks each item again just before it goes, and reports each
+//! step. `work` writes them to `clean/progress.json` for the page (`clean-progress`), with the
+//! volume's free space before and after. `clean-stop` asks it to stop once the item it's on is
+//! done; `clean-dismiss` clears the summary of a finished one.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use prompting_time_plugin::confirm::{self, Mode, Outcome, Refusal};
+use prompting_time_plugin::{progress, run_lock};
+use serde::{Deserialize, Serialize};
+
+use crate::disk::{self, Disk, RemoveEvent};
+use crate::kinds::{self, Remove};
+use crate::page_types::{CleanProgressResponse, Cleaning, CleaningItem, CleaningState, Verdict};
+use crate::{Result, run, scan, state, status};
+
+/// The folder in the state folder that holds a clean's files.
+pub const FOLDER: &str = "clean";
+/// The request `clean --expect` confirmed, until `trubbish run` takes it.
+const CONFIRMED: &str = "confirmed.json";
+/// The request `trubbish run` works through now; `trubbish remove` reads it.
+pub const RUNNING: &str = "running.json";
+/// The clean's progress and, once it ends, its summary, until dismissed.
+const PROGRESS: &str = "progress.json";
+/// Written by `clean-stop`: the remover stops before the next item.
+pub const STOP: &str = "stop";
+/// Where `--print` saves the text Prompting Time shows.
+const SHOWN: &str = "requests/clean.txt";
+/// How long `clean --expect` waits for `trubbish run` to take the request.
+const TAKE_WAIT: Duration = Duration::from_secs(10);
+/// How often `work` rewrites the progress file while an item reports bytes, so the page's reads
+/// stay few.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// What a clean does, item by item, in the order the items go: inner items first, so a
+/// worktree's `target/` is cleaned by its own command before the worktree goes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    /// The day it was made, such as `2026-12-23`, which names a worktree's archive folder.
+    pub date: String,
+    pub items: Vec<Planned>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Planned {
+    /// Its path, or its Docker ID.
+    pub id: String,
+    pub name: String,
+    /// The kind's ID, whose checks the remover runs again.
+    pub kind: String,
+    pub label: String,
+    /// `Can be deleted` or `Check first`, from the scan.
+    pub verdict: String,
+    /// What deleting it frees, by the scan.
+    pub private: u64,
+    pub how: How,
+    /// The folder's device and inode when the request was made, which it must still have when it
+    /// goes; None for Docker's items, which have no folder here.
+    pub identity: Option<(u64, u64)>,
+}
+
+/// How one item goes (`kinds::Remove`, with the paths filled in).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum How {
+    /// `argv` in `cwd`, with `env` set to the item's path.
+    Command {
+        argv: Vec<String>,
+        cwd: PathBuf,
+        env: String,
+    },
+    /// Deleted by the remover itself, file by file.
+    Rm,
+    /// Moved into the Trash folder.
+    Trash { trash: PathBuf },
+    /// What can't be made again saved into `archive`, then `git worktree remove`.
+    Worktree {
+        /// The worktree's folder in its main checkout's `.git`, `<.git>/worktrees/<name>`, which
+        /// `git worktree remove` deletes too.
+        admin: PathBuf,
+        archive: PathBuf,
+        /// It has a `.agents/artifacts` folder to save.
+        artifacts: bool,
+        /// Files `git status` lists, saved as a patch and a tarball of the untracked ones.
+        uncommitted: u32,
+        /// Commits no branch holds, saved as a git bundle.
+        unheld: u32,
+    },
+    /// A Docker command, such as `docker volume rm app_db`.
+    Docker { argv: Vec<String> },
+}
+
+impl How {
+    pub fn to_trash(&self) -> bool {
+        matches!(self, How::Trash { .. })
+    }
+}
+
+/// A request Matt confirmed. Only `clean --expect` makes one from a request it built (`clean`);
+/// `reread` reads one back from the file that saved it, refusing it unless its text still has the
+/// fingerprint Matt confirmed. `Disk::remove` takes nothing else.
+pub struct Confirmed {
+    pub request: Request,
+    /// The file it's saved in, which `trubbish remove` reads for itself.
+    pub file: PathBuf,
+}
+
+/// A confirmed request as `clean/confirmed.json` and `clean/running.json` hold it.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    fingerprint: String,
+    request: Request,
+}
+
+impl Confirmed {
+    /// The confirmed request saved at `file`, if its text, rendered again, has the fingerprint
+    /// saved with it, which is the one Matt confirmed.
+    pub fn reread(file: &Path) -> Result<Confirmed> {
+        let text = fs::read_to_string(file).map_err(|error| {
+            format!(
+                "can't read the confirmed request {}: {error}",
+                file.display()
+            )
+        })?;
+        let saved: Saved = serde_json::from_str(&text)
+            .map_err(|error| format!("{} isn't a confirmed request: {error}", file.display()))?;
+        if confirm::fingerprint(&render(&saved.request)) != saved.fingerprint {
+            return Err(format!(
+                "{} isn't the request you confirmed: its fingerprint doesn't match, so nothing is cleaned",
+                file.display()
+            ));
+        }
+        Ok(Confirmed {
+            request: saved.request,
+            file: file.to_owned(),
+        })
+    }
+}
+
+pub enum Error {
+    Refused(String),
+    /// The request changed after Matt confirmed it; exit with `confirm::CHANGED_EXIT`.
+    Changed,
+}
+
+impl From<String> for Error {
+    fn from(reason: String) -> Self {
+        Error::Refused(reason)
+    }
+}
+
+/// `clean <item>… --print | --expect <fingerprint>`.
+pub fn clean(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
+    if matches!(mode, Mode::Expect(_)) && agent_started() {
+        return Err(Error::Refused(
+            "a chat's agent started this clean; only you can confirm a clean, on Trubbish's page"
+                .into(),
+        ));
+    }
+    let state = state::dir()?;
+    let home = run::home()?;
+    if run_lock::holder(&state, state::NAME).is_none() {
+        return Err(Error::Refused(
+            "Trubbish isn't running, so nothing would clean; start it in Prompting Time".into(),
+        ));
+    }
+    let folder = state.join(FOLDER);
+    if folder.join(CONFIRMED).exists() || folder.join(RUNNING).exists() {
+        return Err(Error::Refused(
+            "a clean is under way; wait for it to end or stop it".into(),
+        ));
+    }
+    let disk = disk::choose(&home)?;
+    let request = plan(&state, &home, disk.as_ref(), ids)?;
+    let text = render(&request);
+    let shown = state.join(SHOWN);
+    if let Some(parent) = shown.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("can't make {}: {error}", parent.display()))?;
+    }
+    match confirm::confirm(&shown, &text, mode, &mut io::stdout()) {
+        Ok(Outcome::Printed) => Ok(()),
+        Ok(Outcome::Confirmed) => {
+            let Mode::Expect(fingerprint) = mode else {
+                unreachable!("only --expect confirms")
+            };
+            hand_over(&state, &request, fingerprint)?;
+            Ok(())
+        }
+        Err(Refusal::Changed) => Err(Error::Changed),
+        Err(Refusal::TooLarge { bytes }) => Err(Error::Refused(format!(
+            "the request is {bytes} bytes, more than the 1 MiB Prompting Time shows; select fewer items"
+        ))),
+        Err(Refusal::Io(error)) => Err(Error::Refused(format!(
+            "can't save {}: {error}",
+            shown.display()
+        ))),
+    }
+}
+
+/// The name or ID a Docker item's ID holds, such as `app_db` in `docker:volume:app_db` or
+/// `sha256:0c49…` in `docker:image:sha256:0c49…`.
+pub fn docker_name(id: &str) -> &str {
+    id.strip_prefix("docker:volume:")
+        .or_else(|| id.strip_prefix("docker:image:"))
+        .unwrap_or(id)
+}
+
+/// Whether a chat's agent started this process (eevee-chat's `started_by_agent`, which Trubbish
+/// takes on with its agent): its host sets `EEVEE_CHAT_AGENT` in every session it starts.
+pub fn agent_started() -> bool {
+    std::env::var_os("EEVEE_CHAT_AGENT").is_some()
+}
+
+/// Saves the confirmed request for `trubbish run` and waits for it to take it.
+fn hand_over(state: &Path, request: &Request, fingerprint: &str) -> Result<()> {
+    let _ = progress::report("Handing the clean to Trubbish");
+    let file = state.join(FOLDER).join(CONFIRMED);
+    let saved = Saved {
+        fingerprint: fingerprint.to_owned(),
+        request: request.clone(),
+    };
+    state::write_atomic(
+        &file,
+        &serde_json::to_string(&saved).expect("a request is JSON"),
+    )
+    .map_err(|error| format!("can't write {}: {error}", file.display()))?;
+    let started = Instant::now();
+    while file.exists() {
+        if started.elapsed() > TAKE_WAIT {
+            return Err(format!(
+                "Trubbish didn't take the clean within {} s; it cleans once it does",
+                TAKE_WAIT.as_secs()
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let count = request.items.len();
+    println!(
+        "Trubbish is cleaning {count} {}; the page shows each as it goes.",
+        if count == 1 { "item" } else { "items" }
+    );
+    Ok(())
+}
+
+/// The request for `ids`, from the newest scan with the Keep list as it is now: each must be an
+/// item the scan offers (Can be deleted or Check first), outside the places Trubbish never
+/// deletes from, and, for a folder, a folder still, not a link.
+pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Result<Request> {
+    if ids.is_empty() {
+        return Err("name the items to clean".into());
+    }
+    let Some(scan) = scan::newest_judged(state, home)? else {
+        return Err("Trubbish hasn't scanned yet".into());
+    };
+    let date = Timestamp::now()
+        .to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let mut items: Vec<Planned> = Vec::new();
+    let mut archives: Vec<PathBuf> = Vec::new();
+    for id in ids {
+        if items.iter().any(|planned| planned.id == *id) {
+            continue;
+        }
+        let Some(item) = scan.items.iter().find(|item| item.id == *id) else {
+            return Err(format!(
+                "{id} isn't an item in Trubbish's newest scan; scan again and choose again"
+            ));
+        };
+        let verdict = match &item.verdict {
+            Verdict::CanBeDeleted => "Can be deleted",
+            Verdict::CheckFirst => "Check first",
+            Verdict::InUse { reasons } => {
+                return Err(format!("{id} is in use: {}", reasons.join("; ")));
+            }
+            Verdict::Kept { why } => return Err(format!("{id} is kept: {why}")),
+        };
+        let kind = kinds::by_id(&item.kind).ok_or_else(|| {
+            format!(
+                "{id} is of kind {}, which Trubbish no longer knows",
+                item.kind
+            )
+        })?;
+        let path = Path::new(id);
+        let identity = if id.starts_with('/') {
+            if let Some(why) = disk::protected(path, home) {
+                return Err(format!("{id}: {why}"));
+            }
+            let metadata =
+                fs::symlink_metadata(path).map_err(|error| format!("can't read {id}: {error}"))?;
+            if metadata.file_type().is_symlink() {
+                return Err(format!("{id} is a link now, which Trubbish never follows"));
+            }
+            if !metadata.is_dir() {
+                return Err(format!("{id} isn't a folder"));
+            }
+            use std::os::unix::fs::MetadataExt;
+            Some((metadata.dev(), metadata.ino()))
+        } else {
+            None
+        };
+        let how = match &kind.remove {
+            Remove::Command {
+                argv,
+                in_parent,
+                env,
+            } => How::Command {
+                argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+                cwd: if *in_parent {
+                    path.parent().unwrap_or(home).to_owned()
+                } else {
+                    home.to_owned()
+                },
+                env: (*env).to_owned(),
+            },
+            Remove::Rm => How::Rm,
+            Remove::Trash => How::Trash {
+                trash: disk::trash_folder(home),
+            },
+            Remove::SaveThenRemoveWorktree => {
+                let admin = disk::worktree_admin(path)?;
+                let git = disk.git(path, false)?;
+                let name = path.file_name().map_or_else(
+                    || "worktree".into(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let day = home.join("archive/trubbish").join(&date);
+                let archive = (1..)
+                    .map(|n| {
+                        day.join(if n == 1 {
+                            name.clone()
+                        } else {
+                            format!("{name}-{n}")
+                        })
+                    })
+                    .find(|archive| !archive.exists() && !archives.contains(archive))
+                    .expect("some name is free");
+                archives.push(archive.clone());
+                How::Worktree {
+                    admin,
+                    archive,
+                    artifacts: fs::symlink_metadata(path.join(".agents/artifacts"))
+                        .is_ok_and(|metadata| metadata.is_dir()),
+                    uncommitted: git.uncommitted,
+                    unheld: git.unheld,
+                }
+            }
+            Remove::Docker(argv) => {
+                let mut argv: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+                if !matches!(kind.matches, kinds::Match::DockerBuildCache) {
+                    argv.push(docker_name(id).to_owned());
+                }
+                How::Docker { argv }
+            }
+        };
+        items.push(Planned {
+            id: id.clone(),
+            name: item.name.clone(),
+            kind: kind.id.into(),
+            label: item.label.clone(),
+            verdict: verdict.into(),
+            private: item.private,
+            how,
+            identity,
+        });
+    }
+    // Inner items first, so a worktree's build output goes by its own command before the
+    // worktree; Docker's items last.
+    items.sort_by_key(|planned| {
+        std::cmp::Reverse(if planned.id.starts_with('/') {
+            Path::new(&planned.id).components().count()
+        } else {
+            0
+        })
+    });
+    Ok(Request { date, items })
+}
+
+/// The text Prompting Time shows, which the fingerprint covers: every field of the request.
+pub fn render(request: &Request) -> String {
+    let count = request.items.len();
+    let frees: u64 = request.items.iter().map(|planned| planned.private).sum();
+    let mut text = format!(
+        "Clean {count} {}, freeing up to {} by Trubbish's newest scan.\n\
+         Trubbish checks each again just before it goes and skips one that something uses by then.\n",
+        if count == 1 { "item" } else { "items" },
+        status::gib(frees)
+    );
+    for planned in &request.items {
+        text.push('\n');
+        let what = match &planned.how {
+            How::Trash { .. } => "Move to the Trash",
+            How::Worktree { .. } => "Remove the worktree",
+            _ => "Delete",
+        };
+        text.push_str(&format!("{what} {}\n", planned.name));
+        if planned.name != planned.id {
+            text.push_str(&format!("  ID {}\n", planned.id));
+        }
+        text.push_str(&format!(
+            "  {} · {} · frees {}\n",
+            planned.label,
+            planned.verdict,
+            status::gib(planned.private)
+        ));
+        match &planned.how {
+            How::Command { argv, cwd, env } => text.push_str(&format!(
+                "  by `{}` in {}, with {env} set to it\n",
+                argv.join(" "),
+                cwd.display()
+            )),
+            How::Rm => text.push_str("  deleted file by file\n"),
+            How::Trash { trash } => text.push_str(&format!(
+                "  moved into {}; the space comes back once you empty the Trash\n",
+                trash.display()
+            )),
+            How::Worktree {
+                admin,
+                archive,
+                artifacts,
+                uncommitted,
+                unheld,
+            } => {
+                let mut saves = Vec::new();
+                if *artifacts {
+                    saves.push(".agents/artifacts".to_owned());
+                }
+                if *uncommitted > 0 {
+                    saves.push(format!(
+                        "a patch and a tarball of untracked files for its {uncommitted} uncommitted {}",
+                        if *uncommitted == 1 { "file" } else { "files" }
+                    ));
+                }
+                if *unheld > 0 {
+                    saves.push(format!(
+                        "a git bundle of its {unheld} {} no branch holds",
+                        if *unheld == 1 { "commit" } else { "commits" }
+                    ));
+                }
+                if saves.is_empty() {
+                    saves.push("a note of what it was".into());
+                }
+                text.push_str(&format!(
+                    "  first saves into {}: {}\n",
+                    archive.display(),
+                    saves.join("; ")
+                ));
+                text.push_str(&format!(
+                    "  then `git worktree remove`, which also deletes {}\n",
+                    admin.display()
+                ));
+            }
+            How::Docker { argv } => text.push_str(&format!("  by `{}`\n", argv.join(" "))),
+        }
+        if let Some((dev, ino)) = planned.identity {
+            text.push_str(&format!(
+                "  only if it is still the folder it is now (device {dev}, inode {ino})\n"
+            ));
+        }
+    }
+    if request
+        .items
+        .iter()
+        .any(|planned| matches!(planned.how, How::Worktree { .. }))
+    {
+        text.push_str(&format!("\nArchive day: {}\n", request.date));
+    }
+    text
+}
+
+/// `clean-stop`: asks the clean under way to stop once the item it's on is done.
+pub fn stop() -> Result<()> {
+    let state = state::dir()?;
+    let folder = state.join(FOLDER);
+    if !folder.join(RUNNING).exists() && !folder.join(CONFIRMED).exists() {
+        println!("No clean is under way.");
+        return Ok(());
+    }
+    let file = folder.join(STOP);
+    state::write_atomic(&file, &format!("{}\n", Timestamp::now()))
+        .map_err(|error| format!("can't write {}: {error}", file.display()))?;
+    println!("Trubbish stops cleaning once the item it's on is done; the rest stay selected.");
+    Ok(())
+}
+
+/// `clean-progress`: the clean under way, or the last one until it's dismissed, as JSON.
+pub fn print_progress() -> Result<()> {
+    let state = state::dir()?;
+    let response = CleanProgressResponse {
+        cleaning: read_progress(&state)?,
+    };
+    println!(
+        "{}",
+        serde_json::to_string(&response).expect("progress is JSON")
+    );
+    Ok(())
+}
+
+pub fn read_progress(state: &Path) -> Result<Option<Cleaning>> {
+    let file = state.join(FOLDER).join(PROGRESS);
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("can't read {}: {error}", file.display())),
+    };
+    let mut cleaning: Cleaning = serde_json::from_str(&text)
+        .map_err(|error| format!("{} isn't a clean's progress: {error}", file.display()))?;
+    cleaning.stopping = cleaning.finished_at.is_none() && state.join(FOLDER).join(STOP).exists();
+    Ok(Some(cleaning))
+}
+
+/// `clean-dismiss`: clears a finished clean's summary from the page.
+pub fn dismiss() -> Result<()> {
+    let state = state::dir()?;
+    match read_progress(&state)? {
+        Some(cleaning) if cleaning.finished_at.is_none() => {
+            Err("the clean is still under way; stop it first".into())
+        }
+        Some(_) => {
+            let file = state.join(FOLDER).join(PROGRESS);
+            fs::remove_file(&file)
+                .map_err(|error| format!("can't remove {}: {error}", file.display()))
+        }
+        None => Ok(()),
+    }
+}
+
+/// For `trubbish run` as it starts: drops a confirmation the last run never took, and ends the
+/// progress of a clean the last run didn't finish.
+pub fn recover(state: &Path) {
+    let folder = state.join(FOLDER);
+    let _ = fs::remove_file(folder.join(CONFIRMED));
+    let _ = fs::remove_file(folder.join(STOP));
+    if fs::remove_file(folder.join(RUNNING)).is_ok()
+        && let Ok(Some(mut cleaning)) = read_progress(state)
+        && cleaning.finished_at.is_none()
+    {
+        for item in &mut cleaning.items {
+            if item.state == CleaningState::Working {
+                item.state = CleaningState::Failed;
+                item.says = Some("Trubbish stopped while it was on this item".into());
+            }
+        }
+        cleaning.problem = Some("Trubbish stopped before the clean ended".into());
+        cleaning.finished_at = Some(Timestamp::now().to_string());
+        write_progress(state, &cleaning);
+    }
+}
+
+/// For `trubbish run`: takes a confirmed request, if there is one, so `work` can run it.
+pub fn take(state: &Path) -> bool {
+    let folder = state.join(FOLDER);
+    fs::rename(folder.join(CONFIRMED), folder.join(RUNNING)).is_ok()
+}
+
+/// For `trubbish run`'s clean thread: runs the request `take` took, writing its progress, then
+/// asks for a scan, so the page's lists catch up.
+pub fn work(state: &Path, home: &Path) {
+    let folder = state.join(FOLDER);
+    let running = folder.join(RUNNING);
+    let mut cleaning = Cleaning {
+        started_at: Timestamp::now().to_string(),
+        finished_at: None,
+        stopping: false,
+        free_before: None,
+        free_after: None,
+        problem: None,
+        items: Vec::new(),
+    };
+    let result = Confirmed::reread(&running).and_then(|confirmed| {
+        cleaning.items = confirmed
+            .request
+            .items
+            .iter()
+            .map(|planned| CleaningItem {
+                id: planned.id.clone(),
+                name: planned.name.clone(),
+                private: planned.private,
+                to_trash: planned.how.to_trash(),
+                state: CleaningState::Waiting,
+                step: None,
+                done: None,
+                total: None,
+                says: None,
+            })
+            .collect();
+        let disk = disk::choose(home)?;
+        cleaning.free_before = disk.free_space().ok().map(|space| space.free);
+        write_progress(state, &cleaning);
+        let mut written = Instant::now();
+        let result = disk.remove(&confirmed, &mut |event| {
+            let finished = apply(&mut cleaning, event);
+            if finished || written.elapsed() >= PROGRESS_EVERY {
+                write_progress(state, &cleaning);
+                written = Instant::now();
+            }
+        });
+        cleaning.free_after = disk.free_space().ok().map(|space| space.free);
+        result
+    });
+    if let Err(problem) = result {
+        eprintln!("{} the clean failed: {problem}", Timestamp::now());
+        for item in &mut cleaning.items {
+            if item.state == CleaningState::Working {
+                item.state = CleaningState::Failed;
+                item.says = Some(problem.clone());
+            }
+        }
+        cleaning.problem = Some(problem);
+    }
+    cleaning.finished_at = Some(Timestamp::now().to_string());
+    write_progress(state, &cleaning);
+    let _ = fs::remove_file(&running);
+    let _ = fs::remove_file(folder.join(STOP));
+    let _ = state::write_atomic(
+        &state.join(state::SCAN_NOW),
+        &format!("{}\n", Timestamp::now()),
+    );
+    let done = cleaning
+        .items
+        .iter()
+        .filter(|item| matches!(item.state, CleaningState::Deleted | CleaningState::Trashed))
+        .count();
+    println!(
+        "{} cleaned {done} of {} items",
+        Timestamp::now(),
+        cleaning.items.len()
+    );
+}
+
+/// Applies one of the remover's events to the progress; true when an item ended or started.
+fn apply(cleaning: &mut Cleaning, event: RemoveEvent) -> bool {
+    match event {
+        RemoveEvent::Working {
+            at,
+            step,
+            done,
+            total,
+        } => {
+            let Some(item) = cleaning.items.get_mut(at) else {
+                return false;
+            };
+            let started = item.state != CleaningState::Working || item.step.as_ref() != Some(&step);
+            item.state = CleaningState::Working;
+            item.step = Some(step);
+            item.done = done;
+            item.total = total;
+            started
+        }
+        RemoveEvent::Done { at, state, says } => {
+            if let Some(item) = cleaning.items.get_mut(at) {
+                item.state = state;
+                item.step = None;
+                item.says = says;
+            }
+            true
+        }
+    }
+}
+
+fn write_progress(state: &Path, cleaning: &Cleaning) {
+    let file = state.join(FOLDER).join(PROGRESS);
+    if let Err(error) = state::write_atomic(
+        &file,
+        &serde_json::to_string(cleaning).expect("progress is JSON"),
+    ) {
+        eprintln!(
+            "{} can't write {}: {error}",
+            Timestamp::now(),
+            file.display()
+        );
+    }
+}

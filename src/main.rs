@@ -3,6 +3,7 @@
 //! (`prompting-time-plugin.json`).
 
 mod checks;
+mod clean;
 mod disk;
 mod history;
 mod keep;
@@ -66,6 +67,37 @@ enum Command {
     },
     /// Takes a path or Docker item off the Keep list `keep` writes.
     Unkeep { path: String },
+    /// Cleans the items named, after Prompting Time's confirmation: `--print` saves the request
+    /// and prints its fingerprint, `--expect <fingerprint>` hands it to the running Trubbish.
+    Clean {
+        /// Each item's path or Docker ID, from the newest scan.
+        #[arg(required = true)]
+        items: Vec<String>,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
+    /// Asks the clean under way to stop once the item it's on is done.
+    CleanStop,
+    /// Prints the clean under way, or the last one until dismissed, as JSON.
+    CleanProgress,
+    /// Clears a finished clean's summary.
+    CleanDismiss,
+    /// Internal: the sandboxed remover a confirmed clean starts, on its saved request.
+    #[command(hide = true)]
+    Remove { request: std::path::PathBuf },
+}
+
+/// `--print` or `--expect <fingerprint>`, one of which Prompting Time always passes, spelled out in
+/// full.
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+struct ConfirmFlags {
+    /// Save the request for Prompting Time's confirmation and print its fingerprint; clean nothing.
+    #[arg(long)]
+    print: bool,
+    /// Clean, if the request built now has this fingerprint.
+    #[arg(long, value_name = "FINGERPRINT")]
+    expect: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -90,6 +122,26 @@ fn main() -> ExitCode {
             println!("{}", keep::remove(&state, &home, &shared, &path)?);
             Ok(())
         }),
+        Command::Clean { items, confirm } => {
+            let mode = match confirm.expect {
+                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
+                None => prompting_time_plugin::confirm::Mode::Print,
+            };
+            match clean::clean(&items, &mode) {
+                Ok(()) => Ok(()),
+                Err(clean::Error::Refused(reason)) => Err(reason),
+                Err(clean::Error::Changed) => {
+                    eprintln!(
+                        "trubbish: the items changed after you confirmed, such as a new scan; nothing was cleaned. Prompting Time shows the new request."
+                    );
+                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
+                }
+            }
+        }
+        Command::CleanStop => clean::stop(),
+        Command::CleanProgress => clean::print_progress(),
+        Command::CleanDismiss => clean::dismiss(),
+        Command::Remove { request } => disk::remove_child(&request),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -193,7 +245,7 @@ fn explain(item: &str) -> Result<()> {
     }
     if let Some(kind) = kind {
         println!(
-            "Removed by: {} (once cleaning arrives, only after Prompting Time asks you)",
+            "Removed by: {}, only in a clean you confirm in Prompting Time",
             kind.removal(&found.id, &home)
         );
     }

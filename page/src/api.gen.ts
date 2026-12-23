@@ -164,3 +164,58 @@ export type HistoryLine = {
  * When the scan finished, RFC 3339.
  */
 at: string, free: number, used: number, can_be_deleted: number, check_first: number, };
+
+export type CleanProgressResponse = { cleaning: Cleaning | null, };
+
+export type Cleaning = { 
+/**
+ * RFC 3339.
+ */
+started_at: string, 
+/**
+ * None while it runs.
+ */
+finished_at: string | null, 
+/**
+ * `clean-stop` asked it to stop: it ends once the item it's on is done, and the rest stay.
+ */
+stopping: boolean, 
+/**
+ * The volume's free bytes before the clean and after it (`statfs`): what it freed is the
+ * difference, which a Trash move frees only once the Trash is emptied.
+ */
+free_before: number | null, free_after: number | null, 
+/**
+ * Why the whole clean couldn't run or ended early, such as no sandbox for the remover.
+ */
+problem: string | null, 
+/**
+ * The confirmed items, in the order they go.
+ */
+items: Array<CleaningItem>, };
+
+export type CleaningItem = { id: string, name: string, 
+/**
+ * What deleting it frees, by the scan Matt confirmed.
+ */
+private: number, 
+/**
+ * It goes to the Trash rather than being deleted.
+ */
+to_trash: boolean, state: CleaningState, 
+/**
+ * What the remover does now, such as `Saving the uncommitted work`.
+ */
+step: string | null, 
+/**
+ * How far it is, of `total`, in bytes or steps as the remover measures them; None when the
+ * work can't say, such as a tool's own command.
+ */
+done: number | null, total: number | null, 
+/**
+ * Why it was skipped or failed, or what it saved, such as
+ * `cargo (process 41) works in its project`.
+ */
+says: string | null, };
+
+export type CleaningState = "waiting" | "working" | "deleted" | "trashed" | "skipped" | "failed";

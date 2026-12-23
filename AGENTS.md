@@ -30,12 +30,16 @@ rewrites it, and `cargo test` fails while it is stale.
 
 ## Layout
 
-- `src/disk/`: the `Disk` trait, the one way Trubbish reads the machine. `direct.rs` walks folders
+- `src/disk/`: the `Disk` trait, the one way Trubbish reads the machine and, through `remove`,
+  deletes. `direct.rs` walks folders
   itself (`getattrlistbulk` on macOS for APFS private size and clone IDs, `read_dir` and `lstat`
   elsewhere), never following a link or crossing a volume; `processes.rs` reads the process table
   (libproc on macOS, `/proc` on Linux), `git.rs` asks git with optional locks off, `docker.rs` asks
   `docker system df -v` and `docker ps -a`; `fake.rs` reads a JSON fixture of all of it, which a
-  debug build uses when `TRUBBISH_TEST_DISK` names one.
+  debug build uses when `TRUBBISH_TEST_DISK` names one. `remove.rs` is the remover, `trubbish
+  remove`, and `sandbox.rs` its per-request Seatbelt profile or Landlock rules.
+- `src/clean.rs`: `clean --print`/`--expect`, the only code that makes a `Confirmed`; the clean
+  `trubbish run` works through, its progress file, `clean-stop`, and the end summary.
 - `src/kinds.rs`: `KINDS`, the one reviewed table of what Trubbish recognizes, its checks, how it
   would be removed, and its verdict when unused. Only what a command makes again may be Can be
   deleted; a kind holding the user's work is at most Check first.

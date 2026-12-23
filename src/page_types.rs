@@ -178,6 +178,70 @@ pub enum NodeKind {
     File,
 }
 
+/// `clean-progress`: the clean under way, or the last one until its summary is dismissed.
+#[derive(Serialize, TS)]
+pub struct CleanProgressResponse {
+    pub cleaning: Option<Cleaning>,
+}
+
+/// A confirmed clean, as `trubbish run` works through it (`clean.rs`): `clean/progress.json` in
+/// the state folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct Cleaning {
+    /// RFC 3339.
+    pub started_at: String,
+    /// None while it runs.
+    pub finished_at: Option<String>,
+    /// `clean-stop` asked it to stop: it ends once the item it's on is done, and the rest stay.
+    #[serde(default)]
+    pub stopping: bool,
+    /// The volume's free bytes before the clean and after it (`statfs`): what it freed is the
+    /// difference, which a Trash move frees only once the Trash is emptied.
+    #[ts(type = "number | null")]
+    pub free_before: Option<u64>,
+    #[ts(type = "number | null")]
+    pub free_after: Option<u64>,
+    /// Why the whole clean couldn't run or ended early, such as no sandbox for the remover.
+    pub problem: Option<String>,
+    /// The confirmed items, in the order they go.
+    pub items: Vec<CleaningItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct CleaningItem {
+    pub id: String,
+    pub name: String,
+    /// What deleting it frees, by the scan Matt confirmed.
+    #[ts(type = "number")]
+    pub private: u64,
+    /// It goes to the Trash rather than being deleted.
+    pub to_trash: bool,
+    pub state: CleaningState,
+    /// What the remover does now, such as `Saving the uncommitted work`.
+    pub step: Option<String>,
+    /// How far it is, of `total`, in bytes or steps as the remover measures them; None when the
+    /// work can't say, such as a tool's own command.
+    #[ts(type = "number | null")]
+    pub done: Option<u64>,
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+    /// Why it was skipped or failed, or what it saved, such as
+    /// `cargo (process 41) works in its project`.
+    pub says: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CleaningState {
+    Waiting,
+    Working,
+    Deleted,
+    Trashed,
+    /// Something used it by the time its turn came, or it changed since it was confirmed.
+    Skipped,
+    Failed,
+}
+
 #[cfg(test)]
 const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n";
 
@@ -197,6 +261,10 @@ fn render() -> String {
         Change::decl(&config),
         Totals::decl(&config),
         HistoryLine::decl(&config),
+        CleanProgressResponse::decl(&config),
+        Cleaning::decl(&config),
+        CleaningItem::decl(&config),
+        CleaningState::decl(&config),
     ];
     let mut out = HEADER.to_string();
     for declaration in declarations {

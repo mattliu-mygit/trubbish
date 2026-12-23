@@ -39,8 +39,8 @@ What a command makes again and nothing uses is **Can be deleted**; what holds yo
 uses, such as a clean worktree or old transcripts, is **Check first**; anything a check finds in
 use is **In use**, with the reason. A check that can't read what it needs counts the item as in
 use. An item is no safer than anything inside it: a repository holding a worktree with unpushed
-commits is In use too, its reason naming the worktree. `explain <path>` prints all of it for one item. Trubbish only reads; it deletes nothing yet
-but its own scans older than 30 days.
+commits is In use too, its reason naming the worktree. `explain <path>` prints all of it for one
+item, and how a clean would remove it.
 
 ## The Keep list
 
@@ -92,7 +92,49 @@ list, opened to it.
 The list below shows one view at a time. What it offers for cleaning has a checkbox; what's in use
 or kept follows, without one. Checked rows stay checked in every view, and the header reads such as
 **2 selected · frees 156 GiB · 1 not shown**; an item a new scan finds in use or gone is unchecked.
-**Clean** stays off until cleaning arrives.
+**Clean** asks Prompting Time to confirm the checked items (at most 64 at once); while they go, the
+clean's row leads the list, the item's tile reads such as **Cleaning 41%**, and each row leaves the
+list once its item is gone.
+
+## Cleaning
+
+Trubbish deletes only what you check and confirm. **Clean** runs the `clean` action, which
+Prompting Time confirms: it shows the request, each item with what deleting it frees, how it goes,
+and the folder's device and inode, and runs it only if the request built again is the one you saw.
+A chat's agent can't confirm it. The running Trubbish then removes the items one at a time, inner
+items first, through a remover that can write only in them:
+
+- **The remover's sandbox.** `trubbish remove` runs in a sandbox made for the request: on macOS a
+  Seatbelt profile (`sandbox-exec`), on Linux Landlock, which let it write only inside the confirmed
+  items, a worktree's folder in its repository's `.git` and its archive folder, the Trash, and for
+  Docker's commands buildx's state in `~/.docker/buildx`. Where neither exists, Trubbish cleans
+  nothing and says why.
+- **Checked again.** Just before an item goes, the remover runs its checks again on the machine as
+  it is then, and skips one something uses, such as **skipped …/target: cargo (process 41) works in
+  its project**. It opens each item from `/` without following a link, and leaves it unless it is
+  still the folder you confirmed, by device and inode; it re-reads each file's device and inode just
+  before unlinking it, and never crosses into another volume.
+- **Never these.** Your home folder, `~/.ssh`, `~/.gnupg`, the Keychains, `~/Documents`,
+  `~/Desktop`, iCloud Drive and other cloud drives, Prompting Time's own folder, anything in a
+  repository's `.git`, anything outside the home and temporary folders, and a plain folder that is
+  a repository's main checkout.
+- **How each goes.** What a tool manages goes by its own command, with the tool's folder setting
+  pointed at the item: `cargo clean` (`CARGO_TARGET_DIR`), `uv cache clean` (`UV_CACHE_DIR`), `go
+  clean -cache` (`GOCACHE`) and `-modcache` (`GOMODCACHE`), `docker volume rm`, `docker image rm`,
+  and `docker builder prune --all --force`. Other build output and caches, Homebrew's downloads
+  among them, are deleted file by file. What holds your work and isn't a worktree, such as old
+  transcripts or a repository, moves to the Trash (`~/.Trash`; on Linux the freedesktop.org Trash),
+  so its space comes back once you empty the Trash.
+- **Worktrees.** Before `git worktree remove`, Trubbish saves into
+  `~/archive/trubbish/<day>/<worktree>/` its `.agents/artifacts`, a patch of its uncommitted
+  changes and a tarball of its untracked files, a git bundle of the commits no branch holds, and a
+  `README.txt` saying how to bring them back.
+- **Stop** ends the clean once the item it's on is done; the rest stay checked. The summary stays
+  until dismissed: **Deleted 150 GiB · Moved to Trash 6.0 GiB · Freed 149 GiB**, Freed being the
+  volume's free space after minus before, and each item skipped or failed with why, in words.
+
+A clean's files are in the state folder's `clean/`: the request being worked through and its
+progress.
 
 ## Install from a checkout
 
@@ -106,4 +148,4 @@ branch installed after `npm ci` (`npm install --no-save <pack>.tgz`); AGENTS.md 
 
 Then add the folder in Prompting Time's plugins. Its state is in `~/.local/state/trubbish`
 (`$XDG_STATE_HOME/trubbish`): one JSON file per scan and `history.jsonl` in `scans/`, `keep.json`,
-and `settings.toml`.
+`settings.toml`, and a clean's request and progress in `clean/`.

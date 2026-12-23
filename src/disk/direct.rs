@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::thread;
 
-use super::{Disk, Docker, Entry, EntryKind, GitState, Holders, Space};
+use super::{Disk, Docker, Entry, EntryKind, GitState, Holders, RemoveEvent, Space};
 use crate::Result;
+use crate::clean::Confirmed;
 
 pub struct Direct {
     /// A folder on the volume `free_space` reports.
@@ -61,6 +62,11 @@ impl Disk for Direct {
                 self.home.display()
             )
         })
+    }
+
+    /// Starts `trubbish remove` in a sandbox made for the request (`remove.rs`).
+    fn remove(&self, request: &Confirmed, progress: &mut dyn FnMut(RemoveEvent)) -> Result<()> {
+        super::remove::sandboxed(request, &self.home, progress)
     }
 }
 

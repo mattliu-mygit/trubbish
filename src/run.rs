@@ -5,7 +5,9 @@
 //! one scan at a time: a request while a scan runs counts that scan. The schedule counts clock
 //! time, not the process's, so a Mac that slept past a scan's time scans within a minute of waking.
 //! A scan runs on a thread of its own, so SIGTERM ends `run` within a tick even mid-scan; the scan
-//! file is written whole or not at all, then its line in the history (`history.rs`).
+//! file is written whole or not at all, then its line in the history (`history.rs`). It also
+//! works through a clean `clean --expect` confirmed, on a thread of its own (`clean.rs`), and
+//! scans once it ends.
 
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -15,7 +17,7 @@ use std::{env, fs};
 use jiff::Timestamp;
 use prompting_time_plugin::{progress, run_lock};
 
-use crate::{Result, disk, history, keep, scan, settings, signals, state};
+use crate::{Result, clean, disk, history, keep, scan, settings, signals, state};
 
 /// How often the loop looks at the stop flag, `scan-now`, and the running scan.
 const TICK: Duration = Duration::from_millis(200);
@@ -47,8 +49,10 @@ pub fn run() -> Result<()> {
             ));
         }
     };
-    // A scan that ended with the process that ran it.
+    // A scan that ended with the process that ran it, and a clean.
     let _ = fs::remove_file(state.join(state::SCANNING));
+    clean::recover(&state);
+    let mut cleaning: Option<JoinHandle<()>> = None;
     println!("{} running, state in {}", Timestamp::now(), state.display());
     let mut due = true;
     let mut scanning: Option<JoinHandle<()>> = None;
@@ -71,6 +75,20 @@ pub fn run() -> Result<()> {
         {
             eprintln!("{} the scan crashed; see the line above", Timestamp::now());
         }
+        if cleaning.as_ref().is_some_and(JoinHandle::is_finished)
+            && cleaning.take().is_some_and(|clean| clean.join().is_err())
+        {
+            eprintln!("{} the clean crashed; see the line above", Timestamp::now());
+        }
+        if cleaning.is_none() && clean::take(&state) {
+            let (state, home) = (state.clone(), home.clone());
+            cleaning = Some(
+                thread::Builder::new()
+                    .name("clean".into())
+                    .spawn(move || clean::work(&state, &home))
+                    .map_err(|error| format!("can't start the clean's thread: {error}"))?,
+            );
+        }
         if due {
             due = false;
             if scanning.is_none() {
@@ -85,6 +103,13 @@ pub fn run() -> Result<()> {
             }
         }
         thread::sleep(TICK);
+    }
+    if cleaning.is_some() {
+        // The remover stops before its next item; the next start ends the clean's progress.
+        let _ = state::write_atomic(
+            &state.join(clean::FOLDER).join(clean::STOP),
+            &format!("{}\n", Timestamp::now()),
+        );
     }
     println!("{} stopped", Timestamp::now());
     Ok(())

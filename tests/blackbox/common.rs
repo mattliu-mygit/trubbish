@@ -169,9 +169,15 @@ impl Trubbish {
 
     /// Starts `trubbish run`, its output in `<root>/run.log`, and waits until it holds the run lock.
     pub fn start(&self) -> Running {
+        self.start_with(&[])
+    }
+
+    /// `start`, with these variables set too.
+    pub fn start_with(&self, env: &[(&str, &std::path::Path)]) -> Running {
         let log = fs::File::create(self.root.join("run.log")).unwrap();
         let child = self
             .command(&["run"])
+            .envs(env.iter().copied())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()

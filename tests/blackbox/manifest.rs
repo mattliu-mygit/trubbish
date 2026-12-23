@@ -26,15 +26,20 @@ fn the_manifest_fits_prompting_times_schema() {
 }
 
 #[test]
-fn each_action_declares_a_time_limit_and_none_asks_to_confirm() {
+fn each_action_declares_a_time_limit_and_only_clean_asks_to_confirm() {
     for action in actions() {
         assert!(
             action["timeout_seconds"].is_u64(),
             "{} declares timeout_seconds",
             action["name"]
         );
-        // Trubbish only reads until Phase 5's clean, the one action that will.
-        assert_eq!(action["confirm"], false, "{}", action["name"]);
+        // Clean is the one action that deletes, so the one Prompting Time confirms.
+        assert_eq!(
+            action["confirm"],
+            action["name"] == "clean",
+            "{}",
+            action["name"]
+        );
     }
 }
 

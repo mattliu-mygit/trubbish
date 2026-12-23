@@ -16,6 +16,7 @@
 //!
 //! An `unreadable` entry is a folder that gives an `Unreadable` entry, then its own. A checkout
 //! missing from `git` fails as git would outside one, and no `docker` is Docker not installed.
+//! `remove` deletes real files, through the sandboxed remover, so a test cleans folders it made.
 
 use std::collections::HashMap;
 use std::fs;
@@ -23,8 +24,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{Disk, Docker, Entry, EntryKind, GitState, Holders, Space};
+use super::{Disk, Docker, Entry, EntryKind, GitState, Holders, RemoveEvent, Space};
 use crate::Result;
+use crate::clean::Confirmed;
 
 #[derive(Deserialize)]
 pub struct Fake {
@@ -154,5 +156,12 @@ impl Disk for Fake {
 
     fn free_space(&self) -> Result<Space> {
         Ok(self.space)
+    }
+
+    /// Removes the real files through the same sandboxed remover as `Direct`, so tests run it on
+    /// temporary folders; the remover's checks read this fixture, as the scan's did.
+    fn remove(&self, request: &Confirmed, progress: &mut dyn FnMut(RemoveEvent)) -> Result<()> {
+        let home = crate::run::home()?;
+        super::remove::sandboxed(request, &home, progress)
     }
 }

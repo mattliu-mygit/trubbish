@@ -4,8 +4,8 @@
 //! is ever Can be deleted; anything holding your work (checkouts, transcripts, named volumes) is at
 //! most Check first. Anything no row recognizes is shown in the size tree and never offered.
 //!
-//! Whether an item is in use is the checks' job (`checks.rs`), at each scan and, from Phase 5, again
-//! just before removing it; "keep this" is the Keep list's (`keep.rs`). The first rows are the kinds
+//! Whether an item is in use is the checks' job (`checks.rs`), at each scan and again just before
+//! the remover removes it; "keep this" is the Keep list's (`keep.rs`). The first rows are the kinds
 //! the owner's past cleanup sessions handled; `tests/replay` holds those decisions.
 
 use std::path::Path;
@@ -50,13 +50,15 @@ pub enum Match {
     DockerBuildCache,
 }
 
-/// How the clean of Phase 5 would remove an item; `explain` shows it now.
+/// How a confirmed clean removes an item (`clean.rs`, `disk/remove.rs`), and what `explain` says.
 pub enum Remove {
     /// Runs `argv` in the folder holding the item, such as `cargo clean` beside `Cargo.toml`, or in
-    /// the home folder.
+    /// the home folder, with `env` set to the item's path, such as `CARGO_TARGET_DIR`, so the
+    /// command removes exactly the item and not a folder the tool's own settings name.
     Command {
         argv: &'static [&'static str],
         in_parent: bool,
+        env: &'static str,
     },
     /// Deletes the folder.
     Rm,
@@ -161,6 +163,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Command {
             argv: &["uv", "cache", "clean"],
             in_parent: false,
+            env: "UV_CACHE_DIR",
         },
         if_unused: Verdict::CanBeDeleted,
         why: "uv downloads packages again when a project needs them",
@@ -173,6 +176,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Command {
             argv: &["go", "clean", "-cache"],
             in_parent: false,
+            env: "GOCACHE",
         },
         if_unused: Verdict::CanBeDeleted,
         why: "the next Go build compiles again what it held",
@@ -185,6 +189,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Command {
             argv: &["go", "clean", "-modcache"],
             in_parent: false,
+            env: "GOMODCACHE",
         },
         if_unused: Verdict::CanBeDeleted,
         why: "Go downloads modules again when a build needs them",
@@ -243,10 +248,9 @@ pub const KINDS: &[Kind] = &[
         label: "Homebrew's downloads",
         matches: Match::Home(&["Library/Caches/Homebrew"]),
         checks: CACHE,
-        remove: Remove::Command {
-            argv: &["brew", "cleanup", "-s"],
-            in_parent: false,
-        },
+        // Not `brew cleanup -s`, which also deletes old versions of installed formulae: more
+        // than this item, and outside what the remover's sandbox lets it write.
+        remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "Homebrew downloads a package again to install it",
     },
@@ -296,6 +300,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Command {
             argv: &["cargo", "clean"],
             in_parent: true,
+            env: "CARGO_TARGET_DIR",
         },
         if_unused: Verdict::CanBeDeleted,
         why: "cargo build makes it again",
@@ -377,17 +382,25 @@ impl Kind {
         matches!(self.matches, Match::GitWorktree | Match::GitClone)
     }
 
-    /// How Phase 5's clean would remove the item at `id`, such as `cargo clean in /home/me/app`.
+    /// How a clean removes the item at `id`, such as `` `cargo clean` in /home/me/app ``.
     pub fn removal(&self, id: &str, home: &Path) -> String {
         let path = Path::new(id);
         match &self.remove {
-            Remove::Command { argv, in_parent } => {
+            Remove::Command {
+                argv,
+                in_parent,
+                env,
+            } => {
                 let folder = if *in_parent {
                     path.parent().unwrap_or(path)
                 } else {
                     home
                 };
-                format!("`{}` in {}", argv.join(" "), folder.display())
+                format!(
+                    "`{}` in {}, with {env} set to it",
+                    argv.join(" "),
+                    folder.display()
+                )
             }
             Remove::Rm => "deleted".into(),
             Remove::Trash => "moved to the Trash".into(),
@@ -672,7 +685,7 @@ mod tests {
         let target = by_id("cargo-target").unwrap();
         assert_eq!(
             target.removal("/home/me/app/target", home),
-            "`cargo clean` in /home/me/app"
+            "`cargo clean` in /home/me/app, with CARGO_TARGET_DIR set to it"
         );
         let volume = by_id("docker-volume-named").unwrap();
         assert_eq!(

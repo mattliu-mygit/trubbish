@@ -1,7 +1,7 @@
 //! How Trubbish reads the machine: one `Disk`, chosen at start. `Direct` reads the files, the
 //! process table, git, and Docker itself, as their owner; `Fake` reads a fixture, for tests.
-//! Phase 8's `Helper` asks Prompting Time's storage helper, and Phase 5 adds `remove`, which only a
-//! confirmed clean can call.
+//! Phase 8's `Helper` asks Prompting Time's storage helper. `remove` deletes, and takes only a
+//! `Confirmed`, which only a clean Matt confirmed makes (`clean.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -16,9 +16,16 @@ mod docker;
 mod fake;
 mod git;
 mod processes;
+mod remove;
+mod sandbox;
 
 pub use direct::Direct;
 pub use fake::Fake;
+pub use remove::{
+    Event as RemoveEvent, child as remove_child, protected, trash_folder, worktree_admin,
+};
+
+use crate::clean::Confirmed;
 
 pub trait Disk: Send + Sync {
     /// Calls `visit` with each entry beneath `root` and then `root`, each folder after every entry
@@ -39,6 +46,10 @@ pub trait Disk: Send + Sync {
     fn docker(&self) -> Result<Option<Docker>>;
     /// The free and total space of the volume the home folder is on.
     fn free_space(&self) -> Result<Space>;
+    /// Removes the items of a request Matt confirmed, calling `progress` with each step and each
+    /// item's end. Fails only when the remover couldn't run at all, such as with no sandbox for
+    /// it; an item that fails or is skipped is an event.
+    fn remove(&self, request: &Confirmed, progress: &mut dyn FnMut(RemoveEvent)) -> Result<()>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,6 +161,13 @@ impl Holders {
                 Some(process.holder(How::WorksIn(cwd.clone())))
             })
             .collect()
+    }
+
+    /// These processes less `pid`'s, such as the remover's parent, `trubbish run`, whose scan may
+    /// hold folders open in an item it walks.
+    pub fn without(mut self, pid: u32) -> Holders {
+        self.0.retain(|process| process.pid != pid);
+        self
     }
 
     /// The processes whose program is `name`, ignoring case: `codex` finds Codex's app-server.
