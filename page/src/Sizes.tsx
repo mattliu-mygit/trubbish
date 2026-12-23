@@ -7,11 +7,12 @@ import type { PageStore } from "./store";
 const count = new Intl.NumberFormat();
 
 /** What a row says under its name: what deleting it frees beside its size on disk, which differ
- * where APFS clones share blocks, or that Trubbish couldn't read it. */
+ * where APFS clones share blocks, or that Trubbish couldn't read it, or measured it only so deep. */
 export function meta(node: Node): string {
   if (node.unreadable) return "Not readable";
   const files = node.kind === "folder" ? ` · ${count.format(node.files)} ${node.files === 1 ? "file" : "files"}` : "";
-  return `frees ${size(node.private)} · ${size(node.blocks)} on disk${files}`;
+  const short = node.measured_short ? "Not fully measured · at least " : "";
+  return `${short}frees ${size(node.private)} · ${size(node.blocks)} on disk${files}`;
 }
 
 /** The scan's roots and what's in them, largest first. A folder opens to show its items, then one

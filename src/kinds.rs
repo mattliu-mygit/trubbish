@@ -620,6 +620,7 @@ mod tests {
             files: 1,
             modified: 0,
             unreadable: false,
+            measured_short: false,
             children,
         }
     }

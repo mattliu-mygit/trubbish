@@ -107,6 +107,11 @@ modified: number,
  */
 unreadable: boolean, 
 /**
+ * Folders in it go deeper than Prompting Time's storage helper measures (256 folders), so its
+ * sizes leave out what's below that.
+ */
+measured_short: boolean, 
+/**
  * What's in it at or above the scan's `smallest`, and every folder it couldn't read, largest
  * first.
  */

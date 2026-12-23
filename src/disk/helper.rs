@@ -1,10 +1,12 @@
 //! The `Disk` for Prompting Time's cloud instance, where Trubbish runs as a Linux user of its own
 //! that reads only its own folders. Prompting Time's storage helper, part of its server, which runs
 //! as root, measures and removes files under `/data` and `/tmp` for a plugin the user allowed
-//! `machine_storage`, over the Unix socket `PROMPTING_TIME_STORAGE_HELPER` names: one JSON line per
-//! request and one per reply (Prompting Time's `docs/plugin-contract.md`, "Storage helper").
+//! `machine_storage`, over the Unix socket `PROMPTING_TIME_STORAGE_HELPER` names, such as
+//! `/run/prompting-time/storage-helper.sock`: one JSON line per request and one per reply
+//! (Prompting Time's `docs/plugin-contract.md`, "Storage helper").
 //!
-//! - `walk` asks `sizes` of each folder, which lists the entries in it, each with the blocks it and
+//! - `walk` asks `sizes` of each root by path and of each folder in it by id, which lists the
+//!   entries in it, each with the blocks it and
 //!   everything below it use, each hard link once in that listing. The walk asks again for every
 //!   folder it meets, so the helper measures a file once per folder above it. The helper gives no
 //!   link count, so the walk reports every file as linked and the scan counts each once by device
@@ -23,7 +25,7 @@
 //!   in a checkout that user owns, and a Docker that refuses that user is an error, so the checks
 //!   count the item as in use and say why.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
@@ -45,6 +47,62 @@ use crate::{Result, settings, state};
 
 /// How long one request may take: `sizes` of a folder measures everything below it.
 const LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How deep below its root the walk goes into a folder the helper marks `too_deep`: as deep as the
+/// helper measures below an entry.
+const DEEPEST: usize = 256;
+
+/// An entry that only marks the folder at `path` as `kind` (`EntryKind`), its other fields 0.
+fn marker(path: &Path, kind: EntryKind) -> Entry {
+    Entry {
+        path: path.to_owned(),
+        kind,
+        private: 0,
+        blocks: 0,
+        dev: 0,
+        ino: 0,
+        nlink: 0,
+        mtime: 0,
+        clone: None,
+    }
+}
+
+/// The entries `sizes` listed in the folder at `folder`, each at `folder` and its name. A name
+/// that isn't UTF-8 shows with U+FFFD, so two can look alike, or like a name that is UTF-8: each
+/// such one takes its name, or with ` (2)`, ` (3)`… added, the first no other entry there has.
+fn named(folder: &Path, mut entries: Vec<Listed>) -> Vec<Listed> {
+    let name = |entry: &Listed| {
+        entry
+            .path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    };
+    let mut taken: HashSet<String> = entries
+        .iter()
+        .filter(|entry| !entry.lossy)
+        .map(name)
+        .collect();
+    for entry in &mut entries {
+        let shown = name(entry);
+        let own = if entry.lossy {
+            let own = (1..)
+                .map(|n| {
+                    if n == 1 {
+                        shown.clone()
+                    } else {
+                        format!("{shown} ({n})")
+                    }
+                })
+                .find(|own| !taken.contains(own))
+                .expect("some name is free");
+            taken.insert(own.clone());
+            own
+        } else {
+            shown
+        };
+        entry.path = folder.join(own);
+    }
+    entries
+}
 
 pub struct Helper {
     client: Arc<Client>,
@@ -138,7 +196,7 @@ impl Helper {
             )),
             Err(refused) if refused.code == "gone" => skipped("it's gone already".into()),
             Err(refused) => match refused.code.as_str() {
-                "protected" | "changed" | "link" | "other_mount" => {
+                "protected" | "changed" | "link" | "other_mount" | "too_deep" => {
                     skipped(format!("refused: {}", refused.message))
                 }
                 _ => Err(format!(
@@ -153,10 +211,11 @@ impl Helper {
 impl Disk for Helper {
     fn walk(&self, root: &Path, visit: &mut dyn FnMut(Entry)) -> Result<()> {
         let not_folder = || format!("{} is not a folder", root.display());
-        let (mut own, total) = match self.client.find(root)? {
+        let (mut own, total, listing) = match self.client.find(root)? {
             Found::Listed(entry) if entry.kind == "folder" => {
                 self.record(&entry);
-                (entry.entry(EntryKind::Folder), Some(entry.bytes))
+                let listing = self.client.sizes(By::Id(&entry.id))?;
+                (entry.entry(EntryKind::Folder), Some(entry.bytes), listing)
             }
             Found::Listed(_) | Found::Gone => return Err(not_folder()),
             // A folder the helper works beneath, which it lists but doesn't list in a folder.
@@ -175,15 +234,15 @@ impl Disk for Helper {
                     mtime: metadata.as_ref().map_or(0, MetadataExt::mtime),
                     clone: None,
                 };
-                (entry, None)
+                (entry, None, self.client.sizes(By::Path(root))?)
             }
         };
         own.private = own.blocks;
-        let entries = match self.client.sizes(root)? {
+        let entries = match listing {
             Ok(entries) if entries.len() == 1 && entries[0].path == root => {
                 return Err(not_folder());
             }
-            Ok(entries) => entries,
+            Ok(entries) => named(root, entries),
             Err(refused) => {
                 return Err(format!(
                     "can't list {}: {}",
@@ -209,33 +268,40 @@ impl Disk for Helper {
                 continue;
             }
             self.record(&listed);
-            match self.client.sizes(&listed.path)? {
+            if listed.lossy {
+                visit(marker(&listed.path, EntryKind::Unnamed));
+            }
+            if listed.protected {
+                visit(marker(&listed.path, EntryKind::Kept));
+            }
+            if listed.too_deep {
+                visit(marker(&listed.path, EntryKind::TooDeep));
+                // A tree made deep on purpose, as anyone can in /tmp, ends the walk here.
+                if open.len() >= DEEPEST {
+                    visit(listed.entry(EntryKind::Folder));
+                    continue;
+                }
+            }
+            // By id, which names the folder exactly, even one whose name isn't UTF-8, and is
+            // refused if another folder took its place since it was listed.
+            match self.client.sizes(By::Id(&listed.id))? {
                 Ok(entries) => {
-                    let bytes = listed.bytes;
+                    let (bytes, path) = (listed.bytes, listed.path.clone());
                     open.push(Open::new(
                         listed.entry(EntryKind::Folder),
                         Some(bytes),
-                        entries,
+                        named(&path, entries),
                     ));
                 }
-                // Gone since its folder was listed.
-                Err(refused) if refused.code == "gone" => {}
+                // Gone or replaced since its folder was listed.
+                Err(refused) if refused.code == "gone" || refused.code == "changed" => {}
                 // Another mount, which a scan never crosses, or a folder Prompting Time keeps:
                 // listed with its size and nothing in it.
                 Err(refused) if refused.code == "other_mount" || refused.code == "protected" => {
                     visit(listed.entry(EntryKind::Folder));
                 }
                 Err(_) => {
-                    visit(Entry {
-                        kind: EntryKind::Unreadable,
-                        private: 0,
-                        blocks: 0,
-                        dev: 0,
-                        ino: 0,
-                        nlink: 0,
-                        mtime: 0,
-                        ..listed.entry(EntryKind::Unreadable)
-                    });
+                    visit(marker(&listed.path, EntryKind::Unreadable));
                     visit(listed.entry(EntryKind::Folder));
                 }
             }
@@ -322,7 +388,7 @@ impl Disk for Helper {
     /// From `sizes` of the path itself: a file, a link, or another such entry lists only itself;
     /// a folder lists what's in it.
     fn kind_at(&self, path: &Path) -> Result<Option<EntryKind>> {
-        match self.client.sizes(path)? {
+        match self.client.sizes(By::Path(path))? {
             Ok(entries) => Ok(Some(match entries.as_slice() {
                 [only] if only.path == path => match only.kind.as_str() {
                     "folder" => EntryKind::Folder,
@@ -362,6 +428,11 @@ impl Disk for Helper {
         if entry.protected {
             return Err(format!(
                 "{id}: Prompting Time keeps it or something in it, such as its database"
+            ));
+        }
+        if entry.too_deep {
+            return Err(format!(
+                "{id} has folders more than 256 deep, further than Prompting Time's storage helper removes"
             ));
         }
         if entry.other_mount {
@@ -413,7 +484,10 @@ impl Open {
 #[derive(Deserialize)]
 struct Listed {
     id: String,
+    /// With U+FFFD in place of bytes that aren't UTF-8 when `lossy`, then as `named` names it.
     path: PathBuf,
+    /// Its path isn't UTF-8, so only its id asks for it again.
+    lossy: bool,
     kind: String,
     /// The blocks it and everything below it use, each hard link once.
     bytes: u64,
@@ -424,6 +498,8 @@ struct Listed {
     protected: bool,
     /// Another mount is in it, or it is one.
     other_mount: bool,
+    /// Folders in it go deeper than the helper measures, which it won't remove.
+    too_deep: bool,
 }
 
 impl Listed {
@@ -450,6 +526,13 @@ enum Found {
     Gone,
     /// A folder the helper works beneath, whose folder it doesn't list.
     Root,
+}
+
+/// What `sizes` asks about.
+enum By<'a> {
+    Path(&'a Path),
+    /// An entry `sizes` listed.
+    Id(&'a str),
 }
 
 /// A refusal: the helper's code, such as `protected`, and its words for the user.
@@ -505,15 +588,21 @@ impl Client {
         }
     }
 
-    /// `sizes <path>`: the entries in the folder at `path`, or the file itself.
-    fn sizes(&self, path: &Path) -> Result<std::result::Result<Vec<Listed>, Refused>> {
-        let text = path.to_str().ok_or_else(|| {
-            format!(
-                "{} isn't UTF-8, which Prompting Time's storage helper can't be asked about",
-                path.display()
-            )
-        })?;
-        Ok(match self.ask(&json!({"verb": "sizes", "path": text}))? {
+    /// `sizes`: the entries in the folder at a path or listed by an id, or the file itself.
+    fn sizes(&self, by: By) -> Result<std::result::Result<Vec<Listed>, Refused>> {
+        let request = match by {
+            By::Path(path) => {
+                let text = path.to_str().ok_or_else(|| {
+                    format!(
+                        "{} isn't UTF-8, which Prompting Time's storage helper can't be asked about",
+                        path.display()
+                    )
+                })?;
+                json!({"verb": "sizes", "path": text})
+            }
+            By::Id(id) => json!({"verb": "sizes", "id": id}),
+        };
+        Ok(match self.ask(&request)? {
             Ok(mut reply) => Ok(serde_json::from_value(reply["entries"].take()).map_err(
                 |error| {
                     format!(
@@ -525,15 +614,16 @@ impl Client {
         })
     }
 
-    /// `path` as `sizes` of its folder lists it.
+    /// `path` as `sizes` of its folder lists it. An entry whose name isn't UTF-8 is never found
+    /// by path: its path shows U+FFFD, which a path that is UTF-8 may hold too.
     fn find(&self, path: &Path) -> Result<Found> {
         let Some(folder) = path.parent() else {
             return Ok(Found::Root);
         };
-        match self.sizes(folder)? {
+        match self.sizes(By::Path(folder))? {
             Ok(entries) => Ok(entries
                 .into_iter()
-                .find(|entry| entry.path == path)
+                .find(|entry| !entry.lossy && entry.path == path)
                 .map_or(Found::Gone, Found::Listed)),
             Err(refused) if refused.code == "gone" => Ok(Found::Gone),
             Err(refused) if refused.code == "outside" => Ok(Found::Root),
@@ -567,11 +657,8 @@ impl Asker {
         }
         match self.client.find(path)? {
             Found::Listed(entry) => Ok(Some(entry.id)),
-            Found::Gone => Ok(None),
-            Found::Root => Err(format!(
-                "Prompting Time's storage helper answers only for what is beneath {}",
-                path.display()
-            )),
+            // A folder the helper works beneath is no item, and nothing holds what isn't there.
+            Found::Gone | Found::Root => Ok(None),
         }
     }
 }
@@ -593,7 +680,13 @@ impl Ask for Asker {
                 Ok(reply) => break reply,
                 // Made again since the walk listed it: ask about the one there now.
                 Err(refused) if refused.code == "changed" && !fresh => fresh = true,
-                Err(refused) if refused.code == "gone" => return Ok(Vec::new()),
+                // Gone; a folder the helper works beneath, which is no item; or what Prompting
+                // Time keeps, which is never offered, and whose holders the helper doesn't say.
+                Err(refused)
+                    if matches!(refused.code.as_str(), "gone" | "outside" | "protected") =>
+                {
+                    return Ok(Vec::new());
+                }
                 Err(refused) => {
                     return Err(format!(
                         "Prompting Time's storage helper can't say what uses {}: {}",
@@ -681,9 +774,19 @@ mod tests {
 
     use super::*;
 
-    /// A helper that answers `sizes` of each path in `replies` with its entries, or with the
-    /// refusal `{"refused": code}`, and of any other path as `outside`.
+    /// A helper that answers `sizes` of each path in `replies`, or of the id an entry there has,
+    /// with its entries, or with the refusal `{"refused": code}`, and of any other path as
+    /// `outside`.
     fn serve(socket: &Path, replies: HashMap<&'static str, Value>) {
+        let paths: HashMap<String, String> = replies
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .map(|entry| {
+                let text = |key: &str| entry[key].as_str().unwrap().to_owned();
+                (text("id"), text("path"))
+            })
+            .collect();
         let listener = UnixListener::bind(socket).unwrap();
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -693,7 +796,11 @@ mod tests {
                     .read_line(&mut line)
                     .unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
-                let reply = match replies.get(request["path"].as_str().unwrap()) {
+                let path = match request["id"].as_str() {
+                    Some(id) => paths[id].as_str(),
+                    None => request["path"].as_str().unwrap(),
+                };
+                let reply = match replies.get(path) {
                     Some(Value::Object(refused)) => {
                         json!({"ok": false, "refused": refused["refused"], "message": "no"})
                     }
@@ -707,7 +814,8 @@ mod tests {
 
     fn listed(path: &str, kind: &str, bytes: u64, ino: u64) -> Value {
         json!({"id": format!("id-{ino}"), "path": path, "kind": kind, "bytes": bytes, "files": 1,
-               "mtime": 100 + ino, "dev": 9, "ino": ino, "protected": false, "other_mount": false})
+               "mtime": 100 + ino, "dev": 9, "ino": ino, "protected": false, "other_mount": false,
+               "lossy": false, "too_deep": false})
     }
 
     #[test]

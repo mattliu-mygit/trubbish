@@ -994,3 +994,23 @@ fn a_worktree_s_ignored_venv_is_not_saved_but_its_env_is() {
     assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), ".env");
     assert!(!wt.exists());
 }
+
+/// A folder the helper finds too deep by the time its turn comes is skipped with why.
+#[test]
+fn on_the_helper_a_folder_too_deep_by_its_turn_is_skipped() {
+    let trubbish = Trubbish::on_helper();
+    let entries = project(&trubbish, "a");
+    trubbish.disk(400 * GIB, json!(entries.clone()));
+    let _running = scanned(&trubbish, true);
+    let a = trubbish.path("~/a/node_modules");
+    confirm(&trubbish, &[&a]);
+    let mut deep = entries;
+    deep.push(json!({"path": "~/a/node_modules/x", "kind": "folder", "too_deep": true}));
+    trubbish.disk(400 * GIB, json!(deep));
+    open_gate(&trubbish, 0);
+    let cleaning = finished(&trubbish);
+    assert_eq!(states(&cleaning), [(a.clone(), "skipped".into())]);
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(says.contains("more than 256 deep"), "{says}");
+    assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
+}

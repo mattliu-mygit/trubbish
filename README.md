@@ -13,7 +13,9 @@ after waking), and when you choose **Scan now**, one scan at a time. Its page li
 - **on disk**: its blocks, what `du` counts.
 
 It never follows a link, never crosses to another volume, and never downloads iCloud files. Folders
-macOS keeps from apps without Full Disk Access show as **Not readable**.
+macOS keeps from apps without Full Disk Access show as **Not readable**. The list goes 48 folders
+deep below the home or temporary folder, counting anything deeper in the folder at that depth; an
+item holding such a folder is never offered, since what's in it went unchecked.
 
 ## What it recognizes, and whether it can go
 
@@ -183,11 +185,17 @@ Time's storage helper, part of its server, which runs as root, works for Trubbis
 
 - **Sizes** are the blocks each file uses, each hard link once; the instance's ext4 has no clones.
   What Prompting Time keeps (its secrets, database, sockets, and the helper's log) and other
-  mounts are listed with their size and nothing in them.
-- **In use.** The helper says which processes work in a folder or hold a file in it; the names of
-  running programs, for a tool's check, come from `/proc`. Trubbish runs git only in a checkout its
-  own user owns, and treats a Docker whose socket refuses its user as able to use anything, so an
-  item whose check can't run is In use, saying why.
+  mounts are listed with their size and nothing in them. A folder whose name isn't UTF-8 is listed
+  under the name the helper shows, with ` (2)` added if another there shows alike. Folders more
+  than 256 deep, further than the helper measures, show **Not fully measured**.
+- **Never offered:** a folder Prompting Time keeps something in, one more than 256 folders deep,
+  and one whose name isn't UTF-8 or anything in it, since the helper removes none of them or
+  can't be told which.
+- **In use.** The helper says which processes work in a folder or hold a file in it, but not for
+  what Prompting Time keeps or for `/data` and `/tmp` themselves; the names of running programs,
+  for a tool's check, come from `/proc`. Trubbish runs git only in a checkout its own user owns,
+  and treats a Docker whose socket refuses its user as able to use anything, so an item whose
+  check can't run is In use, saying why.
 - **Cleaning** takes only Can be deleted folders. The helper deletes each one file by file, whatever
   tool would clean it on a Mac, and only for a request Prompting Time showed and you confirmed that
   names the folder's helper ID; Prompting Time keeps those requests in memory, so a clean confirmed

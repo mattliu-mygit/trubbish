@@ -4,7 +4,7 @@ export const MIB = 2 ** 20;
 export const GIB = 2 ** 30;
 
 export function node(name: string, privateBytes: number, blocks: number, children: Node[] = [], extra: Partial<Node> = {}): Node {
-  return { name, kind: children.length > 0 ? "folder" : "file", private: privateBytes, blocks, files: 1, modified: 1_766_000_000, unreadable: false, children, ...extra };
+  return { name, kind: children.length > 0 ? "folder" : "file", private: privateBytes, blocks, files: 1, modified: 1_766_000_000, unreadable: false, measured_short: false, children, ...extra };
 }
 
 export const notReadable = (name: string): Node => node(name, 0, 0, [], { kind: "folder", unreadable: true, files: 0 });

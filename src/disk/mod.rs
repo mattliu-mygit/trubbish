@@ -135,6 +135,20 @@ pub enum EntryKind {
     /// A folder Trubbish couldn't list, such as one macOS keeps from apps without Full Disk
     /// Access; its other fields are 0, and the folder's own entry follows.
     Unreadable,
+    /// With `Helper`: a folder with folders in it more than 256 deep, which the storage helper
+    /// measures no further and won't remove, so a clean never offers it or anything holding it.
+    /// Its other fields are 0. When the walk went no further either, nothing in it follows, and
+    /// the folder's own entry is measured short.
+    TooDeep,
+    /// With `Helper`: a folder whose name isn't UTF-8, which the storage helper shows with U+FFFD
+    /// in place of the bytes it can't show, so it can't be asked for by path; the walk gives it a
+    /// name of its own, unique in its folder. Its other fields are 0, and a clean never offers it
+    /// or anything in it.
+    Unnamed,
+    /// With `Helper`: a folder that is, or holds, something Prompting Time keeps, such as its
+    /// database, which the storage helper won't remove. Its other fields are 0, and a clean never
+    /// offers it.
+    Kept,
 }
 
 /// A process as the in-use checks see it: its name, the folder it works in, and the files it
@@ -374,8 +388,9 @@ pub struct Space {
     pub free: u64,
 }
 
-/// The variable naming the storage helper's socket, which Prompting Time sets only for a plugin
-/// the user allowed `machine_storage`, on the cloud instance where the helper runs.
+/// The variable naming the storage helper's socket, `/run/prompting-time/storage-helper.sock`,
+/// which Prompting Time sets only for a plugin the user allowed `machine_storage`, on the cloud
+/// instance where the helper runs.
 const HELPER_SOCKET: &str = "PROMPTING_TIME_STORAGE_HELPER";
 
 fn helper_socket() -> Option<PathBuf> {

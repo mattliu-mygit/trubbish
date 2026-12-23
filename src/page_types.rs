@@ -221,6 +221,10 @@ pub struct Node {
     pub modified: i64,
     /// Trubbish couldn't list it, so its sizes leave out what's in it.
     pub unreadable: bool,
+    /// Folders in it go deeper than Prompting Time's storage helper measures (256 folders), so its
+    /// sizes leave out what's below that.
+    #[serde(default)]
+    pub measured_short: bool,
     /// What's in it at or above the scan's `smallest`, and every folder it couldn't read, largest
     /// first.
     pub children: Vec<Node>,

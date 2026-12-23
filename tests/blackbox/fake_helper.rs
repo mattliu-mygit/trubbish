@@ -5,8 +5,11 @@
 //! `remove` deletes it, only for a request the test confirmed as Prompting Time's dialog does. Its
 //! ids aren't the real helper's, so a test fails if Trubbish reads anything from an id.
 //!
-//! A fixture entry may add `"protected": true`, for what Prompting Time keeps, or `"mount": true`,
-//! for a folder another volume is mounted on.
+//! A fixture entry may add `"protected": true`, for what Prompting Time keeps; `"mount": true`, for
+//! a folder another volume is mounted on; `"too_deep": true`, for a folder with folders deeper than
+//! the helper measures in it; or `"shows": "<name>"`, for one whose name isn't UTF-8, the name the
+//! helper shows for it, with U+FFFD, so several entries may show alike. Such an entry, and everything
+//! in it, is listed `lossy` under the path it shows, and only its id asks for it.
 
 use std::collections::HashSet;
 use std::fs;
@@ -42,6 +45,11 @@ struct Found {
     ino: u64,
     protected: bool,
     mount: bool,
+    too_deep: bool,
+    /// The path the helper shows: `path`, with each name that isn't UTF-8 as it `shows`.
+    shown: PathBuf,
+    /// It, or a folder holding it, has a name that isn't UTF-8.
+    lossy: bool,
 }
 
 impl FakeHelper {
@@ -130,6 +138,9 @@ impl Serving {
                     ino: entry["ino"].as_u64().unwrap_or(1_000_000 + index as u64),
                     protected: entry["protected"].as_bool().unwrap_or(false),
                     mount: entry["mount"].as_bool().unwrap_or(false),
+                    too_deep: entry["too_deep"].as_bool().unwrap_or(false),
+                    shown: path.clone(),
+                    lossy: entry["shows"].is_string(),
                     path,
                 };
                 if let Ok(real) = fs::symlink_metadata(&found.path) {
@@ -142,28 +153,62 @@ impl Serving {
                 found
             })
             .collect();
+        // Each entry as the helper shows it, folders before what's in them.
+        let mut found: Vec<Found> = found;
+        let shows: Vec<Option<String>> = fixture["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["shows"].as_str().map(str::to_owned))
+            .collect();
+        let mut order: Vec<usize> = (0..found.len()).collect();
+        order.sort_by_key(|&at| found[at].path.components().count());
+        let mut holders: std::collections::HashMap<PathBuf, (PathBuf, bool)> =
+            std::collections::HashMap::new();
+        for at in order {
+            let parent = found[at].path.parent().map(Path::to_owned);
+            let holder = parent.and_then(|parent| holders.get(&parent).cloned());
+            if let (Some((shown, lossy)), Some(name)) = (holder, found[at].path.file_name()) {
+                let name = shows[at]
+                    .clone()
+                    .unwrap_or_else(|| name.to_string_lossy().into());
+                found[at].shown = shown.join(name);
+                found[at].lossy |= lossy;
+            }
+            holders.insert(
+                found[at].path.clone(),
+                (found[at].shown.clone(), found[at].lossy),
+            );
+        }
         let processes = fixture["processes"].as_array().cloned().unwrap_or_default();
         (found, processes)
     }
 
     fn answer(&self, request: &Value) -> Value {
         let (entries, processes) = self.entries();
-        let by_path = |path: &Path| entries.iter().find(|entry| entry.path == path);
+        // A path that shows U+FFFD in place of bytes isn't the path that holds them.
+        let by_path = |path: &Path| {
+            entries
+                .iter()
+                .find(|entry| !entry.lossy && entry.path == path)
+        };
         let id_of =
             |entry: &Found| format!("t{:x}-{:x}-{}", entry.dev, entry.ino, hex(&entry.path));
         // The entry an id names, if it's still the one listed.
         let by_id = |id: &str| -> Result<&Found, Value> {
+            if let Some(entry) = entries.iter().find(|entry| id_of(entry) == id) {
+                return Ok(entry);
+            }
             let path = id
                 .rsplit('-')
                 .next()
                 .and_then(unhex)
                 .ok_or_else(|| refused("bad_request", "That isn't an id the helper listed."))?;
-            let entry =
-                by_path(&path).ok_or_else(|| refused("gone", "Nothing is there any more."))?;
-            if id_of(entry) != id {
-                return Err(refused("changed", "It changed since it was listed."));
-            }
-            Ok(entry)
+            Err(if entries.iter().any(|entry| entry.path == path) {
+                refused("changed", "It changed since it was listed.")
+            } else {
+                refused("gone", "Nothing is there any more.")
+            })
         };
         let beneath = |entry: &Found| -> Vec<&Found> {
             entries
@@ -184,20 +229,31 @@ impl Serving {
                 }
             }
             json!({
-                "id": id_of(entry), "path": entry.path, "kind": if entry.kind == "unreadable" { "folder" } else { &entry.kind },
+                "id": id_of(entry), "path": entry.shown, "lossy": entry.lossy,
+                "too_deep": whole.iter().any(|one| one.too_deep),
+                "kind": if entry.kind == "unreadable" { "folder" } else { &entry.kind },
                 "bytes": bytes, "files": files, "mtime": entry.mtime, "dev": entry.dev, "ino": entry.ino,
                 "protected": whole.iter().any(|one| one.protected), "other_mount": whole.iter().any(|one| one.mount),
             })
         };
         match request["verb"].as_str().unwrap() {
             "sizes" => {
-                let path = PathBuf::from(request["path"].as_str().unwrap());
-                if !self.roots.iter().any(|root| path.starts_with(root)) {
-                    return refused("outside", "The helper works only beneath its roots.");
-                }
-                let Some(entry) = by_path(&path) else {
-                    return refused("gone", "Nothing is there any more.");
+                let entry = if let Some(id) = request["id"].as_str() {
+                    match by_id(id) {
+                        Ok(entry) => entry,
+                        Err(refusal) => return refusal,
+                    }
+                } else {
+                    let path = PathBuf::from(request["path"].as_str().unwrap());
+                    if !self.roots.iter().any(|root| path.starts_with(root)) {
+                        return refused("outside", "The helper works only beneath its roots.");
+                    }
+                    match by_path(&path) {
+                        Some(entry) => entry,
+                        None => return refused("gone", "Nothing is there any more."),
+                    }
                 };
+                let path = entry.path.clone();
                 if entry.protected {
                     return refused("protected", "Prompting Time keeps this.");
                 }
@@ -214,13 +270,19 @@ impl Serving {
                     "unreadable" => return refused("failed", "Permission denied"),
                     _ => vec![listed(entry, &mut seen)],
                 };
-                json!({"ok": true, "path": path, "entries": listing})
+                json!({"ok": true, "path": entry.shown, "entries": listing})
             }
             "holders" => {
                 let entry = match by_id(request["id"].as_str().unwrap()) {
                     Ok(entry) => entry,
                     Err(refusal) => return refusal,
                 };
+                if self.roots.contains(&entry.path) {
+                    return refused("outside", "The helper never says what holds its roots.");
+                }
+                if entry.protected {
+                    return refused("protected", "Prompting Time keeps this.");
+                }
                 let inside = |value: &Value| {
                     value
                         .as_str()
@@ -262,6 +324,9 @@ impl Serving {
                 };
                 if entry.protected || beneath(entry).iter().any(|inner| inner.protected) {
                     return refused("protected", "Prompting Time keeps this.");
+                }
+                if entry.too_deep || beneath(entry).iter().any(|inner| inner.too_deep) {
+                    return refused("too_deep", "Folders inside it go more than 256 deep.");
                 }
                 let removed = listed(entry, &mut HashSet::new());
                 match fs::symlink_metadata(&entry.path) {

@@ -18,13 +18,31 @@ use crate::checks::{self, Machine, Target};
 use crate::disk::{Disk, Entry, EntryKind, Space};
 use crate::keep::Keep;
 use crate::kinds::{self, Kind, Markers};
-use crate::page_types::{Item, Node, NodeKind, Scan};
+use crate::page_types::{CheckResult, Item, Node, NodeKind, Scan};
 use crate::settings::Settings;
 use crate::{Result, state};
 
 /// How many items' checks run at once: git in large checkouts dominates, and a few at a time keep
 /// a background scan from taking the machine.
 const CHECKERS: usize = 4;
+
+/// How many folders deep below its root a scan lists folders and files, all deeper being counted
+/// in the folder at this depth: serde_json reads at most 128 nested arrays and objects, two per
+/// level of the tree, so a deeper tree would leave the scan file unreadable.
+const LISTED_DEPTH: usize = 48;
+
+/// Why a clean never offers an item that is, holds, or is in a folder (`helper_refuses`).
+#[derive(Clone, Copy, PartialEq)]
+enum Unoffered {
+    /// Holds folders deeper than Prompting Time's storage helper measures or removes.
+    TooDeep,
+    /// Its name isn't UTF-8 (in it).
+    Unnamed,
+    /// Prompting Time keeps it or something in it.
+    Kept,
+    /// Deeper than the scan lists, so what's in it went unrecognized and unchecked.
+    Unlisted,
+}
 
 /// The temporary folder every user's programs share. On macOS `/tmp` is a link to it, and Trubbish
 /// follows no link.
@@ -64,8 +82,17 @@ pub fn scan(
     let mut markers = HashMap::new();
     let mut problems = Vec::new();
     let mut trees = Vec::new();
+    let mut unoffered = Vec::new();
     for root in roots {
-        match tree(disk, root, settings.smallest, &mut linked, &mut markers) {
+        let found = tree(
+            disk,
+            root,
+            settings.smallest,
+            &mut linked,
+            &mut markers,
+            &mut unoffered,
+        );
+        match found {
             Ok(node) => trees.push(node),
             Err(error) => problems.push(error),
         }
@@ -87,7 +114,15 @@ pub fn scan(
         problems.push(error.clone());
     }
     problems.extend(keep.problems.iter().cloned());
-    let items = items(&trees, home, &markers, settings.smallest, &machine, keep);
+    let items = items(
+        &trees,
+        home,
+        &markers,
+        settings.smallest,
+        &machine,
+        keep,
+        &unoffered,
+    );
     println!(
         "{} walked in {:.1} s; read the processes and Docker and checked {} items in {:.1} s",
         Timestamp::now(),
@@ -131,6 +166,7 @@ fn items(
     smallest: u64,
     machine: &Machine,
     keep: &Keep,
+    unoffered: &[(PathBuf, Unoffered)],
 ) -> Vec<Item> {
     let mut candidates: Vec<Candidate> = kinds::recognize(trees, home, markers)
         .into_iter()
@@ -163,7 +199,7 @@ fn items(
         for _ in 0..CHECKERS.min(candidates.len()) {
             scope.spawn(|| {
                 while let Some(candidate) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let item = check(candidate, machine, keep);
+                    let item = check(candidate, machine, keep, unoffered);
                     done.lock()
                         .expect("no checker panics holding the lock")
                         .push(item);
@@ -183,9 +219,17 @@ fn items(
     items
 }
 
-fn check(candidate: &Candidate, machine: &Machine, keep: &Keep) -> Item {
+fn check(
+    candidate: &Candidate,
+    machine: &Machine,
+    keep: &Keep,
+    unoffered: &[(PathBuf, Unoffered)],
+) -> Item {
     let kind = candidate.kind;
-    let checks = checks::run(kind, &candidate.target, candidate.modified, machine);
+    let mut checks = checks::run(kind, &candidate.target, candidate.modified, machine);
+    if let Target::Path { path, .. } = &candidate.target {
+        checks.extend(helper_refuses(path, unoffered));
+    }
     Item {
         id: candidate.id.clone(),
         name: candidate.name.clone(),
@@ -255,6 +299,60 @@ fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
     found
 }
 
+/// Why a clean never offers the item at `path`, as checks it fails: it is or holds a folder too
+/// deep for Prompting Time's storage helper, one Prompting Time keeps, or one deeper than the scan
+/// lists, or it is or is in a folder whose name isn't UTF-8.
+fn helper_refuses(path: &Path, unoffered: &[(PathBuf, Unoffered)]) -> Vec<CheckResult> {
+    let reasons = [
+        Unoffered::TooDeep,
+        Unoffered::Kept,
+        Unoffered::Unlisted,
+        Unoffered::Unnamed,
+    ];
+    reasons
+        .into_iter()
+        .filter_map(|why| {
+            let (at, _) = unoffered.iter().find(|(at, found)| {
+                *found == why
+                    && if why == Unoffered::Unnamed {
+                        path.starts_with(at)
+                    } else {
+                        at.starts_with(path)
+                    }
+            })?;
+            let at = shown_from(at, path);
+            let says = match why {
+                Unoffered::TooDeep => format!(
+                    "{at} has folders more than 256 deep, further than Prompting Time's storage helper measures or removes"
+                ),
+                Unoffered::Kept => {
+                    format!("Prompting Time keeps {at} or something in it, such as its database")
+                }
+                Unoffered::Unlisted => format!(
+                    "{at} is more than {LISTED_DEPTH} folders deep, deeper than Trubbish lists, so what is in it went unchecked"
+                ),
+                Unoffered::Unnamed => format!(
+                    "{at}'s name isn't UTF-8, so Trubbish can't name it to Prompting Time's storage helper"
+                ),
+            };
+            Some(CheckResult {
+                check: "unoffered".into(),
+                in_use: true,
+                says,
+            })
+        })
+        .collect()
+}
+
+/// `at` as a check on the item at `item` says it: `it`, or its path.
+fn shown_from(at: &Path, item: &Path) -> String {
+    if at == item {
+        "it".into()
+    } else {
+        at.display().to_string()
+    }
+}
+
 /// A folder's sizes: first of the entries directly in it, then, as each folder in it is done, of
 /// everything beneath it.
 #[derive(Clone, Copy, Default)]
@@ -268,6 +366,12 @@ struct Sizes {
     holds_unreadable: bool,
     /// A folder beneath it is a checkout.
     holds_checkout: bool,
+    /// The storage helper measures it short (`EntryKind::TooDeep`).
+    too_deep: bool,
+    /// Something beneath it was walked.
+    walked: bool,
+    /// It, or a folder beneath it, was measured short: too deep, and not walked.
+    short: bool,
 }
 
 impl Sizes {
@@ -299,6 +403,7 @@ fn tree(
     smallest: u64,
     linked: &mut HashSet<(u64, u64)>,
     markers: &mut HashMap<PathBuf, Markers>,
+    unoffered: &mut Vec<(PathBuf, Unoffered)>,
 ) -> Result<Node> {
     let mut open: HashMap<PathBuf, Open> = HashMap::new();
     fn open_at<'a>(open: &'a mut HashMap<PathBuf, Open>, folder: &Path) -> &'a mut Open {
@@ -308,13 +413,21 @@ fn tree(
         open.get_mut(folder).expect("inserted above")
     }
     let mut tree = None;
+    let depth = |path: &Path| path.components().count() - root.components().count();
     disk.walk(root, &mut |entry| match entry.kind {
         EntryKind::Unreadable => open_at(&mut open, &entry.path).sizes.unreadable = true,
+        EntryKind::TooDeep => {
+            open_at(&mut open, &entry.path).sizes.too_deep = true;
+            unoffered.push((entry.path, Unoffered::TooDeep));
+        }
+        EntryKind::Unnamed => unoffered.push((entry.path, Unoffered::Unnamed)),
+        EntryKind::Kept => unoffered.push((entry.path, Unoffered::Kept)),
         EntryKind::File | EntryKind::Link | EntryKind::Other => {
             let Some(folder) = entry.path.parent() else {
                 return;
             };
             let folder = open_at(&mut open, folder);
+            folder.sizes.walked = true;
             if let Some(name) = entry.path.file_name() {
                 folder.markers.add(Markers::of_entry(name, false));
             }
@@ -323,7 +436,7 @@ fn tree(
             }
             folder.sizes.add(&entry);
             folder.sizes.files += 1;
-            if entry.private.max(entry.blocks) >= smallest {
+            if entry.private.max(entry.blocks) >= smallest && depth(&entry.path) <= LISTED_DEPTH {
                 folder.children.push(Node {
                     name: name_of(&entry.path),
                     kind: NodeKind::File,
@@ -332,6 +445,7 @@ fn tree(
                     files: 1,
                     modified: entry.mtime,
                     unreadable: false,
+                    measured_short: false,
                     children: Vec::new(),
                 });
             }
@@ -343,17 +457,23 @@ fn tree(
                 markers: own,
             } = open.remove(&entry.path).unwrap_or_default();
             sizes.add(&entry);
+            sizes.short |= sizes.too_deep && !sizes.walked;
             let is_root = entry.path == root;
             // A checkout is listed whatever its size, and every folder holding one, so it is an
             // item, which an item holding it can be no safer than: a small repository's own
             // `git status` misses a worktree inside it that `.gitignore` leaves out.
             let checkout = own.has(Markers::GIT_FILE) || own.has(Markers::GIT_FOLDER);
-            let listed = is_root
+            let wanted = is_root
                 || sizes.private.max(sizes.blocks) >= smallest
                 || sizes.unreadable
                 || sizes.holds_unreadable
+                || sizes.short
                 || checkout
                 || sizes.holds_checkout;
+            let listed = wanted && depth(&entry.path) <= LISTED_DEPTH;
+            if wanted && depth(&entry.path) == LISTED_DEPTH + 1 {
+                unoffered.push((entry.path.clone(), Unoffered::Unlisted));
+            }
             if listed && !own.is_empty() {
                 markers.insert(entry.path.clone(), own);
             }
@@ -375,6 +495,7 @@ fn tree(
                     files: sizes.files,
                     modified: sizes.modified,
                     unreadable: sizes.unreadable,
+                    measured_short: sizes.short,
                     children,
                 }
             });
@@ -395,6 +516,8 @@ fn tree(
             parent.sizes.modified = parent.sizes.modified.max(sizes.modified);
             parent.sizes.holds_unreadable |= sizes.unreadable || sizes.holds_unreadable;
             parent.sizes.holds_checkout |= checkout || sizes.holds_checkout;
+            parent.sizes.walked = true;
+            parent.sizes.short |= sizes.short;
             parent.children.extend(node);
         }
     })?;
