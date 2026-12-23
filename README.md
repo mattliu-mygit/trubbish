@@ -3,9 +3,11 @@
 A [Prompting Time](https://github.com/mattliu-mygit/prompting-time) plugin that shows what uses the
 disk of the machine Prompting Time runs on.
 
-Trubbish scans your home folder and the temporary folder when it starts, every 6 hours (the
-`scan_every_hours` setting, counted in clock time, so a Mac that slept through a scan scans soon
-after waking), and when you choose **Scan now**, one scan at a time. Its page lists the largest folders and files with two sizes:
+Trubbish scans your home folder and the temporary folder when you choose **Scan now** or ask its
+agent to, one scan at a time; it doesn't scan as it starts or on its own. The `scan_every_hours`
+setting, 0 (off) by default, turns on a schedule, counted in clock time, so a Mac that slept
+through a scan scans soon after waking. The menu bar's free space and the low-disk warning read
+the volume each time, so they work before the first scan. Its page lists the largest folders and files with two sizes:
 
 - **frees**: what deleting it would free. On APFS this is the private size, which leaves out blocks
   shared with clones and snapshots, so a pnpm `node_modules` of cloned packages shows the few MiB it
@@ -180,6 +182,10 @@ items first, through a remover that can write only in them:
 - **Stop** ends the clean once the item it's on is done; the rest stay checked. The summary stays
   until dismissed: **Deleted 150 GiB · Moved to Trash 6.0 GiB · Freed 149 GiB**, Freed being the
   volume's free space after minus before, and each item skipped or failed with why, in words.
+- **No rescan.** Once a clean ends, Trubbish takes what it removed out of the newest scan, in its
+  file: each item, the items inside it, its folder, and its sizes from the folders and items that
+  held it, so the lists and totals drop by what went. Nothing else is measured or checked again, as
+  the summary says; **Scan now** measures everything again.
 
 A clean's files are in the state folder's `clean/`: the request being worked through and its
 progress.

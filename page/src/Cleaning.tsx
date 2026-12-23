@@ -98,6 +98,9 @@ export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?
           <span class="t-clean-summary">
             <strong>{removedWords(props.cleaning)}</strong>
             <span>{outcome(props.cleaning).counts}</span>
+            <Show when={props.cleaning.items.some((item) => item.state === "deleted" || item.state === "trashed" || item.state === "held")}>
+              <span class="t-quiet">What went has left the lists; other sizes are from the last scan, until Scan now.</span>
+            </Show>
             <Show when={outcome(props.cleaning).problems.length > 0}>
               <ul class="t-clean-problems" aria-label="Not cleaned">
                 <For each={outcome(props.cleaning).problems}>

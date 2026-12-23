@@ -77,7 +77,8 @@ export function Verdict(props: { view: ViewResponse; cleaning: boolean }) {
 }
 
 /** Free and used space when Trubbish last scanned, when that was, Scan now, and what keeps a scan
- * from running or from seeing everything. A clean under way, or the last one until dismissed,
+ * from running or from seeing everything. Before the first scan, Scan now is the page's one call
+ * to action, since Trubbish scans only when asked. A clean under way, or the last one until dismissed,
  * shows first. A scan under way is one line over the last scan's verdict, its map so far and its
  * log behind Details; the first scan, with nothing else to show, shows them open. */
 export function Summary(props: { store: PageStore; view: ViewResponse }) {
@@ -86,16 +87,21 @@ export function Summary(props: { store: PageStore; view: ViewResponse }) {
   const scanning = () => props.view.scanning_since !== null;
   const cleaning = () => props.store.state.cleaning;
   const cleaningRuns = () => cleaning() !== null && cleaning()!.finished_at === null;
+  /** Running with no scan yet and none under way: Trubbish scans only when asked, so the page
+   * asks for the first one. */
+  const firstRun = () => props.view.running && scan() === null && !scanning();
   return (
     <section class="t-summary" aria-label="Summary">
       <div class="t-heading">
         <h1>Trubbish</h1>
         <Show
-          when={props.view.running}
+          when={props.view.running && !firstRun()}
           fallback={
-            <Button variant="primary" onClick={() => props.store.start()} disabled={action()?.state === "running"}>
-              Start
-            </Button>
+            <Show when={!props.view.running}>
+              <Button variant="primary" onClick={() => props.store.start()} disabled={action()?.state === "running"}>
+                Start
+              </Button>
+            </Show>
           }
         >
           <Button
@@ -114,7 +120,15 @@ export function Summary(props: { store: PageStore; view: ViewResponse }) {
       </Show>
       <Show when={scan()} fallback={
           <Show when={!scanning()}>
-            <p class="t-quiet">No scan yet.</p>
+            <Show when={firstRun()} fallback={<p class="t-quiet">No scan yet.</p>}>
+              <div class="t-first-scan">
+                <p>Trubbish hasn't scanned this disk yet. It scans only when you ask, so nothing runs in the background.</p>
+                <Button variant="primary" onClick={() => props.store.scanNow()} disabled={action()?.state === "running"}>
+                  Scan now
+                </Button>
+                <p class="t-quiet">Or ask the agent in the chat to scan. A first scan takes a few minutes.</p>
+              </div>
+            </Show>
           </Show>
         }>
         <Verdict view={props.view} cleaning={cleaningRuns()} />

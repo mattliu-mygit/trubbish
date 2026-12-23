@@ -1,13 +1,15 @@
 //! `trubbish run`, Prompting Time's start command, and `scan-now`, which asks it to scan now.
 //!
-//! `trubbish run` holds `<state>/run.lock` and scans when it starts, each time `scan-now` writes
-//! `scan-now`, and once `scan_every_hours` (6 by default) have passed since the last scan started,
-//! one scan at a time: a request while a scan runs counts that scan. The schedule counts clock
-//! time, not the process's, so a Mac that slept past a scan's time scans within a minute of waking.
+//! `trubbish run` holds `<state>/run.lock` and scans each time `scan-now` writes `scan-now` (Scan
+//! now on the page, and the agent's `scan_now` tool), never as it starts, one scan at a time: a
+//! request while a scan runs counts that scan. With `scan_every_hours` set above 0 (0, off, by
+//! default) it also scans once that many hours have passed since the last scan started, or since
+//! it started. The schedule counts clock time, not the process's, so a Mac that slept past a
+//! scan's time scans within a minute of waking.
 //! A scan runs on a thread of its own, so SIGTERM ends `run` within a tick even mid-scan; the scan
 //! file is written whole or not at all, then its line in the history (`history.rs`). It also
-//! works through a clean `clean --expect` confirmed, on a thread of its own (`clean.rs`), and
-//! scans once it ends.
+//! works through a clean `clean --expect` confirmed, on a thread of its own (`clean.rs`), which
+//! then drops what it removed from the newest scan rather than scanning again.
 
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -64,9 +66,10 @@ pub fn run() -> Result<()> {
             .map_err(|error| format!("can't start the chat's thread: {error}"))?
     };
     println!("{} running, state in {}", Timestamp::now(), state.display());
-    let mut due = true;
+    // Nothing scans until Scan now, the agent, or the schedule asks.
+    let mut due = false;
     let mut scanning: Option<JoinHandle<()>> = None;
-    // When the last scan started, which the schedule counts from.
+    // When the last scan started, or `run` did, which the schedule counts from.
     let mut last_started = Timestamp::now();
     let mut checked = Instant::now();
     while !signals::stopping() {
@@ -130,8 +133,12 @@ pub fn run() -> Result<()> {
 }
 
 /// Whether a scan is due `every_hours` after the last one started at `last`: also when the clock
-/// is now before `last`, having been set back, rather than waiting for it to catch up.
+/// is now before `last`, having been set back, rather than waiting for it to catch up. Never when
+/// `every_hours` is 0, the schedule off.
 fn is_due(last: Timestamp, every_hours: u32, now: Timestamp) -> bool {
+    if every_hours == 0 {
+        return false;
+    }
     let since = now.as_second() - last.as_second();
     since < 0 || since >= i64::from(every_hours) * 60 * 60
 }
@@ -242,5 +249,18 @@ mod tests {
             6,
             Timestamp::from_second(last.as_second() - HOUR).unwrap()
         ));
+    }
+
+    #[test]
+    fn the_schedule_is_off_by_default_and_at_0() {
+        let last = Timestamp::from_second(1_800_000_000).unwrap();
+        let later = Timestamp::from_second(last.as_second() + 365 * 24 * HOUR).unwrap();
+        let earlier = Timestamp::from_second(last.as_second() - HOUR).unwrap();
+        let every = settings::Settings::default().scan_every_hours;
+        assert_eq!(every, 0);
+        assert!(!is_due(last, every, later));
+        assert!(!is_due(last, every, earlier));
+        // Turned on, it scans again.
+        assert!(is_due(last, 1, later));
     }
 }

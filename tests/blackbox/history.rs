@@ -136,6 +136,7 @@ fn a_scan_compares_with_yesterdays_and_prunes_what_is_older_than_30_days() {
 
     machine(&trubbish, 340 * GIB, 26 * GIB);
     let _running = trubbish.start();
+    trubbish.ok(&["scan-now"]);
     wait_for("the scan older than 30 days to go", || !too_old.exists());
     let scan = trubbish.json(&["view"])["scan"].clone();
     let yesterday_at = Timestamp::from_second(Timestamp::now().as_second() - DAY - HOUR).unwrap();
@@ -176,6 +177,7 @@ fn status_says_what_can_be_deleted_and_warns_below_the_threshold_until_free_spac
     let trubbish = Trubbish::new();
     machine(&trubbish, 41 * GIB, 8 * GIB);
     let _running = trubbish.start();
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || trubbish.scans().len() == 1);
     wait_for("the scan to end", || {
         !trubbish.state.join("scanning").exists()

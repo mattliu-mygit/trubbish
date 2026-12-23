@@ -142,8 +142,8 @@ fn filter_view(input: &Value) -> std::result::Result<Value, String> {
 }
 
 /// Without an item, each scan's free and used space and totals over the last 30 days; with one,
-/// what it would have freed in each scan kept. Reads every scan file for an item, about 120 at one
-/// every 6 hours: keep a series per item if that ever reads slowly.
+/// what it would have freed in each scan kept. Reads every scan file for an item, one per Scan now
+/// (or per run of the schedule, when it's on): keep a series per item if that ever reads slowly.
 fn history(input: &Value) -> std::result::Result<Value, String> {
     let state = state::dir()?;
     let Some(item) = input["item"].as_str() else {

@@ -155,6 +155,17 @@ ol {
   font-size: var(--s-size-lg);
 }
 
+/* Before the first scan: why nothing shows yet, and Scan now. */
+.t-first-scan {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-space-8);
+}
+
+.t-first-scan p {
+  margin: 0;
+}
+
 /* What can be deleted, large, over free space and when Trubbish scanned, with the 30-day chart
    beside them; a border sets the panel apart, not a fill. */
 .t-verdict {
@@ -268,6 +279,9 @@ ol {
 
 .t-items {
   display: grid;
+  /* The list's header may be narrower than its words, which give way; the column never grows
+     past the page for them. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-space-8);
 }
 
@@ -327,18 +341,45 @@ ol {
   gap: var(--s-space-8);
 }
 
-/* "5 selected · frees 156 GiB" takes what room is left and wraps in it, so Clean stays at the end
-   of the header's line. */
+/* The items' header stays one line however narrow the page, such as with the chat open: the
+   select-all box, the Show filter, "5 selected · frees 156 GiB", and Clean, which never wraps to a
+   line of its own. The words give way first, cut with an ellipsis, then the filter. */
+.t-items .pt-selectable {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.t-items .pt-selectable-head {
+  flex-wrap: nowrap;
+}
+
+.t-items .pt-selectable-head > .pt-button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .t-items .pt-selectable-summary {
   flex: 1 1 0;
   min-inline-size: 0;
+  overflow: hidden;
   text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* The items' header: the Show filter and, past 64 checked, why Clean is off. */
+/* The items' header: the Show filter, which narrows to its words' room before anything wraps. */
 .t-items .pt-selectable-toolbar {
-  flex-wrap: wrap;
+  flex: 0 1 auto;
+  min-inline-size: 0;
   gap: var(--s-space-12);
+}
+
+.t-items .pt-selectable-toolbar .pt-field-control {
+  min-inline-size: 0;
+}
+
+.t-items .pt-selectable-toolbar .pt-select-input {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 /* "Show [Can be deleted · 3]" on one line, as the header's other words are. */
@@ -346,6 +387,8 @@ ol {
   display: flex;
   align-items: center;
   gap: var(--s-space-8);
+  min-inline-size: 0;
+  white-space: nowrap;
 }
 
 /* A finished clean's summary: what it removed, then what became of each item, each failure on

@@ -44,8 +44,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Prompting Time's start command: holds the run lock, scans once, then scans whenever
-    /// `scan-now` asks, until SIGTERM, SIGINT, or SIGHUP.
+    /// Prompting Time's start command: holds the run lock and scans whenever `scan-now` asks (or
+    /// the schedule, off by default), never as it starts, until SIGTERM, SIGINT, or SIGHUP.
     Run,
     /// Prints Prompting Time's status format 2.
     Status,

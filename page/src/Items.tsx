@@ -115,19 +115,16 @@ export function Items(props: { store: PageStore; items: Item[]; home?: string })
     }
     return words.join(" · ");
   };
-  const toolbar = () => (
-    <>
-      <Select label="Show" value={view().value} options={options()} onChange={(event) => props.store.setItemView(event.currentTarget.value as View)} />
-      <Show when={count() > MAX_CLEAN}>
-        <span class="t-quiet">Select at most {MAX_CLEAN} items to clean at once.</span>
-      </Show>
-    </>
-  );
+  // The Show filter alone, so the list's header keeps Clean on its line however narrow.
+  const toolbar = () => <Select label="Show" value={view().value} options={options()} onChange={(event) => props.store.setItemView(event.currentTarget.value as View)} />;
   return (
     <section class="t-items" aria-label="Items">
       <p class="t-quiet" role="status">
         {status()}
       </p>
+      <Show when={count() > MAX_CLEAN}>
+        <p class="t-quiet">Select at most {MAX_CLEAN} items to clean at once.</p>
+      </Show>
       <Show when={shown().some((item) => item.id.startsWith("docker:"))}>
         <p class="t-quiet">
           Docker's items live in Docker's own disk image (OrbStack's or Docker Desktop's on a Mac): removing one frees space inside the image, and macOS gets it back only when the image shrinks.

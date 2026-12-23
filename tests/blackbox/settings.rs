@@ -9,17 +9,17 @@ fn settings_save_check_and_apply_to_the_next_scan() {
     let trubbish = Trubbish::new();
     assert_eq!(
         trubbish.json(&["get-settings"]),
-        json!({"smallest_mib": 100, "recent_hours": 24, "scan_every_hours": 6, "low_disk_gib": 50, "chat_level": "ask"})
+        json!({"smallest_mib": 100, "recent_hours": 24, "scan_every_hours": 0, "low_disk_gib": 50, "chat_level": "ask"})
     );
     let refused = trubbish.refused(&["save-settings", r#"{"smallest_mib": 2}"#]);
     assert!(refused.contains("smallest_mib"), "{refused}");
     assert_eq!(
         trubbish.json(&["save-settings", r#"{"smallest_mib": 16}"#]),
-        json!({"smallest_mib": 16, "recent_hours": 24, "scan_every_hours": 6, "low_disk_gib": 50, "chat_level": "ask"})
+        json!({"smallest_mib": 16, "recent_hours": 24, "scan_every_hours": 0, "low_disk_gib": 50, "chat_level": "ask"})
     );
     assert_eq!(
         trubbish.json(&["get-settings"]),
-        json!({"smallest_mib": 16, "recent_hours": 24, "scan_every_hours": 6, "low_disk_gib": 50, "chat_level": "ask"})
+        json!({"smallest_mib": 16, "recent_hours": 24, "scan_every_hours": 0, "low_disk_gib": 50, "chat_level": "ask"})
     );
 
     trubbish.disk(
@@ -27,6 +27,7 @@ fn settings_save_check_and_apply_to_the_next_scan() {
         json!([{"path": "~/small.bin", "kind": "file", "private": 20 * MIB, "blocks": 20 * MIB}]),
     );
     let _running = trubbish.start();
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || trubbish.scans().len() == 1);
     let scan: Value = trubbish.json(&["view"])["scan"].clone();
     assert_eq!(scan["smallest"], 16 * MIB);

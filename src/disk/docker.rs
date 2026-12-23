@@ -3,8 +3,8 @@
 //! take a fraction of a second.
 //!
 //! It asks only a Docker that already runs. On a Mac, Docker's daemon runs in a VM (OrbStack's or
-//! Docker Desktop's), and a scan every 6 hours must never be what starts one, nor depend on whether
-//! a `docker` command would. So before running `docker`, Trubbish finds the endpoint the CLI would
+//! Docker Desktop's), and a scan must never be what starts one, nor depend on whether a `docker`
+//! command would. So before running `docker`, Trubbish finds the endpoint the CLI would
 //! use, as the CLI does (`DOCKER_HOST`, `DOCKER_CONTEXT`, then the current context in
 //! `~/.docker`), reading files rather than running `docker context`, and sends `GET /_ping` to it:
 //! a socket nothing listens on refuses at once, which means Docker isn't running. Only when the

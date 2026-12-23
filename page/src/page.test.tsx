@@ -7,6 +7,7 @@ import { localTime, shortTime } from "./format";
 import { mapTiles } from "./DiskMap";
 import { historyView } from "./History";
 import { renderWithFakeHost } from "./test/host";
+import appCss from "./app.css?raw";
 
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
  * `held`, counting its calls and keeping the arguments of each keep, unkeep, clean, and put-back. */
@@ -98,6 +99,21 @@ describe("the summary", () => {
     await within(container).findByText("No scan yet.");
     fireEvent.click(within(container).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(host.calls.some((call) => call.type === "start")).toBe(true));
+  });
+
+  it("before the first scan, asks for one with Scan now, since Trubbish doesn't scan as it starts", async () => {
+    const { fake, actions } = trubbish(viewOf(null));
+    const { container } = renderWithFakeHost({ actions });
+    const summary = await within(container).findByRole("region", { name: "Summary" });
+    await within(summary).findByText(/^Trubbish hasn't scanned this disk yet\. It scans only when you ask/);
+    expect(within(summary).getByText(/^Or ask the agent in the chat to scan\./)).toBeInTheDocument();
+    expect(within(summary).queryByText("No scan yet.")).toBeNull();
+    // One Scan now, the page's call to action, not a second in the heading.
+    const buttons = within(summary).getAllByRole("button", { name: "Scan now" });
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAttribute("data-variant", "primary");
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(fake.scans).toBe(1));
   });
 
   it("Scan now asks Trubbish to scan, and while a scan runs reads Scanning…, off, and says why", async () => {
@@ -429,6 +445,23 @@ describe("the items", () => {
     expect(within(region(container)).getByRole("checkbox", { name: "Docker volume aaaa" })).not.toBeChecked();
   });
 
+  it("keeps Clean on one header line with the Show filter and the selection's words, which give way first", async () => {
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    check(container, "/home/me/repos/app/target");
+    const clean = await within(region(container)).findByRole("button", { name: "Clean 1 item" });
+    const head = clean.parentElement!;
+    // The header holds only the select-all box, the filter, the words, and Clean, in that order.
+    expect([...head.children].map((child) => child.className)).toEqual(["pt-selectable-check", "pt-selectable-toolbar", "pt-selectable-summary", "pt-button"]);
+    expect(within(head).getByLabelText("Show")).toBeInTheDocument();
+    // The header doesn't wrap, Clean doesn't shrink, and the words cut with an ellipsis.
+    const rule = (selector: string) => new RegExp(`${selector.replace(/[.>]/g, "\\$&")} \\{[^}]*`).exec(appCss)?.[0] ?? "";
+    expect(rule(".t-items .pt-selectable-head")).toContain("flex-wrap: nowrap");
+    expect(rule(".t-items .pt-selectable-head > .pt-button")).toContain("flex: none");
+    expect(rule(".t-items .pt-selectable-summary")).toContain("text-overflow: ellipsis");
+  });
+
   it("totals the selection with an item inside another counted once", async () => {
     const nested = [
       item("/home/me/repos/wt", { kind: "git-worktree", private: 10 * GIB, temporary: false, verdict: { is: "check_first" } }),
@@ -510,6 +543,8 @@ describe("the items", () => {
     host.send({ type: "changed", files: ["clean/progress.json"] });
     const summary = await within(top).findByText("Deleted 150 GiB · Freed 149 GiB");
     expect(summary.parentElement?.textContent).toContain("1 deleted · 1 not cleaned, still selected");
+    // Trubbish took what went out of the last scan rather than scanning again.
+    expect(summary.parentElement?.textContent).toContain("What went has left the lists; other sizes are from the last scan, until Scan now.");
     expect(titles(container).some((row) => row.startsWith("~/repos/app/target"))).toBe(false);
     await waitFor(() => expect(selection(container)).toBe("1 selected · frees 20.0 GiB"));
     fireEvent.click(within(top).getByRole("button", { name: "Dismiss" }));

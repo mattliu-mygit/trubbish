@@ -1,5 +1,6 @@
-//! `run`, `scan-now`, `view`, and `status`: a scan when Trubbish starts and on Scan now, the newest
-//! scan for the page, and the words on Trubbish's row. The schedule's timing is `run.rs`'s unit test.
+//! `run`, `scan-now`, `view`, and `status`: a scan on Scan now, never as Trubbish starts, the
+//! newest scan for the page, and the words on Trubbish's row. The schedule's timing, off by
+//! default, is `run.rs`'s unit test.
 
 use std::time::Duration;
 
@@ -40,7 +41,7 @@ fn outline(node: &Value) -> Vec<String> {
 }
 
 #[test]
-fn run_scans_when_it_starts_and_view_shows_the_largest_items() {
+fn run_scans_only_on_scan_now_and_view_shows_the_largest_items() {
     let trubbish = Trubbish::new();
     trubbish.disk(
         358 * GIB,
@@ -63,6 +64,21 @@ fn run_scans_when_it_starts_and_view_shows_the_largest_items() {
     assert_eq!(view["running"], false);
 
     let _running = trubbish.start();
+    // Starting doesn't scan: the loop has looked several times, and there is no scan.
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(trubbish.scans().is_empty(), "{:?}", trubbish.scans());
+    assert!(!trubbish.state.join("scanning").exists());
+    let view = trubbish.json(&["view"]);
+    assert_eq!(view["running"], true);
+    assert_eq!(view["scan"], Value::Null);
+    assert!(
+        trubbish
+            .checked_status()
+            .to_string()
+            .contains("358 GiB free · no scan yet")
+    );
+
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || trubbish.scans().len() == 1);
     let view = trubbish.json(&["view"]);
     assert_eq!(view["running"], true);
@@ -107,6 +123,7 @@ fn status_says_how_much_is_free_and_that_a_scan_runs() {
 
     trubbish.disk(358 * GIB, json!([]));
     let _running = trubbish.start();
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || trubbish.scans().len() == 1);
     wait_for("the scan to end", || {
         !trubbish.state.join("scanning").exists()
@@ -143,6 +160,7 @@ fn scan_progress_says_what_a_running_scan_has_counted_so_far() {
     let gate = trubbish.root.join("scan-gate");
     std::fs::create_dir_all(&gate).unwrap();
     let _running = trubbish.start_with(&[("TRUBBISH_TEST_SCAN_GATE", &gate)]);
+    trubbish.ok(&["scan-now"]);
     // The scan waits at the gate once it has walked the home folder.
     let mut progress = Value::Null;
     wait_for("the home folder's progress", || {
@@ -214,6 +232,7 @@ fn scan_now_scans_again_and_view_shows_the_newer_scan() {
             .contains("Trubbish isn't running")
     );
     let _running = trubbish.start();
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || trubbish.scans().len() == 1);
     let first = trubbish.json(&["view"])["scan"]["started_at"].clone();
 
@@ -254,6 +273,7 @@ fn a_root_that_is_missing_is_reported_and_the_rest_still_scans() {
     )
     .unwrap();
     let _running = trubbish.start();
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || trubbish.scans().len() == 1);
     let scan = trubbish.json(&["view"])["scan"].clone();
     assert_eq!(scan["roots"].as_array().unwrap().len(), 1);

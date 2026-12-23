@@ -843,7 +843,7 @@ pub fn take(state: &Path) -> bool {
 }
 
 /// For `trubbish run`'s clean thread: runs the request `take` took, writing its progress, then
-/// asks for a scan, so the page's lists catch up.
+/// takes what it removed out of the newest scan, so the page's lists catch up without a scan.
 pub fn work(state: &Path, home: &Path) {
     let folder = state.join(FOLDER);
     let running = folder.join(RUNNING);
@@ -898,15 +898,52 @@ pub fn work(state: &Path, home: &Path) {
         }
         cleaning.problem = Some(problem);
     }
+    // The lists catch up before the summary shows: what went leaves the newest scan.
+    if let Err(error) = drop_from_newest_scan(state, &cleaning) {
+        eprintln!(
+            "{} can't take what the clean removed out of the newest scan: {error}",
+            Timestamp::now()
+        );
+    }
     cleaning.finished_at = Some(Timestamp::now().to_string());
     write_progress(state, &cleaning);
     let _ = fs::remove_file(&running);
     let _ = fs::remove_file(folder.join(STOP));
-    let _ = state::write_atomic(
-        &state.join(state::SCAN_NOW),
-        &format!("{}\n", Timestamp::now()),
+    println!(
+        "{} {}; other sizes are from the last scan",
+        Timestamp::now(),
+        summary(&cleaning)
     );
-    println!("{} {}", Timestamp::now(), summary(&cleaning));
+}
+
+/// Takes the items the clean deleted, moved to the Trash, or had held out of the newest scan, and
+/// their sizes out of its tree and totals, rewriting that scan's file rather than scanning again
+/// (`scan::drop_removed`). The free space becomes the volume's after the clean.
+fn drop_from_newest_scan(state: &Path, cleaning: &Cleaning) -> Result<()> {
+    let removed: Vec<&str> = cleaning
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.state,
+                CleaningState::Deleted | CleaningState::Trashed | CleaningState::Held
+            )
+        })
+        .map(|item| item.id.as_str())
+        .collect();
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let Some((file, mut newest)) = scan::newest_file(state)? else {
+        return Ok(());
+    };
+    scan::drop_removed(&mut newest, &removed);
+    if let Some(free) = cleaning.free_after {
+        newest.space.free = free;
+    }
+    let text = serde_json::to_string(&newest).expect("a scan is JSON");
+    state::write_atomic(&file, &text)
+        .map_err(|error| format!("can't write {}: {error}", file.display()))
 }
 
 /// What a finished clean did, for the log: such as `cleaned 3 of 4 items: deleted 18.0 GiB;

@@ -47,6 +47,7 @@ fn scanned(trubbish: &Trubbish, gated: bool) -> Running {
     } else {
         trubbish.start()
     };
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || !trubbish.scans().is_empty());
     wait_for("the scan to end", || {
         !trubbish.state.join("scanning").exists()
@@ -145,6 +146,7 @@ fn only_the_confirmed_items_go_and_check_first_goes_to_the_trash() {
         trubbish.path("~/b/node_modules"),
     );
     let sessions_id = sessions.display().to_string();
+    let before = trubbish.json(&["view"]);
 
     let text = confirm(&trubbish, &[&a, &sessions_id]);
     assert!(
@@ -176,10 +178,56 @@ fn only_the_confirmed_items_go_and_check_first_goes_to_the_trash() {
     assert!(trubbish.home.join("b/node_modules/pkg/index.js").exists());
     assert!(!sessions.exists());
     assert!(trash_files(&trubbish).join("01/chat.jsonl").exists());
-    // A scan follows, so the page's lists catch up.
-    wait_for("the scan after the clean", || {
-        trubbish.log().matches("scanned into").count() >= 2
+    // No scan follows: the newest scan drops what went, in place, and the rest stays as scanned.
+    let after = trubbish.json(&["view"]);
+    assert_eq!(trubbish.scans().len(), 1);
+    assert_eq!(after["scan"]["started_at"], before["scan"]["started_at"]);
+    let ids = |view: &Value| -> Vec<String> {
+        view["scan"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(ids(&before).contains(&a) && ids(&before).contains(&sessions_id));
+    let left = ids(&after);
+    assert!(
+        !left.contains(&a) && !left.contains(&sessions_id),
+        "{left:?}"
+    );
+    assert!(left.contains(&b), "{left:?}");
+    assert_eq!(
+        before["totals"]["can_be_deleted"].as_u64().unwrap()
+            - after["totals"]["can_be_deleted"].as_u64().unwrap(),
+        2 * GIB
+    );
+    assert_eq!(
+        before["totals"]["check_first"].as_u64().unwrap()
+            - after["totals"]["check_first"].as_u64().unwrap(),
+        GIB
+    );
+    let home = &after["scan"]["roots"][0];
+    let child = |node: &Value, name: &str| -> Option<Value> {
+        node["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|child| child["name"] == name)
+            .cloned()
+    };
+    let project_a = child(home, "a").expect("~/a stays");
+    assert_eq!(child(&project_a, "node_modules"), None);
+    assert_eq!(
+        home["private"].as_u64().unwrap(),
+        before["scan"]["roots"][0]["private"].as_u64().unwrap() - 3 * GIB
+    );
+    wait_for("the clean's summary in the log", || {
+        trubbish
+            .log()
+            .contains("other sizes are from the last scan")
     });
+    assert_eq!(trubbish.log().matches("scanned into").count(), 1);
 }
 
 #[test]
@@ -611,6 +659,7 @@ fn a_git_that_cant_read_the_worktree_fails_it_and_removes_nothing() {
     fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", programs.display()));
     let _running = trubbish.start_with(&[("PATH", Path::new(&path))]);
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || !trubbish.scans().is_empty());
     wait_for("the scan to end", || {
         !trubbish.state.join("scanning").exists()
@@ -805,6 +854,7 @@ fn cargo_clean_runs_without_a_compiler_wrapper() {
         ("RUSTC_WRAPPER", sccache),
         ("RUSTC_WORKSPACE_WRAPPER", sccache),
     ]);
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || !trubbish.scans().is_empty());
     wait_for("the scan to end", || {
         !trubbish.state.join("scanning").exists()
@@ -1144,6 +1194,16 @@ fn on_the_helper_a_confirmed_clean_run_again_is_refused() {
     trubbish.prompting_time_confirms(&back, &back_fingerprint);
     trubbish.ok(&["put-back", &held_id, "--expect", &back_fingerprint]);
     trubbish.ok(&["clean-dismiss"]);
+    // The clean took the item out of the newest scan; a scan finds it back.
+    trubbish.ok(&["scan-now"]);
+    wait_for("the scan to find it back", || {
+        !trubbish.state.join("scanning").exists()
+            && trubbish.json(&["view"])["scan"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == month.as_str())
+    });
 
     trubbish.ok(&expect_args(&[&month], &fingerprint));
     let cleaning = finished(&trubbish);

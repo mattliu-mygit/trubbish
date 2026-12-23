@@ -22,11 +22,11 @@
     },
     "scan_every_hours": {
       "title": "Scan every (hours)",
-      "description": "How long after a scan starts Trubbish scans again, counted in clock time, so a Mac that slept through it scans soon after it wakes. Trubbish also scans when it starts and when you choose Scan now. From 1 to 168 hours (a week).",
+      "description": "0, the default, is off: Trubbish scans only when you choose Scan now or ask its agent to, never on its own or as it starts. Above 0, how long after a scan starts, or Trubbish does, it scans again, counted in clock time, so a Mac that slept through it scans soon after it wakes. From 0 to 168 hours (a week).",
       "type": "integer",
-      "minimum": 1,
+      "minimum": 0,
       "maximum": 168,
-      "default": 6
+      "default": 0
     },
     "low_disk_gib": {
       "title": "Warn below (GiB free)",

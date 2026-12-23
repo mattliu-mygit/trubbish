@@ -26,7 +26,8 @@ pub struct Settings {
     pub smallest: u64,
     /// What was written to within this many hours is in use (`checks.rs`).
     pub recent_hours: u32,
-    /// How long after a scan starts `trubbish run` scans again (`run.rs`).
+    /// How long after a scan starts `trubbish run` scans again; 0, the default, is never
+    /// (`run.rs`).
     pub scan_every_hours: u32,
     /// Below this many free bytes, `status` adds Disk almost full (`status.rs`).
     pub low_disk: u64,
@@ -258,19 +259,25 @@ mod tests {
             Settings {
                 smallest: 100 << 20,
                 recent_hours: 48,
-                scan_every_hours: 6,
+                scan_every_hours: 0,
                 low_disk: 50 << 30,
                 chat_level: Level::Ask,
             }
         );
         assert_eq!(
             read(state).unwrap(),
-            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 6, "low_disk_gib": 50, "chat_level": "ask"})
+            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 0, "low_disk_gib": 50, "chat_level": "ask"})
         );
 
         let saved = save(state, r#"{"recent_hours": 12.0}"#).unwrap();
         assert_eq!(saved["recent_hours"], 12);
         assert_eq!(load(state).unwrap().recent_hours, 12);
+
+        // The schedule, off by default, turns on and off again.
+        save(state, r#"{"scan_every_hours": 6}"#).unwrap();
+        assert_eq!(load(state).unwrap().scan_every_hours, 6);
+        save(state, r#"{"scan_every_hours": 0}"#).unwrap();
+        assert_eq!(load(state).unwrap().scan_every_hours, 0);
 
         let refused = save(state, r#"{"recent_hours": 12.5}"#).unwrap_err();
         assert!(refused.contains("recent_hours"), "{refused}");

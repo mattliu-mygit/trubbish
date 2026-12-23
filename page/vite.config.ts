@@ -15,6 +15,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
+    // The page's own CSS, which a test reads as text to check the rules layout depends on; jsdom
+    // lays nothing out.
+    css: { include: [/app\.css/] },
     // The package's compiled components import Solid; inlining them gives tests one Solid.
     server: { deps: { inline: ["solid-ditto"] } },
   },

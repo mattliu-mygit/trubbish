@@ -637,10 +637,98 @@ pub fn read(path: &Path) -> Result<Scan> {
 /// a scan an older Trubbish wrote in another shape, is passed over for the one before it, so one
 /// unreadable file never hides every scan.
 pub fn newest(state: &Path) -> Result<Option<Scan>> {
+    Ok(newest_file(state)?.map(|(_, scan)| scan))
+}
+
+/// `newest`, with the file it's in.
+pub fn newest_file(state: &Path) -> Result<Option<(PathBuf, Scan)>> {
     Ok(files(state)?
-        .iter()
+        .into_iter()
         .rev()
-        .find_map(|(_, path)| read(path).ok()))
+        .find_map(|(_, path)| read(&path).ok().map(|scan| (path, scan))))
+}
+
+/// Takes the items a clean removed, by ID, out of `scan` without scanning again: each item, the
+/// items inside it, and its folder in the tree go, and its sizes come off each folder and item
+/// that held it, so the totals (`history::totals`) drop by what it held. Nothing else is measured
+/// or checked again. An item the tree doesn't list on its own, deeper than the scan lists, comes
+/// off its innermost listed folder by its own sizes.
+pub fn drop_removed(scan: &mut Scan, removed: &[&str]) {
+    for &id in removed {
+        let Some(at) = scan.items.iter().position(|item| item.id == id) else {
+            continue;
+        };
+        let item = scan.items.remove(at);
+        if !id.starts_with('/') {
+            // Docker's items hold no path, and nothing holds them.
+            continue;
+        }
+        let path = Path::new(id);
+        let (private, blocks, files) = scan
+            .roots
+            .iter_mut()
+            .find_map(|root| take_node(root, path))
+            .unwrap_or((item.private, item.blocks, 0));
+        scan.items
+            .retain(|inner| !Path::new(&inner.id).starts_with(path));
+        for outer in &mut scan.items {
+            if outer.id.starts_with('/') && path.starts_with(&outer.id) {
+                outer.private = outer.private.saturating_sub(private);
+                outer.blocks = outer.blocks.saturating_sub(blocks);
+            }
+        }
+        for root in &mut scan.roots {
+            if let Ok(rest) = path.strip_prefix(&root.name)
+                && !rest.as_os_str().is_empty()
+            {
+                shrink(root, rest, (private, blocks, files));
+            }
+        }
+    }
+    scan.items.sort_by(|a, b| {
+        (b.private, b.blocks)
+            .cmp(&(a.private, a.blocks))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Removes the node at `path` beneath `root`, returning its private, block, and file counts; None
+/// when the tree doesn't list it on its own, or it is the root.
+fn take_node(root: &mut Node, path: &Path) -> Option<(u64, u64, u64)> {
+    let rest = path.strip_prefix(&root.name).ok()?;
+    let names: Vec<String> = rest
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let (last, folders) = names.split_last()?;
+    let mut node = root;
+    for name in folders {
+        node = node.children.iter_mut().find(|child| &child.name == name)?;
+    }
+    let at = node.children.iter().position(|child| &child.name == last)?;
+    let gone = node.children.remove(at);
+    Some((gone.private, gone.blocks, gone.files))
+}
+
+/// Takes `sizes` off `node` and each listed folder beneath it on the way to `path`, which the tree
+/// no longer lists, keeping each one's children largest first.
+fn shrink(node: &mut Node, path: &Path, sizes: (u64, u64, u64)) {
+    let (private, blocks, files) = sizes;
+    node.private = node.private.saturating_sub(private);
+    node.blocks = node.blocks.saturating_sub(blocks);
+    node.files = node.files.saturating_sub(files);
+    let Some(name) = path.components().next() else {
+        return;
+    };
+    let name = name.as_os_str().to_string_lossy();
+    if let Some(child) = node.children.iter_mut().find(|child| child.name == name) {
+        shrink(child, path.strip_prefix(&*name).unwrap_or(path), sizes);
+    }
+    node.children.sort_by(|a, b| {
+        (b.private, b.blocks)
+            .cmp(&(a.private, a.blocks))
+            .then_with(|| a.name.cmp(&b.name))
+    });
 }
 
 /// The newest scan, its verdicts judged again with the Keep list as it is now, so `keep` and
@@ -846,6 +934,89 @@ mod tests {
         );
         assert!(scan.items[1].temporary);
         assert!(!scan.items[0].temporary);
+    }
+
+    /// After a clean, a removed item, the items in it, and its folder leave the scan, and its
+    /// sizes come off the folders and items that held it; Docker's item goes on its own.
+    #[test]
+    fn dropping_removed_items_takes_their_sizes_off_what_held_them() {
+        let old = Timestamp::now().as_second() - 9 * 86_400;
+        let disk = Fake::from_json(
+            &json!({
+                "space": {"total": 1000 * MIB, "free": 400 * MIB},
+                "entries": [
+                    folder("/home"),
+                    folder("/home/wt"),
+                    {"path": "/home/wt/.git", "kind": "file", "private": 100, "blocks": 4096},
+                    {"path": "/home/wt/Cargo.toml", "kind": "file", "private": 100, "blocks": 4096, "mtime": old},
+                    {"path": "/home/wt/data", "kind": "file", "private": 150 * MIB, "blocks": 150 * MIB, "mtime": old},
+                    folder("/home/wt/target"),
+                    {"path": "/home/wt/target/a", "kind": "file", "private": 300 * MIB, "blocks": 300 * MIB, "mtime": old},
+                    folder("/home/app"),
+                    {"path": "/home/app/Cargo.toml", "kind": "file", "private": 100, "blocks": 4096, "mtime": old},
+                    folder("/home/app/target"),
+                    {"path": "/home/app/target/a", "kind": "file", "private": 200 * MIB, "blocks": 200 * MIB, "mtime": old},
+                ],
+                "git": {"/home/wt": {}},
+                "docker": {"volumes": [{"name": "a".repeat(64), "size": 200 * MIB}]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut scan = scan(&disk, &[PathBuf::from("/home")], 100 * MIB);
+        let ids = |scan: &Scan| -> Vec<String> {
+            scan.items.iter().map(|item| item.id.clone()).collect()
+        };
+        let volume = format!("docker:volume:{}", "a".repeat(64));
+        assert_eq!(
+            ids(&scan),
+            [
+                "/home/wt",
+                "/home/wt/target",
+                "/home/app/target",
+                volume.as_str()
+            ]
+        );
+        let before = crate::history::totals(&scan.items);
+
+        drop_removed(&mut scan, &["/home/wt/target", volume.as_str()]);
+        // Still largest first, the worktree now after the other target/.
+        assert_eq!(ids(&scan), ["/home/app/target", "/home/wt"]);
+        assert_eq!(
+            outline(&scan.roots[0]),
+            [
+                "/home 350/350",
+                "  app 200/200",
+                "    target 200/200",
+                "      a 200/200",
+                "  wt 150/150",
+                "    data 150/150",
+            ]
+        );
+        assert_eq!(scan.roots[0].files, 5);
+        // The worktree holds what it held less its target/.
+        assert_eq!(scan.items[1].private / MIB, 150);
+        let after = crate::history::totals(&scan.items);
+        assert_eq!(
+            before.can_be_deleted - after.can_be_deleted,
+            500 * MIB,
+            "the target/ and the volume"
+        );
+        assert_eq!(after.check_first, before.check_first);
+
+        // An ID that isn't an item changes nothing; the worktree goes with what's in it.
+        drop_removed(&mut scan, &["/home/app"]);
+        drop_removed(&mut scan, &["/home/wt"]);
+        assert_eq!(ids(&scan), ["/home/app/target"]);
+        assert_eq!(
+            outline(&scan.roots[0]),
+            [
+                "/home 200/200",
+                "  app 200/200",
+                "    target 200/200",
+                "      a 200/200"
+            ]
+        );
     }
 
     #[test]

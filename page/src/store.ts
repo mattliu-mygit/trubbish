@@ -407,7 +407,7 @@ export function createPageStore(link: HostLink) {
     reload: () => read(),
     /** Asks the running Trubbish to scan now; the new scan shows once its file is written. */
     scanNow: () => act("Asking Trubbish to scan…", () => host.call("scan-now")),
-    /** Asks Prompting Time to start Trubbish, which scans as it starts. */
+    /** Asks Prompting Time to start Trubbish, which waits for Scan now before it scans. */
     start: () => act("Starting Trubbish…", () => host.start()),
     /** Tells Prompting Time the page listens; it then sends the theme. */
     ready: () => {

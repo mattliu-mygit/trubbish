@@ -40,7 +40,9 @@ rewrites it, and `cargo test` fails while it is stale.
   folder, only for a request Prompting Time showed and Matt confirmed, once; a scan there walks
   `/data` and `/tmp`, and a clean takes only folders, not Docker's items.
 - `src/clean.rs`: `clean --print`/`--expect`, the only code that makes a `Confirmed`; the clean
-  `trubbish run` works through, its progress file, `clean-stop`, and the end summary.
+  `trubbish run` works through, its progress file, `clean-stop`, and the end summary. A finished
+  clean takes what it removed out of the newest scan's file (`scan::drop_removed`) instead of
+  scanning again.
 - `src/held.rs`: `held`, what Prompting Time's storage helper holds for Trubbish, and `put-back
   --print`/`--expect`, which moves one back once Matt confirms a request naming its held ID.
 - `src/kinds.rs`: `KINDS`, the one reviewed table of what Trubbish recognizes, its checks, how it
@@ -60,7 +62,8 @@ rewrites it, and `cargo test` fails while it is stale.
   (the chat's chosen AI, model, and effort at `chat_level`, Trubbish's tools, the read-only commands, eevee-chat's deny
   list over the whole state folder), the host `trubbish run` runs on a thread, and the chat
   actions, `chat-choices` and `chat-choose` among them. `src/tools.rs`: the agent's tools, served by `trubbish mcp`; there is no delete tool.
-- `src/run.rs`: the start command, its schedule, and `scan-now`; `src/status.rs`: status format 2
+- `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
+  default), and `scan-now`; `src/status.rs`: status format 2
   with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
 - `tests/blackbox/`: the real binary against a throwaway `XDG_STATE_HOME` and `HOME`, and with
   `Trubbish::on_helper` a stand-in for the storage helper (`fake_helper.rs`); the chat

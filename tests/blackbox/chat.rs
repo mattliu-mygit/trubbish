@@ -51,6 +51,7 @@ fn scanned() -> (Trubbish, Running) {
     );
     let path = stand_ins(&trubbish);
     let running = trubbish.start_with(&[("PATH", Path::new(&path))]);
+    trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || !trubbish.scans().is_empty());
     wait_for("the scan to end", || {
         !trubbish.state.join("scanning").exists()

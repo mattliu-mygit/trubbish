@@ -123,10 +123,11 @@ impl Trubbish {
         fs::write(file, text).unwrap();
     }
 
-    /// Starts `trubbish run`, waits for its first scan to end, its history line written, stops
-    /// it, and returns `view`'s scan.
+    /// Starts `trubbish run`, asks it to scan (it doesn't as it starts), waits for the scan to
+    /// end, its history line written, stops it, and returns `view`'s scan.
     pub fn scan_once(&self) -> Value {
         let running = self.start();
+        self.ok(&["scan-now"]);
         wait_for("the first scan", || !self.scans().is_empty());
         // `scanning` goes once the scan file and its history line are written.
         wait_for("the scan to end", || !self.state.join("scanning").exists());
