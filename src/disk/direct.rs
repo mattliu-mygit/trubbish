@@ -764,6 +764,11 @@ mod tests {
             assert!(status.success(), "cp -c needs APFS");
         }
         fs::write(root.join("plain"), &data).unwrap();
+        // APFS counts a file's private size once its blocks are allocated, which a write leaves
+        // for later: synced, the plain file's private size is its blocks, not sometimes 0.
+        for name in ["original", "plain"] {
+            fs::File::open(root.join(name)).unwrap().sync_all().unwrap();
+        }
 
         let found = walk(&root);
         let clones: Vec<&Entry> = ["original", "clone-1", "clone-2"]
