@@ -685,50 +685,88 @@ fn move_to_trash(
         trash.join("files")
     };
     let into = open_dir(&files)?;
-    let base = OsStr::from_bytes(name.to_bytes())
-        .to_string_lossy()
-        .into_owned();
-    let mut chosen = None;
-    for n in 1..1000 {
-        let candidate = if n == 1 {
-            base.clone()
-        } else {
-            format!("{base} {n}")
-        };
-        let c = CString::new(candidate.clone()).map_err(|_| "a name holds a NUL")?;
-        if matches!(stat_at(&into, &c), Err(error) if error.kind() == io::ErrorKind::NotFound) {
-            chosen = Some((candidate, c));
-            break;
+    // The freedesktop.org Trash keeps where each entry came from and when beside it, in
+    // `info/<name>.trashinfo`.
+    let info = (!cfg!(target_os = "macos")).then(|| trash.join("info"));
+    let (chosen, info) = trash_name(&into, info.as_deref(), name.to_bytes())?;
+    let moved = (|| {
+        if let Some((note, _)) = &info {
+            let mut note = note;
+            let when = jiff::Timestamp::now()
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%dT%H:%M:%S")
+                .to_string();
+            write!(
+                note,
+                "[Trash Info]\nPath={}\nDeletionDate={when}\n",
+                percent_encode(path)
+            )
+            .map_err(|error| format!("can't write the Trash's note of it: {error}"))?;
+        }
+        let now = stat_at(parent, name).map_err(|error| format!("can't read it: {error}"))?;
+        if identity(&now) != identity(found) {
+            return Err("it changed just before the move, so Trubbish leaves it".to_owned());
+        }
+        rename_new(parent, name, &into, &chosen)
+            .map_err(|error| format!("can't move it to the Trash: {error}"))
+    })();
+    if let Err(error) = moved {
+        if let Some((_, note)) = &info {
+            let _ = fs::remove_file(note);
+        }
+        return Err(error);
+    }
+    Ok(files.join(OsStr::from_bytes(chosen.to_bytes())))
+}
+
+/// The longest name an entry in a folder may have, in bytes.
+const NAME_MAX: usize = 255;
+
+/// A name for an entry moving into the Trash folder `into`, from its own name `base`: `base`,
+/// else `base 2`, `base 3`, …, cut short so the name fits. With `info`, the freedesktop.org
+/// Trash's `info` folder, the name must also have no `<name>.trashinfo` there, which this creates
+/// (`create_new`, so a leftover one is skipped, not replaced) and returns open with its path.
+fn trash_name(
+    into: &Fd,
+    info: Option<&Path>,
+    base: &[u8],
+) -> Result<(CString, Option<(fs::File, PathBuf)>)> {
+    const INFO: &str = ".trashinfo";
+    let room = NAME_MAX - " 999".len() - if info.is_some() { INFO.len() } else { 0 };
+    let mut cut = base.len().min(room);
+    // Cut at a character's start, for a name that is UTF-8.
+    if let Ok(text) = std::str::from_utf8(base) {
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
         }
     }
-    let (chosen, chosen_c) = chosen.ok_or("the Trash holds 999 items of this name")?;
-    if !cfg!(target_os = "macos") {
-        // The freedesktop.org Trash: where it came from and when, beside it.
-        let info = trash.join("info").join(format!("{chosen}.trashinfo"));
-        let mut file = fs::OpenOptions::new()
+    let base = &base[..cut];
+    for n in 1..1000 {
+        let mut candidate = base.to_vec();
+        if n > 1 {
+            candidate.extend(format!(" {n}").bytes());
+        }
+        let c = CString::new(candidate).map_err(|_| "a name holds a NUL")?;
+        match stat_at(into, &c) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => continue,
+            Err(error) => return Err(format!("can't read the Trash: {error}")),
+        }
+        let Some(info) = info else {
+            return Ok((c, None));
+        };
+        let note = info.join(OsStr::from_bytes(&[c.to_bytes(), INFO.as_bytes()].concat()));
+        match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&info)
-            .map_err(|error| format!("can't write {}: {error}", info.display()))?;
-        let when = jiff::Timestamp::now()
-            .to_zoned_datetime(jiff::tz::TimeZone::system())
-            .strftime("%Y-%m-%dT%H:%M:%S")
-            .to_string();
-        write!(
-            file,
-            "[Trash Info]\nPath={}\nDeletionDate={when}\n",
-            percent_encode(path)
-        )
-        .map_err(|error| format!("can't write {}: {error}", info.display()))?;
+            .open(&note)
+        {
+            Ok(file) => return Ok((c, Some((file, note)))),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("can't write {}: {error}", note.display())),
+        }
     }
-    if identity(&stat_at(parent, name).map_err(|error| format!("can't read it: {error}"))?)
-        != identity(found)
-    {
-        return Err("it changed just before the move, so Trubbish leaves it".into());
-    }
-    rename_new(parent, name, &into, &chosen_c)
-        .map_err(|error| format!("can't move it to the Trash: {error}"))?;
-    Ok(files.join(chosen))
+    Err("the Trash holds 999 items of this name".into())
 }
 
 fn percent_encode(path: &Path) -> String {
@@ -1344,6 +1382,37 @@ mod tests {
         }
         rm_item(&item).unwrap();
         assert!(!item.exists());
+    }
+
+    #[test]
+    fn a_trash_name_is_free_in_files_and_info_and_fits_beside_its_trashinfo() {
+        let folder = tempfile::tempdir().unwrap();
+        let trash = fs::canonicalize(folder.path()).unwrap();
+        fs::create_dir_all(trash.join("files")).unwrap();
+        fs::create_dir_all(trash.join("info")).unwrap();
+        let files = open_dir(&trash.join("files")).unwrap();
+        let info = trash.join("info");
+        // A leftover note with nothing beside it in files/ isn't replaced: the next name is taken.
+        fs::write(info.join("app.trashinfo"), "left over").unwrap();
+        let (name, note) = trash_name(&files, Some(&info), b"app").unwrap();
+        assert_eq!(name.to_bytes(), b"app 2");
+        assert_eq!(note.unwrap().1, info.join("app 2.trashinfo"));
+        assert_eq!(
+            fs::read_to_string(info.join("app.trashinfo")).unwrap(),
+            "left over"
+        );
+        // A name of 249 bytes, as Claude Code names a project by its whole path, is cut so its
+        // note's name fits in 255 bytes.
+        let long = format!("-home-me-{}", "a".repeat(240));
+        let (name, note) = trash_name(&files, Some(&info), long.as_bytes()).unwrap();
+        assert!(name.to_bytes().len() + ".trashinfo".len() <= NAME_MAX);
+        assert!(long.as_bytes().starts_with(name.to_bytes()));
+        assert!(note.unwrap().1.exists());
+        // In the macOS Trash, only files/ counts.
+        fs::create_dir(trash.join("files/app")).unwrap();
+        let (name, note) = trash_name(&files, None, b"app").unwrap();
+        assert_eq!(name.to_bytes(), b"app 2");
+        assert!(note.is_none());
     }
 
     #[test]

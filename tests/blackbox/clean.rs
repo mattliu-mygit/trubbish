@@ -529,3 +529,59 @@ fn a_git_that_cant_read_the_worktree_fails_it_and_removes_nothing() {
         assert_eq!(fs::read_dir(day.unwrap().path()).unwrap().count(), 0);
     }
 }
+
+/// A Claude Code project folder `~/.claude/projects/<name>`, old enough to offer.
+#[cfg(target_os = "linux")]
+fn claude_project(trubbish: &Trubbish, name: &str) -> (String, Vec<Value>) {
+    let folder = trubbish.home.join(".claude/projects").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("chat.jsonl"), "{}").unwrap();
+    (
+        folder.display().to_string(),
+        vec![
+            json!({"path": "~/.claude", "kind": "folder"}),
+            json!({"path": "~/.claude/projects", "kind": "folder"}),
+            json!({"path": format!("~/.claude/projects/{name}"), "kind": "folder"}),
+            json!({"path": format!("~/.claude/projects/{name}/chat.jsonl"), "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()}),
+        ],
+    )
+}
+
+/// A leftover `info/<name>.trashinfo` with nothing beside it in `files/` takes the next name.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_orphan_trashinfo_does_not_fail_the_move() {
+    let trubbish = Trubbish::new();
+    let (id, entries) = claude_project(&trubbish, "-home-me-repos-app");
+    let trash = trubbish.home.join(".local/share/Trash");
+    fs::create_dir_all(trash.join("files")).unwrap();
+    fs::create_dir_all(trash.join("info")).unwrap();
+    fs::write(
+        trash.join("info/-home-me-repos-app.trashinfo"),
+        "[Trash Info]\n",
+    )
+    .unwrap();
+    trubbish.disk(400 * GIB, json!(entries));
+    let _running = scanned(&trubbish, false);
+    confirm(&trubbish, &[&id]);
+    let cleaning = finished(&trubbish);
+    assert_eq!(cleaning["items"][0]["state"], "trashed", "{cleaning:#}");
+    assert!(trash.join("files/-home-me-repos-app 2/chat.jsonl").exists());
+    assert!(trash.join("info/-home-me-repos-app 2.trashinfo").exists());
+}
+
+/// A name too long to have `.trashinfo` added, as Claude Code names a project by its whole path,
+/// goes under a shorter name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_long_name_moves_to_the_trash() {
+    let trubbish = Trubbish::new();
+    let name = format!("-home-me-{}", "a".repeat(240));
+    let (id, entries) = claude_project(&trubbish, &name);
+    trubbish.disk(400 * GIB, json!(entries));
+    let _running = scanned(&trubbish, false);
+    confirm(&trubbish, &[&id]);
+    let cleaning = finished(&trubbish);
+    assert_eq!(cleaning["items"][0]["state"], "trashed", "{cleaning:#}");
+    assert!(!Path::new(&id).exists());
+}
