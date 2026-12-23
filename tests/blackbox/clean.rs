@@ -764,6 +764,58 @@ fn a_tool_off_path_is_found_where_its_installer_puts_it() {
     assert!(project.join("Cargo.toml").exists());
 }
 
+/// `cargo clean` runs with no compiler wrapper: Matt's `RUSTC_WRAPPER`, sccache, failed every
+/// `cargo clean` writing its temporary folder in the remover's sandbox.
+#[test]
+fn cargo_clean_runs_without_a_compiler_wrapper() {
+    let trubbish = Trubbish::new();
+    let project = trubbish.home.join("app");
+    fs::create_dir_all(project.join("target/debug")).unwrap();
+    fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
+    fs::write(project.join("target/debug/app"), "x").unwrap();
+    let bin = trubbish.home.join(".cargo/bin");
+    fs::create_dir_all(&bin).unwrap();
+    // Fails as cargo does when its wrapper can't run, else cleans what CARGO_TARGET_DIR names.
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\n\
+         if [ -n \"$RUSTC_WRAPPER$RUSTC_WORKSPACE_WRAPPER\" ]; then\n\
+           echo \"sccache: error: Operation not permitted\" >&2; exit 101\n\
+         fi\n\
+         [ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    trubbish.disk(
+        400 * GIB,
+        json!([
+            {"path": "~/app", "kind": "folder"},
+            {"path": "~/app/Cargo.toml", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/app/target", "kind": "folder"},
+            {"path": "~/app/target/build", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
+        ]),
+    );
+    let sccache = Path::new("/home/me/.local/bin/sccache");
+    let _running = trubbish.start_with(&[
+        ("RUSTC_WRAPPER", sccache),
+        ("RUSTC_WORKSPACE_WRAPPER", sccache),
+    ]);
+    wait_for("the first scan", || !trubbish.scans().is_empty());
+    wait_for("the scan to end", || {
+        !trubbish.state.join("scanning").exists()
+    });
+    let id = project.join("target").display().to_string();
+    confirm(&trubbish, &[&id]);
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    assert!(!Path::new(&id).exists());
+}
+
 /// An item whose tool is nowhere Trubbish looks is refused before the confirmation, naming it.
 #[test]
 fn an_item_whose_tool_is_missing_is_refused_naming_it() {

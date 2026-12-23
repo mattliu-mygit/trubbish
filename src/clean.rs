@@ -366,6 +366,7 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
                     argv,
                     in_parent,
                     env,
+                    ..
                 } => How::Command {
                     argv: with_program(id, argv, home)?,
                     cwd: if *in_parent {
@@ -504,6 +505,7 @@ fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<
                 argv,
                 in_parent,
                 env,
+                ..
             },
             How::Command {
                 argv: got,

@@ -65,6 +65,11 @@ pub enum Remove {
         argv: &'static [&'static str],
         in_parent: bool,
         env: &'static str,
+        /// Variables set for the command too, to keep it from running what writes outside the
+        /// item, which the remover's sandbox refuses: such as `RUSTC_WRAPPER` set to nothing, since
+        /// sccache, a common wrapper, writes its temporary folder even for the `rustc -vV` that
+        /// `cargo clean` runs.
+        also: &'static [(&'static str, &'static str)],
     },
     /// Deletes the folder.
     Rm,
@@ -151,6 +156,15 @@ const BUILD: &[Check] = &[
     Check::RecentWrites,
 ];
 const CACHE: &[Check] = &[Check::Processes, Check::RecentWrites];
+
+/// `cargo clean` with no compiler wrapper, from the environment or cargo's config: an empty
+/// `RUSTC_WRAPPER` overrides `build.rustc-wrapper`. It compiles nothing, but asks `rustc -vV`
+/// through the wrapper, and sccache's then fails writing its temporary folder in the sandbox.
+const CARGO: &[(&str, &str)] = &[("RUSTC_WRAPPER", ""), ("RUSTC_WORKSPACE_WRAPPER", "")];
+
+/// `go clean` with the Go it is, never one a `go.mod` asks it to download first, which would write
+/// the module cache.
+const GO: &[(&str, &str)] = &[("GOTOOLCHAIN", "local")];
 const CHECKOUT: &[Check] = &[
     Check::Processes,
     Check::ContainerUses,
@@ -170,6 +184,7 @@ pub const KINDS: &[Kind] = &[
             argv: &["uv", "cache", "clean"],
             in_parent: false,
             env: "UV_CACHE_DIR",
+            also: &[],
         },
         if_unused: Verdict::CanBeDeleted,
         why: "uv downloads packages again when a project needs them",
@@ -184,6 +199,7 @@ pub const KINDS: &[Kind] = &[
             argv: &["go", "clean", "-cache"],
             in_parent: false,
             env: "GOCACHE",
+            also: GO,
         },
         if_unused: Verdict::CanBeDeleted,
         why: "the next Go build compiles again what it held",
@@ -198,6 +214,7 @@ pub const KINDS: &[Kind] = &[
             argv: &["go", "clean", "-modcache"],
             in_parent: false,
             env: "GOMODCACHE",
+            also: GO,
         },
         if_unused: Verdict::CanBeDeleted,
         why: "Go downloads modules again when a build needs them",
@@ -319,6 +336,7 @@ pub const KINDS: &[Kind] = &[
             argv: &["cargo", "clean"],
             in_parent: true,
             env: "CARGO_TARGET_DIR",
+            also: CARGO,
         },
         if_unused: Verdict::CanBeDeleted,
         why: "cargo build makes it again",
@@ -514,6 +532,7 @@ impl Kind {
                 argv,
                 in_parent,
                 env,
+                ..
             } => {
                 let folder = if *in_parent {
                     path.parent().unwrap_or(path)

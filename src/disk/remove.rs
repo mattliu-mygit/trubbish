@@ -431,7 +431,7 @@ fn remove_one(
             done: None,
             total: None,
         });
-        run_tool(argv, home, None)?;
+        run_tool(argv, home, None, &[])?;
         return Ok((CleaningState::Deleted, None));
     }
     let path = Path::new(&planned.id);
@@ -473,7 +473,11 @@ fn remove_one(
                 total: None,
             });
             drop(open_dir(cwd)?);
-            run_tool(argv, cwd, Some((env, path)))?;
+            let also = match kinds::by_id(&planned.kind).map(|kind| &kind.remove) {
+                Some(kinds::Remove::Command { also, .. }) => *also,
+                _ => &[],
+            };
+            run_tool(argv, cwd, Some((env, path)), also)?;
             Ok((CleaningState::Deleted, None))
         }
         How::Trash { trash } => {
@@ -502,11 +506,19 @@ fn remove_one(
 }
 
 /// Runs a tool's command, its program by the absolute path the request names, with `env` naming
-/// the item's path, for what it prints.
-fn run_tool(argv: &[String], cwd: &Path, env: Option<(&String, &Path)>) -> Result<String> {
+/// the item's path and the kind's `also` variables set, for what it prints.
+fn run_tool(
+    argv: &[String],
+    cwd: &Path,
+    env: Option<(&String, &Path)>,
+    also: &[(&str, &str)],
+) -> Result<String> {
     let (program, args) = argv.split_first().ok_or("the command is empty")?;
     let mut command = Command::new(program);
-    command.args(args).current_dir(cwd);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .envs(also.iter().copied());
     if let Some((name, path)) = env {
         command.env(name, path);
     }
