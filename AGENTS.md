@@ -6,6 +6,11 @@ action in `prompting-time-plugin.json` is a subcommand. The page is Solid on `so
 
 ## Checks before pushing
 
+Run only what covers the change: fmt and clippy, plus the tests for the code you touched
+(`cargo test --test blackbox <module>`, `cargo test <unit module>`, `cargo test --test replay` when
+judging changed, `npx vitest run <files>` in `page/`). Run the whole list below only for a broad
+change, such as a dependency bump or a change to shared types; other agents share this Mac.
+
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
