@@ -11,6 +11,9 @@ use jsonschema::Validator;
 use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item};
 
+use eevee::spec::Level;
+
+use crate::chat::Ai;
 use crate::{Result, state};
 
 const SCHEMA: &str = include_str!("../schemas/settings.json");
@@ -28,6 +31,10 @@ pub struct Settings {
     pub scan_every_hours: u32,
     /// Below this many free bytes, `status` adds Disk almost full (`status.rs`).
     pub low_disk: u64,
+    /// The AI a new chat runs (`chat.rs`).
+    pub chat_ai: Ai,
+    /// The level the chat's agent runs at from its next message: ask or auto (`chat.rs`).
+    pub chat_level: Level,
 }
 
 impl Default for Settings {
@@ -69,11 +76,21 @@ fn from_values(values: &Map<String, Value>) -> Settings {
     let low_disk_gib = values["low_disk_gib"]
         .as_u64()
         .expect("the schema makes low_disk_gib a positive integer");
+    let text = |key: &str| {
+        values[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("the schema makes {key} text"))
+    };
     Settings {
         smallest: mib << 20,
         recent_hours: hours("recent_hours"),
         scan_every_hours: hours("scan_every_hours"),
         low_disk: low_disk_gib << 30,
+        chat_ai: Ai::from_name(text("chat_ai")).expect("the schema lists each AI"),
+        chat_level: match text("chat_level") {
+            "auto" => Level::Auto,
+            _ => Level::Ask,
+        },
     }
 }
 
@@ -240,11 +257,13 @@ mod tests {
                 recent_hours: 48,
                 scan_every_hours: 6,
                 low_disk: 50 << 30,
+                chat_ai: Ai::Claude,
+                chat_level: Level::Ask,
             }
         );
         assert_eq!(
             read(state).unwrap(),
-            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 6, "low_disk_gib": 50})
+            serde_json::json!({"smallest_mib": 100, "recent_hours": 48, "scan_every_hours": 6, "low_disk_gib": 50, "chat_ai": "Claude Code", "chat_level": "ask"})
         );
 
         let saved = save(state, r#"{"recent_hours": 12.0}"#).unwrap();

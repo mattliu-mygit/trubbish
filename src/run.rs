@@ -17,7 +17,7 @@ use std::{env, fs};
 use jiff::Timestamp;
 use prompting_time_plugin::{progress, run_lock};
 
-use crate::{Result, clean, disk, history, keep, scan, settings, signals, state};
+use crate::{Result, chat, clean, disk, history, keep, scan, settings, signals, state};
 
 /// How often the loop looks at the stop flag, `scan-now`, and the running scan.
 const TICK: Duration = Duration::from_millis(200);
@@ -53,6 +53,13 @@ pub fn run() -> Result<()> {
     let _ = fs::remove_file(state.join(state::SCANNING));
     clean::recover(&state);
     let mut cleaning: Option<JoinHandle<()>> = None;
+    let chats = {
+        let (state, home) = (state.clone(), home.clone());
+        thread::Builder::new()
+            .name("chat".into())
+            .spawn(move || chat::serve(state, home))
+            .map_err(|error| format!("can't start the chat's thread: {error}"))?
+    };
     println!("{} running, state in {}", Timestamp::now(), state.display());
     let mut due = true;
     let mut scanning: Option<JoinHandle<()>> = None;
@@ -111,6 +118,10 @@ pub fn run() -> Result<()> {
             &format!("{}\n", Timestamp::now()),
         );
     }
+    // The chat's host stops its agents' sessions once it sees the stop flag.
+    if chats.join().is_err() {
+        eprintln!("{} the chat crashed; see the line above", Timestamp::now());
+    }
     println!("{} stopped", Timestamp::now());
     Ok(())
 }
@@ -166,8 +177,9 @@ fn scan_once(state: &Path, home: &Path) {
 }
 
 /// `scan-now`: writes `scan-now` for the running `trubbish run`, and returns once it takes it, so
-/// a scan is under way. Refuses when Trubbish isn't running, since nothing would scan.
-pub fn scan_now() -> Result<()> {
+/// a scan is under way, saying so. Refuses when Trubbish isn't running, since nothing would scan.
+/// The agent's `scan_now` tool calls it too.
+pub fn scan_now() -> Result<String> {
     let state = state::dir()?;
     let Some(pid) = run_lock::holder(&state, state::NAME) else {
         return Err(
@@ -188,8 +200,7 @@ pub fn scan_now() -> Result<()> {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    println!("Trubbish is scanning now.");
-    Ok(())
+    Ok("Trubbish is scanning now.".into())
 }
 
 #[cfg(test)]

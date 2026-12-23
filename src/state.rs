@@ -18,6 +18,12 @@ pub const SCANS: &str = "scans";
 /// One line per scan of the last 30 days, in `scans/` (`history.rs`).
 pub const HISTORY: &str = "history.jsonl";
 pub const SETTINGS: &str = "settings.toml";
+/// The ID of the chat the page shows (`chat.rs`); eevee-chat keeps the chats in `chats/`.
+pub const CHAT: &str = "chat";
+/// The answer to the chat's agent `chat-answer --print` saves for Prompting Time to show.
+pub const CHAT_ANSWER: &str = "chat-answer-request.json";
+/// The view the agent's `filter_view` tool last switched the page's list to (`tools.rs`).
+pub const AGENT_VIEW: &str = "agent-view.json";
 
 pub fn dir() -> crate::Result<PathBuf> {
     prompting_time_plugin::state_dir(NAME)

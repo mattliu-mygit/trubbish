@@ -2,6 +2,7 @@
 //! command, and every other subcommand is one of the manifest's actions
 //! (`prompting-time-plugin.json`).
 
+mod chat;
 mod checks;
 mod clean;
 mod disk;
@@ -15,8 +16,10 @@ mod settings;
 mod signals;
 mod state;
 mod status;
+mod tools;
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -85,6 +88,82 @@ enum Command {
     /// Internal: the sandboxed remover a confirmed clean starts, on its saved request.
     #[command(hide = true)]
     Remove { request: std::path::PathBuf },
+    /// Internal: serves Trubbish's tools over MCP to the chat's agent, which its CLI starts.
+    #[command(hide = true)]
+    Mcp {
+        /// The folders `trubbish run` uses, which the agent's CLI may not pass on.
+        #[arg(long)]
+        state_home: PathBuf,
+        #[arg(long)]
+        home: PathBuf,
+        #[arg(long)]
+        config_home: PathBuf,
+    },
+    /// Prints the chat, by default the one the page shows, in eevee-chat's format.
+    ChatRead {
+        #[arg(long)]
+        item: Option<String>,
+    },
+    /// Sends a message to the chat; with --new, or before the first chat, to a new chat.
+    ChatSend {
+        #[arg(long)]
+        item: Option<String>,
+        #[arg(long)]
+        new: bool,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
+    /// Stops the agent's turn and holds the queue.
+    ChatStop {
+        #[arg(long)]
+        item: Option<String>,
+    },
+    /// Runs a queued message (--queue) or new text next, stopping the running turn for it.
+    ChatSteer {
+        #[arg(long)]
+        item: Option<String>,
+        #[arg(long)]
+        queue: Option<String>,
+        #[arg(allow_hyphen_values = true)]
+        text: Option<String>,
+    },
+    /// Replaces the text of a queued message.
+    ChatQueueEdit {
+        #[arg(long)]
+        item: Option<String>,
+        #[arg(long)]
+        queue: String,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
+    /// Drops a queued message.
+    ChatQueueRemove {
+        #[arg(long)]
+        item: Option<String>,
+        #[arg(long)]
+        queue: String,
+    },
+    /// Lets a queue Stop held go again.
+    ChatQueueResume {
+        #[arg(long)]
+        item: Option<String>,
+    },
+    /// Answers the agent's approval (--option, with --guide or without) or question (--answer
+    /// for each), after Prompting Time's confirmation.
+    ChatAnswer {
+        #[arg(long)]
+        item: Option<String>,
+        #[arg(long)]
+        request: String,
+        #[arg(long)]
+        option: Option<String>,
+        #[arg(long = "guide")]
+        guidance: Option<String>,
+        #[arg(long = "answer")]
+        answers: Vec<String>,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
 }
 
 /// `--print` or `--expect <fingerprint>`, one of which Prompting Time always passes, spelled out in
@@ -104,13 +183,13 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Run => run::run(),
         Command::Status => status::print(),
-        Command::ScanNow => run::scan_now(),
+        Command::ScanNow => run::scan_now().map(|said| println!("{said}")),
         Command::View => view(),
         Command::GetSettings => state::dir().and_then(|state| print_json(&settings::read(&state)?)),
         Command::SaveSettings { settings } => {
             state::dir().and_then(|state| print_json(&settings::save(&state, &settings)?))
         }
-        Command::Explain { item } => explain(&item),
+        Command::Explain { item } => explain(&item).map(|text| print!("{text}")),
         Command::Keep { path, why } => state::dir().and_then(|state| {
             let home = run::home()?;
             println!("{}", keep::add(&state, &home, &path, &why)?);
@@ -142,6 +221,58 @@ fn main() -> ExitCode {
         Command::CleanProgress => clean::print_progress(),
         Command::CleanDismiss => clean::dismiss(),
         Command::Remove { request } => disk::remove_child(&request),
+        Command::Mcp {
+            state_home,
+            home,
+            config_home,
+        } => tools::serve(state_home, home, config_home),
+        Command::ChatRead { item } => print_chat(chat::read(item.as_deref())),
+        Command::ChatSend { item, new, text } => {
+            print_chat(chat::send(item.as_deref(), new, &text))
+        }
+        Command::ChatStop { item } => print_chat(chat::stop(item.as_deref())),
+        Command::ChatSteer { item, queue, text } => print_chat(chat::steer(
+            item.as_deref(),
+            queue.as_deref(),
+            text.as_deref(),
+        )),
+        Command::ChatQueueEdit { item, queue, text } => {
+            print_chat(chat::queue_edit(item.as_deref(), &queue, &text))
+        }
+        Command::ChatQueueRemove { item, queue } => {
+            print_chat(chat::queue_remove(item.as_deref(), &queue))
+        }
+        Command::ChatQueueResume { item } => print_chat(chat::queue_resume(item.as_deref())),
+        Command::ChatAnswer {
+            item,
+            request,
+            option,
+            guidance,
+            answers,
+            confirm,
+        } => {
+            let mode = match confirm.expect {
+                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
+                None => prompting_time_plugin::confirm::Mode::Print,
+            };
+            match chat::answer(
+                item.as_deref(),
+                &request,
+                option.as_deref(),
+                guidance.as_deref(),
+                answers,
+                &mode,
+            ) {
+                Ok(()) => Ok(()),
+                Err(chat::AnswerError::Refused(reason)) => Err(reason),
+                Err(chat::AnswerError::Changed) => {
+                    eprintln!(
+                        "trubbish: what the agent asks changed after you confirmed; nothing was answered."
+                    );
+                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
+                }
+            }
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -150,6 +281,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn print_chat(chat: Result<page_types::ChatResponse>) -> Result<()> {
+    println!("{}", serde_json::to_string(&chat?).expect("a chat is JSON"));
+    Ok(())
 }
 
 fn print_json(value: &serde_json::Value) -> Result<()> {
@@ -172,14 +308,20 @@ fn view() -> Result<()> {
         scan,
         running,
         scanning_since,
+        // A file that isn't one is no view, as when it was never written.
+        agent_view: fs::read_to_string(state.join(state::AGENT_VIEW))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok()),
     };
     println!("{}", serde_json::to_string(&view).expect("a view is JSON"));
     Ok(())
 }
 
 /// `explain <item>`: the item's kind, verdict, and checks from the newest scan, as text for Matt
-/// and the agent. A path inside an item explains that item; a path no kind recognizes says so.
-fn explain(item: &str) -> Result<()> {
+/// and the agent (the `explain` tool). A path inside an item explains that item; a path no kind
+/// recognizes says so.
+fn explain(item: &str) -> Result<String> {
+    use std::fmt::Write;
     let state = state::dir()?;
     let home = run::home()?;
     let Some(scan) = scan::newest_judged(&state, &home)? else {
@@ -200,18 +342,19 @@ fn explain(item: &str) -> Result<()> {
                 .max_by_key(|item| item.id.len())
         });
     let Some(found) = found else {
-        println!(
-            "{wanted} is no item Trubbish recognized in its scan of {}, so it never offers it for cleaning.",
+        return Ok(format!(
+            "{wanted} is no item Trubbish recognized in its scan of {}, so it never offers it for cleaning.\n",
             status::local(&scan.finished_at)
-        );
-        return Ok(());
+        ));
     };
+    let mut out = String::new();
     if found.id != wanted {
-        println!("{wanted} is inside {}.\n", found.id);
+        let _ = writeln!(out, "{wanted} is inside {}.\n", found.id);
     }
     let kind = kinds::by_id(&found.kind);
-    println!("{}", found.name);
-    println!(
+    let _ = writeln!(out, "{}", found.name);
+    let _ = writeln!(
+        out,
         "{} ({}) · frees {} · {} on disk{}",
         found.label,
         found.kind,
@@ -229,25 +372,28 @@ fn explain(item: &str) -> Result<()> {
         page_types::Verdict::InUse { reasons } => format!("In use: {}", reasons.join("; ")),
         page_types::Verdict::Kept { why } => format!("Kept: {why}"),
     };
-    println!("Verdict: {verdict}");
-    println!(
+    let _ = writeln!(out, "Verdict: {verdict}");
+    let _ = writeln!(
+        out,
         "Temporary: {}, {}",
         if found.temporary { "yes" } else { "no" },
         found.why
     );
-    println!(
+    let _ = writeln!(
+        out,
         "Checks at the scan of {}:",
         status::local(&scan.finished_at)
     );
     for check in &found.checks {
         let word = if check.in_use { "in use" } else { "unused" };
-        println!("  {word:<6}  {}: {}", check.check, check.says);
+        let _ = writeln!(out, "  {word:<6}  {}: {}", check.check, check.says);
     }
     if let Some(kind) = kind {
-        println!(
+        let _ = writeln!(
+            out,
             "Removed by: {}, only in a clean you confirm in Prompting Time",
             kind.removal(&found.id, &home)
         );
     }
-    Ok(())
+    Ok(out)
 }

@@ -26,17 +26,18 @@ fn the_manifest_fits_prompting_times_schema() {
 }
 
 #[test]
-fn each_action_declares_a_time_limit_and_only_clean_asks_to_confirm() {
+fn each_action_declares_a_time_limit_and_only_clean_and_chat_answer_ask_to_confirm() {
     for action in actions() {
         assert!(
             action["timeout_seconds"].is_u64(),
             "{} declares timeout_seconds",
             action["name"]
         );
-        // Clean is the one action that deletes, so the one Prompting Time confirms.
+        // Clean is the one action that deletes, and chat-answer lets the agent run what it asked to,
+        // so they are the ones Prompting Time confirms.
         assert_eq!(
             action["confirm"],
-            action["name"] == "clean",
+            action["name"] == "clean" || action["name"] == "chat-answer",
             "{}",
             action["name"]
         );

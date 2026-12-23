@@ -44,7 +44,7 @@ export function scanOf(roots: Node[], extra: Partial<Scan> = {}): Scan {
 }
 
 export function viewOf(scan: Scan | null, extra: Partial<ViewResponse> = {}): ViewResponse {
-  return { format: 1, scan, totals: null, history: [], running: true, scanning_since: null, ...extra };
+  return { format: 1, scan, totals: null, history: [], running: true, scanning_since: null, agent_view: null, ...extra };
 }
 
 export function item(id: string, extra: Partial<Item> = {}): Item {

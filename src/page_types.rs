@@ -26,6 +26,61 @@ pub struct ViewResponse {
     pub running: bool,
     /// When the scan that runs now started, RFC 3339; None when none runs.
     pub scanning_since: Option<String>,
+    /// The view the chat's agent last switched the page's list to (its `filter_view` tool); None
+    /// when it never has.
+    pub agent_view: Option<AgentView>,
+}
+
+/// A view of the items: a filter over the one list, so an item can be in several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemView {
+    /// Temporary, and nothing uses it.
+    CanBeDeleted,
+    /// It holds your work, and nothing uses it.
+    CheckFirst,
+    /// Nothing uses it: Can be deleted or Check first.
+    Unused,
+    /// A command makes it again, used or not.
+    Temporary,
+    /// In use or on the Keep list.
+    InUse,
+}
+
+impl ItemView {
+    /// Whether the view shows `item`.
+    pub fn shows(self, item: &Item) -> bool {
+        match self {
+            ItemView::CanBeDeleted => item.verdict == Verdict::CanBeDeleted,
+            ItemView::CheckFirst => item.verdict == Verdict::CheckFirst,
+            ItemView::Unused => matches!(item.verdict, Verdict::CanBeDeleted | Verdict::CheckFirst),
+            ItemView::Temporary => item.temporary,
+            ItemView::InUse => matches!(item.verdict, Verdict::InUse { .. } | Verdict::Kept { .. }),
+        }
+    }
+}
+
+/// The view the chat's agent switched the page's list to, and when, RFC 3339; the page switches
+/// when `at` changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AgentView {
+    pub view: ItemView,
+    pub at: String,
+}
+
+/// `chat-read`, and what every other chat action prints: the chat the page shows (`chat.rs`).
+#[derive(Serialize, TS)]
+pub struct ChatResponse {
+    #[ts(type = "1")]
+    pub format: u32,
+    /// Its ID, 32 hex digits; None before the first message.
+    pub chat_id: Option<String>,
+    /// The AI it runs, as the `chat_ai` setting names it, such as `Claude Code`.
+    pub ai: Option<String>,
+    /// The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
+    /// from what it read on the disk, so the page shows them as text, never as HTML.
+    #[ts(type = "ChatState | null")]
+    pub chat: Option<eevee_chat::format::Chat>,
 }
 
 /// One scan, as `scans/<time>.json` holds it.
@@ -243,7 +298,7 @@ pub enum CleaningState {
 }
 
 #[cfg(test)]
-const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n";
+const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n\nimport type { ChatState } from \"solid-ditto/chat\";\n";
 
 /// page/src/api.gen.ts as the types render now; only the test below uses it.
 #[cfg(test)]
@@ -251,6 +306,9 @@ fn render() -> String {
     let config = ts_rs::Config::default();
     let declarations = [
         ViewResponse::decl(&config),
+        ItemView::decl(&config),
+        AgentView::decl(&config),
+        ChatResponse::decl(&config),
         Scan::decl(&config),
         Space::decl(&config),
         Node::decl(&config),

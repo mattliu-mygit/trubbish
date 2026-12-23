@@ -96,6 +96,27 @@ or kept follows, without one. Checked rows stay checked in every view, and the h
 clean's row leads the list, the item's tile reads such as **Cleaning 41%**, and each row leaves the
 list once its item is gone.
 
+## The chat
+
+Beside the page is a chat with Trubbish's agent: Claude Code, Devin, or Codex CLI, as the `chat_ai`
+setting says. Ask it such as **I need 100 GiB: what can go?** It answers from Trubbish's scans with
+its own tools, which it runs without asking: `list_items`, `explain`, `history` (30 days of the disk
+or one item), `scan_now`, `filter_view`, which switches the page's list to a view, and `keep`, which
+puts something on the Keep list. Read-only commands such as `du`, `ls`, and `lsof` run without
+asking too; anything else waits in the chat for your answer, which Prompting Time confirms
+(`chat-answer`). At `chat_level = "auto"` the AI's own judgment runs more without asking: Claude
+Code's auto mode, Devin's smart mode, or Codex's sandbox, which keeps its writes in the chat's
+folder and its commands off the network.
+
+The agent has no tool that deletes, and its instructions say not to delete with its shell. It
+suggests items in a card naming them, such as **Suggested: …/app/target 150 GiB · .cache/uv 20 GiB**,
+whose **Add to selection** checks them in the list, highlights them, and switches to a view that
+shows them all; you then clean with **Clean**, which Prompting Time confirms and which refuses a
+process the agent started. The agent is refused writes to Trubbish's state folder, where its
+approvals' answers wait, and the commands and folders of eevee-chat's deny list (`sudo`, `git
+push`, `~/.ssh`, ...); it works in `~/.cache/trubbish/chats/<id>` (`$XDG_CACHE_HOME`). Each chat
+keeps its session while Trubbish runs; **New chat** starts another.
+
 ## Cleaning
 
 Trubbish deletes only what you check and confirm. **Clean** runs the `clean` action, which
@@ -148,4 +169,5 @@ branch installed after `npm ci` (`npm install --no-save <pack>.tgz`); AGENTS.md 
 
 Then add the folder in Prompting Time's plugins. Its state is in `~/.local/state/trubbish`
 (`$XDG_STATE_HOME/trubbish`): one JSON file per scan and `history.jsonl` in `scans/`, `keep.json`,
-`settings.toml`, and a clean's request and progress in `clean/`.
+`settings.toml`, a clean's request and progress in `clean/`, the chats in `chats/` with `chat`
+naming the one the page shows, and `agent-view.json`, the view the agent last switched to.

@@ -213,7 +213,7 @@ pub fn sandboxed(
 
 /// `trubbish remove <request>`: the remover, run only by `Disk::remove`, inside its sandbox.
 pub fn child(file: &Path) -> Result<()> {
-    if clean::agent_started() {
+    if eevee_chat::started_by_agent() {
         return Err(
             "a chat's agent started this; only a clean you confirm removes anything".into(),
         );

@@ -1,6 +1,8 @@
 // Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with
 // `npm run generate:types`.
 
+import type { ChatState } from "solid-ditto/chat";
+
 export type ViewResponse = { format: 1, 
 /**
  * None before the first scan.
@@ -22,7 +24,31 @@ running: boolean,
 /**
  * When the scan that runs now started, RFC 3339; None when none runs.
  */
-scanning_since: string | null, };
+scanning_since: string | null, 
+/**
+ * The view the chat's agent last switched the page's list to (its `filter_view` tool); None
+ * when it never has.
+ */
+agent_view: AgentView | null, };
+
+export type ItemView = "can_be_deleted" | "check_first" | "unused" | "temporary" | "in_use";
+
+export type AgentView = { view: ItemView, at: string, };
+
+export type ChatResponse = { format: 1, 
+/**
+ * Its ID, 32 hex digits; None before the first message.
+ */
+chat_id: string | null, 
+/**
+ * The AI it runs, as the `chat_ai` setting names it, such as `Claude Code`.
+ */
+ai: string | null, 
+/**
+ * The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
+ * from what it read on the disk, so the page shows them as text, never as HTML.
+ */
+chat: ChatState | null, };
 
 export type Scan = { format: 1, 
 /**

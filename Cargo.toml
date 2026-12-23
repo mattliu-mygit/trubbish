@@ -9,6 +9,11 @@ description = "Trubbish's single binary: Prompting Time's start command (trubbis
 # The plugin side of Prompting Time's plugin contract, pinned by rev; bump the rev to take a new one.
 prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "e349e6be363ba0d59c4ebccc89ade8d584d6603a" }
 clap = { version = "4", features = ["derive"] }
+# The chat's agent: eevee runs Claude Code, Devin, or Codex, and eevee-chat keeps the chat, runs its
+# host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
+# pinned by one rev; bump both revs together to take a new eevee.
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d62f331fe0151912635b5331a8849866bc67d71a" }
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d62f331fe0151912635b5331a8849866bc67d71a" }
 jiff = "1"
 jsonschema = { version = "0.63", default-features = false }
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.

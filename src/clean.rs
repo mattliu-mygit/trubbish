@@ -170,7 +170,7 @@ impl From<String> for Error {
 
 /// `clean <item>… --print | --expect <fingerprint>`.
 pub fn clean(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
-    if matches!(mode, Mode::Expect(_)) && agent_started() {
+    if matches!(mode, Mode::Expect(_)) && eevee_chat::started_by_agent() {
         return Err(Error::Refused(
             "a chat's agent started this clean; only you can confirm a clean, on Trubbish's page"
                 .into(),
@@ -223,12 +223,6 @@ pub fn docker_name(id: &str) -> &str {
     id.strip_prefix("docker:volume:")
         .or_else(|| id.strip_prefix("docker:image:"))
         .unwrap_or(id)
-}
-
-/// Whether a chat's agent started this process (eevee-chat's `started_by_agent`, which Trubbish
-/// takes on with its agent): its host sets `EEVEE_CHAT_AGENT` in every session it starts.
-pub fn agent_started() -> bool {
-    std::env::var_os("EEVEE_CHAT_AGENT").is_some()
 }
 
 /// Saves the confirmed request for `trubbish run` and waits for it to take it.

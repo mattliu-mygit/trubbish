@@ -35,6 +35,18 @@
       "minimum": 1,
       "maximum": 10000,
       "default": 50
+    },
+    "chat_ai": {
+      "title": "Chat's AI",
+      "description": "The AI command-line tool Trubbish's chat runs: Claude Code needs the claude command, signed in; Devin the devin command, signed in; Codex CLI OpenAI's codex command, signed in with codex login. A chat keeps the AI it started with; a new chat takes this one.",
+      "enum": ["Claude Code", "Devin", "Codex CLI"],
+      "default": "Claude Code"
+    },
+    "chat_level": {
+      "title": "Chat's agent asks",
+      "description": "ask: the agent runs Trubbish's tools and read-only commands such as du and ls on its own, and asks you in the chat before anything else, which you answer through Prompting Time's confirmation. auto: the AI's own judgment runs more without asking (Claude Code's auto mode, Devin's smart mode, or Codex's sandbox, which keeps its writes in the chat's folder and its commands off the network). Either way the agent has no tool that deletes, and only Clean on the page, which you confirm, deletes. Applies from the chat's next message.",
+      "enum": ["ask", "auto"],
+      "default": "ask"
     }
   }
 }

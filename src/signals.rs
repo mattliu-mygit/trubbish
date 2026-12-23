@@ -22,3 +22,8 @@ pub fn catch() {
 pub fn stopping() -> bool {
     STOP.load(Ordering::SeqCst)
 }
+
+/// The flag itself, for eevee-chat's host, which stops once it is set (`chat.rs`).
+pub fn flag() -> &'static AtomicBool {
+    &STOP
+}

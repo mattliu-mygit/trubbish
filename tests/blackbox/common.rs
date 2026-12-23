@@ -126,6 +126,7 @@ impl Trubbish {
             .env("XDG_STATE_HOME", &self.root)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("TRUBBISH_TEST_DISK", self.root.join("disk.json"))
             .env_remove("PROMPTING_TIME_PROGRESS")
             .env("PATH", "/usr/bin:/bin")
