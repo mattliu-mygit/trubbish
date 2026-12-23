@@ -1,6 +1,7 @@
-import { createStore } from "solid-js";
+import { createSignal, createStore } from "solid-js";
 import { connectHost, type HostLink } from "solid-ditto/plugin-page";
-import type { ViewResponse } from "./api.gen";
+import type { Item, ViewResponse } from "./api.gen";
+import { offered, VIEWS } from "./Items";
 
 /** The views of the items, filters over one list (Items.tsx). */
 export type View = "can_be_deleted" | "check_first" | "unused" | "temporary" | "in_use";
@@ -18,6 +19,9 @@ export interface PageState {
   itemView: View;
   /** The item whose checks show, by ID, or null. */
   openItem: string | null;
+  /** The item or folder a disk map tile pointed to, marked in the lists: an item's ID, or a
+   * folder's path in the size list; or null. */
+  current: string | null;
 }
 
 export type PageStore = ReturnType<typeof createPageStore>;
@@ -31,7 +35,9 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null });
+  // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
+  const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   let started = 0;
   let shown = 0;
 
@@ -47,6 +53,10 @@ export function createPageStore(link: HostLink) {
           s.view = view;
           s.loadError = null;
         });
+        // An item the newest scan no longer offers, gone or now in use, can't stay selected.
+        const still = new Set((view.scan?.items ?? []).filter(offered).map((item) => item.id));
+        const kept = [...selected()].filter((id) => still.has(id));
+        if (kept.length < selected().size) setSelected(new Set(kept));
       },
       (error) =>
         setState((s) => {
@@ -90,6 +100,23 @@ export function createPageStore(link: HostLink) {
     openItem: (id: string | null) =>
       setState((s) => {
         s.openItem = id;
+      }),
+    /** The checked items' IDs, across every view. */
+    selected,
+    setSelected: (ids: Set<string>) => setSelected(ids),
+    /**
+     * Marks what a disk map tile stands for in the lists: an item's row, switching to its verdict's
+     * view when the one shown leaves it out, or a folder in the size list, opening the folders
+     * above it.
+     */
+    point: (id: string, item: Item | undefined) =>
+      setState((s) => {
+        s.current = id;
+        if (item) {
+          if (!VIEWS.find((view) => view.value === s.itemView)?.shows(item)) s.itemView = item.verdict.is === "kept" ? "in_use" : item.verdict.is;
+          return;
+        }
+        for (let at = id.indexOf("/", 1); at > 0; at = id.indexOf("/", at + 1)) s.open[id.slice(0, at)] = true;
       }),
     /** Puts the item on the Keep list; its row reads Kept once Trubbish's files change. The reason
      * goes as one `--why=<text>` argument, so one starting with a dash isn't read as an option. */

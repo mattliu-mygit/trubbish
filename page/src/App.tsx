@@ -1,13 +1,28 @@
-import { Show } from "solid-js";
+import { flush, Show } from "solid-js";
+import { DiskMap } from "./DiskMap";
 import { Items } from "./Items";
 import { Sizes } from "./Sizes";
 import type { PageStore } from "./store";
 import { Summary } from "./Summary";
 
-/** Trubbish's page: the summary, the items Trubbish recognized by view, then what uses the disk. */
+/** Trubbish's page: the summary, the disk map, the items Trubbish recognized by view, then what
+ * uses the disk folder by folder. */
 export function App(props: { store: PageStore }) {
+  let page: HTMLElement | undefined;
+
+  /** Shows the row of the tile picked: an item's in the items, a folder's in the size list. */
+  const find = (id: string) => {
+    const item = props.store.state.view?.scan?.items.find((item) => item.id === id);
+    if (!item && !id.startsWith("/")) return; // Everything else has no row.
+    props.store.point(id, item);
+    // Draw the view or the opened folders now, so the row is there to scroll to.
+    flush();
+    const row = [...(page?.querySelectorAll("[data-key]") ?? [])].find((element) => element.getAttribute("data-key") === id);
+    row?.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
+
   return (
-    <main class="t-page">
+    <main class="t-page" ref={(element: HTMLElement) => (page = element)}>
       <Show when={props.store.state.loadError}>
         {(error) => (
           <p class="t-error" role="alert">
@@ -22,6 +37,7 @@ export function App(props: { store: PageStore }) {
             <Show when={view().scan}>
               {(scan) => (
                 <>
+                  <DiskMap scan={scan()} current={props.store.state.current} onSelect={find} />
                   <Items store={props.store} items={scan().items} />
                   <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
                 </>

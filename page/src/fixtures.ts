@@ -98,3 +98,45 @@ export const items: Item[] = [
     why: "a container left it behind, and nothing can name it to use it again",
   }),
 ];
+
+/** A home folder and a temporary folder whose tree holds `items`' paths, for the disk map: build
+ * output under repos, a worktree to check first, build output cargo works in, a uv cache, a Library
+ * folder with nothing Trubbish recognizes, and a kept worktree in the temporary folder. */
+export const mapped = scanOf(
+  [
+    node("/home/me", 260 * GIB, 300 * GIB, [
+      node("repos", 175 * GIB, 200 * GIB, [
+        node("app", 150 * GIB, 160 * GIB, [node("target", 150 * GIB, 160 * GIB, [], { kind: "folder" })]),
+        node("app-merged", 3 * GIB, 3 * GIB, [], { kind: "folder" }),
+        node("busy", 2 * GIB, 2 * GIB, [node("target", 2 * GIB, 2 * GIB, [], { kind: "folder" })]),
+        node("notes", 20 * GIB, 20 * GIB, [], { kind: "folder" }),
+      ]),
+      node("Library", 60 * GIB, 70 * GIB, [node("OrbStack", 46 * GIB, 46 * GIB, [], { kind: "folder" }), node("Caches", 11 * GIB, 11 * GIB, [], { kind: "folder" })]),
+      node(".cache", 20 * GIB, 25 * GIB, [node("uv", 20 * GIB, 25 * GIB, [], { kind: "folder" })]),
+      node(".zsh_history", 2 * MIB, 2 * MIB),
+    ]),
+    node("/private/tmp", 2 * GIB, 2 * GIB, [node("review", 2 * GIB, 2 * GIB, [], { kind: "folder" })]),
+  ],
+  {
+    items: [
+      item("/home/me/repos/app/target", { private: 150 * GIB, blocks: 160 * GIB }),
+      item("/home/me/.cache/uv", { kind: "uv-cache", label: "uv's cache", private: 20 * GIB, why: "uv downloads it again" }),
+      item("/home/me/repos/app-merged", {
+        kind: "git-worktree",
+        label: "Git worktree",
+        private: 3 * GIB,
+        temporary: false,
+        why: "a checkout holds notes and files git doesn't track",
+        verdict: { is: "check_first" },
+      }),
+      item("/home/me/repos/busy/target", { verdict: { is: "in_use", reasons: ["cargo (process 41) works in its project"] } }),
+      item("/private/tmp/review", {
+        kind: "git-worktree",
+        label: "Git worktree",
+        temporary: false,
+        why: "a checkout holds notes and files git doesn't track",
+        verdict: { is: "kept", why: "another session reviews here" },
+      }),
+    ],
+  },
+);

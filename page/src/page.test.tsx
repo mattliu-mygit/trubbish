@@ -1,7 +1,7 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { ViewResponse } from "./api.gen";
-import { GIB, home, item, items, scanOf, temporary, viewOf } from "./fixtures";
+import { GIB, home, item, items, mapped, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime } from "./format";
 import { renderWithFakeHost } from "./test/host";
 
@@ -18,14 +18,16 @@ function trubbish(view: ViewResponse) {
   return { fake, actions };
 }
 
-const row = (container: HTMLElement, name: string) => within(container).getByRole("button", { name: new RegExp(`^${name.replace(/[/.]/g, "\\$&")}`) });
+/** The size list's row named `name`. */
+const row = (container: HTMLElement, name: string) =>
+  within(within(container).getByRole("region", { name: "What uses the disk" })).getByRole("button", { name: new RegExp(`^${name.replace(/[/.]/g, "\\$&")}`) });
 
 describe("the summary", () => {
   it("shows free and used space and when Trubbish scanned", async () => {
     const { actions } = trubbish(viewOf(scanOf([home, temporary])));
     const { container } = renderWithFakeHost({ actions });
     const summary = await within(container).findByRole("region", { name: "Summary" });
-    expect(summary.textContent).toContain(`358 GiB free · 568 GiB used of 926 GiB · scanned ${localTime("2026-12-23T09:56:24Z")}`);
+    expect(summary.textContent).toContain(`358 GiB free of 926 GiB · 568 GiB used · scanned ${localTime("2026-12-23T09:56:24Z")}`);
   });
 
   it("says when there is no scan yet, and offers Start when Trubbish isn't running", async () => {
@@ -55,7 +57,8 @@ describe("the summary", () => {
     const { actions } = trubbish(viewOf(scanOf([home]), { totals: { can_be_deleted: 150 * GIB, check_first: 13.9 * GIB }, history }));
     const { container } = renderWithFakeHost({ actions });
     const summary = await within(container).findByRole("region", { name: "Summary" });
-    expect(summary.textContent).toContain("150 GiB can be deleted · 13.9 GiB to check first");
+    expect(within(summary).getByText("150 GiB can be deleted")).toBeInTheDocument();
+    expect(summary.textContent).toContain("568 GiB used · 13.9 GiB to check first");
     expect((await within(summary).findAllByText("Disk use, last 30 days")).length).toBeGreaterThan(0);
     expect(summary.textContent).toContain(`568 GiB used, +18.0 GiB since ${localTime("2026-12-01T06:00:00Z")}.`);
     expect(summary.querySelector("svg")).not.toBeNull();
@@ -96,14 +99,16 @@ describe("the size list", () => {
   it("opens a folder to show what's in it, and the smaller items counted in it", async () => {
     const { actions } = trubbish(viewOf(scanOf([home])));
     const { container } = renderWithFakeHost({ actions });
-    fireEvent.click(await within(container).findByRole("button", { name: /^repos/ }));
-    fireEvent.click(await within(container).findByRole("button", { name: /^app/ }));
+    await within(container).findByText("/home/me");
+    fireEvent.click(row(container, "repos"));
+    await waitFor(() => row(container, "app"));
+    fireEvent.click(row(container, "app"));
     // A pnpm node_modules: its clones take 332 MiB on disk, and deleting it frees 34.5 MiB.
-    expect((await within(container).findByRole("button", { name: /^node_modules/ })).textContent).toContain("frees 34.5 MiB · 332.0 MiB on disk · 16,216 files");
+    expect((await waitFor(() => row(container, "node_modules"))).textContent).toContain("frees 34.5 MiB · 332.0 MiB on disk · 16,216 files");
     // /home/me holds 68 MiB in files under 100 MiB each beyond repos.
     expect(container.textContent).toContain(`Smaller items, each under 100.0 MiB: frees 68.0 MiB · 70.0 MiB on disk`);
     fireEvent.click(row(container, "repos"));
-    await waitFor(() => expect(within(container).queryByRole("button", { name: /^app/ })).toBeNull());
+    await waitFor(() => expect(within(within(container).getByRole("region", { name: "What uses the disk" })).queryByRole("button", { name: /^app/ })).toBeNull());
   });
 
   it("reads the newest scan again when Prompting Time says Trubbish's files changed", async () => {
@@ -121,22 +126,29 @@ describe("the size list", () => {
 });
 
 describe("the items", () => {
+  const region = (container: HTMLElement) => within(container).getByRole("region", { name: "Items" });
+  /** Each row's text, its name then its meta line. */
   const titles = (container: HTMLElement) =>
-    within(within(container).getByRole("region", { name: "Items" }))
-      .queryAllByRole("button", { expanded: false })
-      .concat(within(within(container).getByRole("region", { name: "Items" })).queryAllByRole("button", { expanded: true }))
+    within(region(container))
+      .queryAllByRole("button")
+      .filter((button) => button.hasAttribute("aria-expanded"))
       .map((button) => button.textContent ?? "");
+  const show = (container: HTMLElement, view: string) => fireEvent.change(within(region(container)).getByLabelText("Show"), { target: { value: view } });
+  const check = (container: HTMLElement, name: string) => fireEvent.click(within(region(container)).getByRole("checkbox", { name }));
+  const selection = (container: HTMLElement) => region(container).querySelector(".pt-selectable-summary")?.textContent;
 
   it("shows Can be deleted first, each row with its kind, size, and why", async () => {
     const { actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
-    const region = await within(container).findByRole("region", { name: "Items" });
-    expect(within(region).getByRole("tab", { name: "Can be deleted · 2" })).toHaveAttribute("aria-selected", "true");
-    expect(region.textContent).toContain("2 items · frees 170 GiB");
+    const list = await within(container).findByRole("region", { name: "Items" });
+    const views = within(list).getByLabelText("Show") as HTMLSelectElement;
+    expect(views.value).toBe("can_be_deleted");
+    expect([...views.options].map((option) => option.text)).toEqual(["Can be deleted · 2", "Check first · 1", "Unused · 3", "Temporary · 3", "In use or kept · 2"]);
+    expect(list.textContent).toContain("2 items · frees 170 GiB");
     const rows = titles(container);
     expect(rows).toHaveLength(2);
     expect(rows.find((row) => row.startsWith("/home/me/repos/app/target"))).toContain("Rust build output · frees 150 GiB · Can be deleted: nothing uses it; cargo build makes it again");
-    expect(region.textContent).toContain("Docker's items live in Docker's own disk image");
+    expect(list.textContent).toContain("Docker's items live in Docker's own disk image");
   });
 
   it("says how much each item grew since yesterday", async () => {
@@ -161,30 +173,86 @@ describe("the items", () => {
       item("/home/me/repos/wt-old/target", { private: GIB }),
     ];
     const { container } = renderWithFakeHost({ actions: trubbish(viewOf(scanOf([home], { items: nested }))).actions });
-    const region = await within(container).findByRole("region", { name: "Items" });
-    fireEvent.click(within(region).getByRole("tab", { name: "Unused · 3" }));
-    await waitFor(() => expect(region.textContent).toContain("3 items · frees 11.0 GiB"));
+    await within(container).findByRole("region", { name: "Items" });
+    show(container, "unused");
+    await waitFor(() => expect(region(container).textContent).toContain("3 items · frees 11.0 GiB"));
   });
 
-  it("filters one list by view, so an item can show in several", async () => {
+  it("filters one list by view, so an item can show in several, and offers only what nothing uses", async () => {
     const { actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
-    const region = await within(container).findByRole("region", { name: "Items" });
-    expect(within(region).getByRole("tab", { name: "Check first · 1" })).toBeInTheDocument();
-    expect(within(region).getByRole("tab", { name: "Unused · 3" })).toBeInTheDocument();
-    expect(within(region).getByRole("tab", { name: "Temporary · 3" })).toBeInTheDocument();
-    fireEvent.click(within(region).getByRole("tab", { name: "Temporary · 3" }));
+    await within(container).findByRole("region", { name: "Items" });
+    show(container, "temporary");
     await waitFor(() => expect(titles(container)).toHaveLength(3));
     expect(titles(container).find((row) => row.startsWith("/home/me/repos/busy/target"))).toContain("In use: cargo (process 41) works in its project");
-    fireEvent.click(within(region).getByRole("tab", { name: "Check first · 1" }));
+    // The item cargo works in is listed after the others, with no checkbox.
+    expect(within(region(container)).getAllByRole("checkbox").filter((box) => box.getAttribute("aria-label") !== "Select all shown").map((box) => box.getAttribute("aria-label"))).toEqual(["/home/me/repos/app/target", "Docker volume aaaa"]);
+    expect(within(within(container).getByRole("region", { name: "In use or kept" })).getByRole("button").textContent).toMatch(/^\/home\/me\/repos\/busy\/target/);
+    show(container, "check_first");
     await waitFor(() => expect(titles(container)).toHaveLength(1));
     expect(titles(container)[0]).toContain("Check first: nothing uses it; a checkout holds notes and files git doesn't track");
+  });
+
+  it("keeps checked rows checked in every view, and counts those the view leaves out", async () => {
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    expect(selection(container)).toBe("0 selected");
+    check(container, "/home/me/repos/app/target");
+    await waitFor(() => expect(selection(container)).toBe("1 selected · frees 150 GiB"));
+    show(container, "check_first");
+    await waitFor(() => expect(selection(container)).toBe("1 selected · frees 150 GiB · 1 not shown"));
+    check(container, "/home/me/repos/app-merged");
+    await waitFor(() => expect(selection(container)).toBe("2 selected · frees 153 GiB · 1 not shown"));
+    show(container, "unused");
+    await waitFor(() => expect(selection(container)).toBe("2 selected · frees 153 GiB"));
+    expect(within(region(container)).getByRole("checkbox", { name: "/home/me/repos/app/target" })).toBeChecked();
+    expect(within(region(container)).getByRole("checkbox", { name: "/home/me/repos/app-merged" })).toBeChecked();
+    expect(within(region(container)).getByRole("checkbox", { name: "Docker volume aaaa" })).not.toBeChecked();
+  });
+
+  it("totals the selection with an item inside another counted once", async () => {
+    const nested = [
+      item("/home/me/repos/wt", { kind: "git-worktree", private: 10 * GIB, temporary: false, verdict: { is: "check_first" } }),
+      item("/home/me/repos/wt/target", { private: 8 * GIB }),
+    ];
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(scanOf([home], { items: nested }))).actions });
+    await within(container).findByRole("region", { name: "Items" });
+    show(container, "unused");
+    await waitFor(() => expect(titles(container)).toHaveLength(2));
+    fireEvent.click(within(region(container)).getByRole("checkbox", { name: "Select all shown" }));
+    await waitFor(() => expect(selection(container)).toBe("2 selected · frees 10.0 GiB"));
+  });
+
+  it("drops a checked item from the selection once a scan finds it in use", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { host, container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    check(container, "/home/me/repos/app/target");
+    await waitFor(() => expect(selection(container)).toBe("1 selected · frees 150 GiB"));
+    check(container, "Docker volume aaaa");
+    await waitFor(() => expect(selection(container)).toBe("2 selected · frees 170 GiB"));
+    const busy = items.map((one) => (one.id === "/home/me/repos/app/target" ? { ...one, verdict: { is: "in_use" as const, reasons: ["cargo (process 7) works in its project"] } } : one));
+    fake.current = viewOf(scanOf([home], { items: busy }));
+    host.send({ type: "changed", files: ["scans/2026-12-23T12-00-00Z.json"] });
+    await waitFor(() => expect(selection(container)).toBe("1 selected · frees 20.0 GiB"));
+  });
+
+  it("keeps Clean off until cleaning arrives, and says so", async () => {
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    check(container, "/home/me/repos/app/target");
+    const clean = await within(region(container)).findByRole("button", { name: "Clean 1 item" });
+    expect(clean).toBeDisabled();
+    expect(region(container).textContent).toContain("Cleaning comes in a later version.");
   });
 
   it("opens a row to its checks, and Keep sends the reason", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
-    fireEvent.click(await within(container).findByRole("button", { name: /^\/home\/me\/repos\/app\/target/ }));
+    await within(container).findByRole("region", { name: "Items" });
+    fireEvent.click(within(region(container)).getByRole("button", { name: /^\/home\/me\/repos\/app\/target/ }));
     const checks = await within(container).findByRole("list", { name: "Checks" });
     expect(checks.textContent).toContain("Unused · last written 5 days ago");
     const keep = within(container).getByRole("button", { name: "Keep" });
@@ -198,7 +266,8 @@ describe("the items", () => {
   it("sends a Keep reason that starts with a dash as one argument", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
-    fireEvent.click(await within(container).findByRole("button", { name: /^\/home\/me\/repos\/app\/target/ }));
+    await within(container).findByRole("region", { name: "Items" });
+    fireEvent.click(within(region(container)).getByRole("button", { name: /^\/home\/me\/repos\/app\/target/ }));
     fireEvent.input(await within(container).findByLabelText("Why keep it"), { target: { value: "- scratch for PR 12" } });
     const keep = within(container).getByRole("button", { name: "Keep" });
     await waitFor(() => expect(keep).toBeEnabled());
@@ -209,13 +278,80 @@ describe("the items", () => {
   it("shows what's in use or kept with why, and Stop keeping takes an item off the Keep list", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
-    const region = await within(container).findByRole("region", { name: "Items" });
-    fireEvent.click(within(region).getByRole("tab", { name: "In use or kept · 2" }));
+    await within(container).findByRole("region", { name: "Items" });
+    show(container, "in_use");
     await waitFor(() => expect(titles(container)).toHaveLength(2));
+    expect(region(container).textContent).toContain("Nothing in use or kept can be cleaned.");
     const kept = titles(container).find((row) => row.startsWith("/private/tmp/review"));
     expect(kept).toContain("Kept: another session reviews here");
-    fireEvent.click(within(region).getByRole("button", { name: /^\/private\/tmp\/review/ }));
-    fireEvent.click(await within(region).findByRole("button", { name: "Stop keeping" }));
+    fireEvent.click(within(region(container)).getByRole("button", { name: /^\/private\/tmp\/review/ }));
+    fireEvent.click(await within(region(container)).findByRole("button", { name: "Stop keeping" }));
     await waitFor(() => expect(fake.unkept).toEqual([["/private/tmp/review"]]));
+  });
+});
+
+describe("the disk map", () => {
+  /** Each element scrollIntoView was called on, in order. */
+  const scrolled: Element[] = [];
+  beforeEach(() => {
+    scrolled.length = 0;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+  });
+  const map = async (container: HTMLElement) => within(container).findByRole("group", { name: /^Disk map/ });
+  const tile = async (container: HTMLElement, name: string) => within(await map(container)).getByRole("button", { name: new RegExp(`^${name.replace(/[/.]/g, "\\$&")},`) });
+
+  it("colors each item's tile by its verdict, and folders Trubbish doesn't label gray", async () => {
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(mapped)).actions });
+    expect(await tile(container, "app/target")).toHaveAttribute("data-tone", "danger");
+    expect(await tile(container, "app/target")).toHaveAccessibleName("app/target, 150 GiB, Can be deleted");
+    expect(await tile(container, "app-merged")).toHaveAttribute("data-tone", "warning");
+    expect(await tile(container, "busy/target")).toHaveAccessibleName("busy/target, 2.0 GiB, In use");
+    expect(await tile(container, "notes")).toHaveAttribute("data-tone", "neutral");
+    expect(within(await map(container)).getByRole("group", { name: ".cache, 20.0 GiB" })).toBeInTheDocument();
+    expect(await tile(container, "uv")).toHaveAccessibleName("uv, 20.0 GiB, Can be deleted");
+    // Library holds nothing Trubbish recognizes, so it is one gray tile.
+    expect(await tile(container, "Library")).toHaveAttribute("data-tone", "neutral");
+    // The temporary folder and a 2 MiB file are each under 1% of the map and offer nothing.
+    expect(await tile(container, "Everything else")).toHaveAccessibleName("Everything else, 2.0 GiB");
+  });
+
+  it("scrolls to the row of the tile clicked and marks it, switching to the view that shows it", async () => {
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(mapped)).actions });
+    fireEvent.click(await tile(container, "app/target"));
+    const target = () => container.querySelector('.pt-selectable-row[data-key="/home/me/repos/app/target"]');
+    await waitFor(() => expect(target()).toHaveAttribute("aria-current", "true"));
+    expect(scrolled).toEqual([target()]);
+    expect(await tile(container, "app/target")).toHaveAttribute("aria-current", "true");
+
+    fireEvent.click(await tile(container, "app-merged"));
+    const merged = () => container.querySelector('.pt-selectable-row[data-key="/home/me/repos/app-merged"]');
+    await waitFor(() => expect(merged()).toHaveAttribute("aria-current", "true"));
+    expect((within(container).getByLabelText("Show") as HTMLSelectElement).value).toBe("check_first");
+    expect(scrolled.at(-1)).toBe(merged());
+
+    fireEvent.click(await tile(container, "busy/target"));
+    const busy = () => container.querySelector('.t-busy [data-key="/home/me/repos/busy/target"]');
+    await waitFor(() => expect(busy()).toHaveAttribute("aria-current", "true"));
+    expect((within(container).getByLabelText("Show") as HTMLSelectElement).value).toBe("in_use");
+    expect(scrolled.at(-1)).toBe(busy());
+  });
+
+  it("opens the size list to a folder's tile, and Everything else goes nowhere", async () => {
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(mapped)).actions });
+    fireEvent.click(await tile(container, "notes"));
+    await waitFor(() => expect(row(container, "notes")).toHaveAttribute("aria-current", "true"));
+    expect(scrolled).toEqual([container.querySelector('[data-key="/home/me/repos/notes"]')]);
+    fireEvent.click(await tile(container, "Everything else"));
+    expect(scrolled).toHaveLength(1);
+  });
+
+  it("leaves a checked row checked when a tile switches the view", async () => {
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(mapped)).actions });
+    const items = await within(container).findByRole("region", { name: "Items" });
+    fireEvent.click(within(items).getByRole("checkbox", { name: "/home/me/repos/app/target" }));
+    fireEvent.click(await tile(container, "app-merged"));
+    await waitFor(() => expect(items.querySelector(".pt-selectable-summary")?.textContent).toBe("1 selected · frees 150 GiB · 1 not shown"));
   });
 });

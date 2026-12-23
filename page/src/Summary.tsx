@@ -35,19 +35,24 @@ export function Summary(props: { store: PageStore; view: ViewResponse }) {
       </div>
       <Show when={scan()} fallback={<p class="t-quiet">{props.view.running ? "No scan yet. Trubbish scans as it starts." : "No scan yet."}</p>}>
         {(scan) => (
-          <p class="t-space">
-            <strong>{size(scan().space.free)} free</strong> · {size(scan().space.total - scan().space.free)} used of {size(scan().space.total)} · scanned {localTime(scan().finished_at)}
-          </p>
+          <div class="t-verdict">
+            <div class="t-verdict-words">
+              <Show when={props.view.totals}>{(totals) => <p class="t-big">{size(totals().can_be_deleted)} can be deleted</p>}</Show>
+              <p class="t-space">
+                {[
+                  `${size(scan().space.free)} free of ${size(scan().space.total)}`,
+                  `${size(scan().space.total - scan().space.free)} used`,
+                  props.view.totals && `${size(props.view.totals.check_first)} to check first`,
+                  `scanned ${localTime(scan().finished_at)}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            </div>
+            <History history={props.view.history} />
+          </div>
         )}
       </Show>
-      <Show when={props.view.totals}>
-        {(totals) => (
-          <p>
-            <strong>{size(totals().can_be_deleted)} can be deleted</strong> · {size(totals().check_first)} to check first
-          </p>
-        )}
-      </Show>
-      <History history={props.view.history} />
       <Show when={props.view.scanning_since}>{(since) => <p class="t-quiet" role="status">Scanning since {localTime(since())}…</p>}</Show>
       <Show when={!props.view.running}>
         <p class="t-quiet">Trubbish isn't running, so it can't scan. Start runs it in Prompting Time.</p>

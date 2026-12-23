@@ -78,12 +78,31 @@ The menu bar reads such as **358 GiB free · 150 GiB can be deleted**, free spac
 volume each time. Below 50 GiB free (the `low_disk_gib` setting), Needs you lists **Disk almost
 full: 41 GiB free · 150 GiB can be deleted**, which opens the page, until there is more free again.
 
+## The page
+
+The page leads with what can be deleted and the 30-day chart, then a disk map: each tile's area is
+what deleting it frees, red for Can be deleted, amber for Check first, gray for in use, kept, or not
+labeled, grouped by the folders in the home folder, with the temporary folder as one group; a
+group under 1% of the map that offers nothing joins Everything else. Each
+byte is in the innermost item holding it, as the totals count it, and Docker's items stay off the
+map, since their bytes are inside Docker's disk image, which the map counts in its folder. Clicking a
+tile shows its row: an item's in the list, switching the view if it must; a folder's in the size
+list, opened to it.
+
+The list below shows one view at a time. What it offers for cleaning has a checkbox; what's in use
+or kept follows, without one. Checked rows stay checked in every view, and the header reads such as
+**2 selected · frees 156 GiB · 1 not shown**; an item a new scan finds in use or gone is unchecked.
+**Clean** stays off until cleaning arrives.
+
 ## Install from a checkout
 
 ```sh
 cargo build --release && mkdir -p libexec && install -m 755 target/release/trubbish libexec/trubbish
 (cd page && npm ci && npm run build)
 ```
+
+Until Ditto 0.10.0 is published, the page builds only with a pack of Ditto's `trubbish-parts`
+branch installed after `npm ci` (`npm install --no-save <pack>.tgz`); AGENTS.md says more.
 
 Then add the folder in Prompting Time's plugins. Its state is in `~/.local/state/trubbish`
 (`$XDG_STATE_HOME/trubbish`): one JSON file per scan and `history.jsonl` in `scans/`, `keep.json`,

@@ -15,8 +15,15 @@ body {
 }
 
 h1,
+h2,
 p {
   margin: 0;
+}
+
+h2 {
+  font-size: var(--s-size-sm);
+  font-weight: var(--s-weight-semibold);
+  color: var(--s-text-secondary);
 }
 
 ul {
@@ -50,6 +57,38 @@ ul {
   font-size: var(--s-size-lg);
 }
 
+/* What can be deleted, large, over free space and when Trubbish scanned, with the 30-day chart
+   beside them; a border sets the panel apart, not a fill. */
+.t-verdict {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 22rem);
+  align-items: start;
+  gap: var(--s-space-16);
+  padding: var(--s-space-12) var(--s-space-16);
+  border: var(--s-border-thin) var(--s-border-style) var(--s-border-muted);
+  border-radius: var(--s-radius-md);
+}
+
+@media (max-width: 40rem) {
+  .t-verdict {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.t-big {
+  font-size: var(--s-size-xl);
+  font-weight: var(--s-weight-semibold);
+}
+
+.t-map {
+  display: grid;
+  gap: var(--s-space-4);
+}
+
+.t-map-hint {
+  font-size: var(--s-size-xs);
+}
+
 .t-quiet {
   color: var(--s-text-secondary);
 }
@@ -77,10 +116,32 @@ ul {
   gap: var(--s-space-8);
 }
 
-.t-items [role="tabpanel"] {
-  display: grid;
+/* The items' header: the Show filter and, until cleaning arrives, why Clean is off. */
+.t-items .pt-selectable-toolbar {
+  flex-wrap: wrap;
+  gap: var(--s-space-12);
+}
+
+/* "Show [Can be deleted · 3]" on one line, as the header's other words are. */
+.t-items .pt-selectable-toolbar .pt-field {
+  display: flex;
+  align-items: center;
   gap: var(--s-space-8);
-  padding-block-start: var(--s-space-8);
+}
+
+.t-busy {
+  display: grid;
+  gap: var(--s-space-4);
+}
+
+/* The in-use row a disk map tile points to, marked as SelectableList marks its current row. */
+.t-busy .t-row[aria-current="true"] {
+  box-shadow: inset 3px 0 0 var(--s-primary);
+}
+
+.t-sizes {
+  display: grid;
+  gap: var(--s-space-4);
 }
 
 /* A row's checks and its Keep form, stepped in under the row. */
