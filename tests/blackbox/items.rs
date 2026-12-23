@@ -439,3 +439,59 @@ fn a_checkout_deeper_than_the_list_goes_makes_a_cache_in_use() {
         "{item:#}"
     );
 }
+
+/// Whooper's cache holds Whooper's own clones, which it makes again for its next review: a clean,
+/// pushed clone in it leaves the cache Can be deleted, while one holding uncommitted files makes
+/// it In use. `node_modules` keeps the full rule: a clean checkout in it makes it Check first.
+#[test]
+fn a_tool_s_own_clones_pass_up_only_what_is_in_use() {
+    let old = now() - 60 * 86_400;
+    let whooper = |trubbish: &Trubbish, git: Value| {
+        trubbish.machine(
+            400 * GIB,
+            json!([
+                folder("~/.cache"),
+                folder("~/.cache/whooper"),
+                folder("~/.cache/whooper/checkouts"),
+                folder("~/.cache/whooper/checkouts/pr-1"),
+                folder("~/.cache/whooper/checkouts/pr-1/.git"),
+                file("~/.cache/whooper/checkouts/pr-1/.git/HEAD", 1, old),
+                file("~/.cache/whooper/checkouts/pr-1/data", 2 * GIB, old),
+                folder("~/app"),
+                file("~/app/package.json", 1, old),
+                folder("~/app/node_modules"),
+                file("~/app/node_modules/big", 2 * GIB, old),
+                folder("~/app/node_modules/dep"),
+                folder("~/app/node_modules/dep/.git"),
+                file("~/app/node_modules/dep/.git/HEAD", 1, old),
+            ]),
+            json!({"git": {"~/.cache/whooper/checkouts/pr-1": git, "~/app/node_modules/dep": {}}}),
+        );
+    };
+    let verdict = |trubbish: &Trubbish, scan: &Value, path: &str| {
+        Trubbish::item(scan, &trubbish.path(path))["verdict"].clone()
+    };
+
+    let trubbish = Trubbish::new();
+    whooper(&trubbish, json!({}));
+    let scan = trubbish.scan_once();
+    let cache = verdict(&trubbish, &scan, "~/.cache/whooper/checkouts");
+    assert_eq!(cache["is"], "can_be_deleted", "{cache:#}");
+    let clone = verdict(&trubbish, &scan, "~/.cache/whooper/checkouts/pr-1");
+    assert_eq!(clone["is"], "check_first", "{clone:#}");
+    let modules = verdict(&trubbish, &scan, "~/app/node_modules");
+    assert_eq!(modules["is"], "check_first", "{modules:#}");
+
+    let trubbish = Trubbish::new();
+    whooper(&trubbish, json!({"uncommitted": 3}));
+    let scan = trubbish.scan_once();
+    let cache = verdict(&trubbish, &scan, "~/.cache/whooper/checkouts");
+    assert_eq!(cache["is"], "in_use", "{cache:#}");
+    assert!(
+        cache["reasons"][0]
+            .as_str()
+            .unwrap()
+            .contains("holds pr-1, which is in use: holds 3 uncommitted files"),
+        "{cache:#}"
+    );
+}

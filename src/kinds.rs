@@ -28,6 +28,11 @@ pub struct Kind {
     pub if_unused: Verdict,
     /// Why it is or isn't temporary, as the page and `explain` say it.
     pub why: &'static str,
+    /// The checkouts in it are the tool's own, which it clones again, such as Whooper's review
+    /// checkouts: one passes up to it only being in use or kept (`checks::judge_nested`), not
+    /// Check first. Elsewhere a checkout makes what holds it no safer, as a git dependency's does
+    /// a `node_modules`.
+    pub owns_checkouts: bool,
 }
 
 pub enum Match {
@@ -168,6 +173,7 @@ pub const KINDS: &[Kind] = &[
         },
         if_unused: Verdict::CanBeDeleted,
         why: "uv downloads packages again when a project needs them",
+        owns_checkouts: false,
     },
     Kind {
         id: "go-build-cache",
@@ -181,6 +187,7 @@ pub const KINDS: &[Kind] = &[
         },
         if_unused: Verdict::CanBeDeleted,
         why: "the next Go build compiles again what it held",
+        owns_checkouts: false,
     },
     Kind {
         id: "go-module-cache",
@@ -194,6 +201,7 @@ pub const KINDS: &[Kind] = &[
         },
         if_unused: Verdict::CanBeDeleted,
         why: "Go downloads modules again when a build needs them",
+        owns_checkouts: false,
     },
     Kind {
         id: "gopls-cache",
@@ -207,6 +215,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "gopls indexes a project again when an editor opens it",
+        owns_checkouts: false,
     },
     Kind {
         id: "npm-cache",
@@ -216,6 +225,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "npm downloads packages again when an install needs them",
+        owns_checkouts: false,
     },
     Kind {
         id: "pnpm-store",
@@ -225,6 +235,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "pnpm downloads packages again; installed node_modules keep their own copies",
+        owns_checkouts: false,
     },
     Kind {
         id: "yarn-cache",
@@ -234,6 +245,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "Yarn downloads packages again when an install needs them",
+        owns_checkouts: false,
     },
     Kind {
         id: "pip-cache",
@@ -243,6 +255,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "pip downloads packages again when an install needs them",
+        owns_checkouts: false,
     },
     Kind {
         id: "homebrew-cache",
@@ -253,7 +266,8 @@ pub const KINDS: &[Kind] = &[
         // than this item, and outside what the remover's sandbox lets it write.
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
-        why: "Homebrew downloads a package again to install it",
+        why: "Homebrew downloads a package, or clones a formula's source, again to install it",
+        owns_checkouts: true,
     },
     Kind {
         id: "whooper-cache",
@@ -267,6 +281,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "Whooper clones and builds it again for its next review",
+        owns_checkouts: true,
     },
     Kind {
         id: "codex-transcripts",
@@ -280,6 +295,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Trash,
         if_unused: Verdict::CheckFirst,
         why: "your past Codex chats, which nothing can make again",
+        owns_checkouts: false,
     },
     Kind {
         id: "claude-transcripts",
@@ -289,6 +305,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Trash,
         if_unused: Verdict::CheckFirst,
         why: "your past Claude Code chats, which nothing can make again",
+        owns_checkouts: false,
     },
     Kind {
         id: "cargo-target",
@@ -305,6 +322,7 @@ pub const KINDS: &[Kind] = &[
         },
         if_unused: Verdict::CanBeDeleted,
         why: "cargo build makes it again",
+        owns_checkouts: false,
     },
     Kind {
         id: "node-modules",
@@ -317,6 +335,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
         why: "the project's package manager installs it again",
+        owns_checkouts: false,
     },
     Kind {
         id: "git-worktree",
@@ -326,6 +345,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::SaveThenRemoveWorktree,
         if_unused: Verdict::CheckFirst,
         why: "a checkout holds notes and files git doesn't track",
+        owns_checkouts: false,
     },
     Kind {
         id: "git-clone",
@@ -335,6 +355,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Trash,
         if_unused: Verdict::CheckFirst,
         why: "a repository holds notes and files git doesn't track, and its branches",
+        owns_checkouts: false,
     },
     Kind {
         id: "docker-volume-unnamed",
@@ -344,6 +365,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Docker(&["docker", "volume", "rm"]),
         if_unused: Verdict::CanBeDeleted,
         why: "a container left it behind, and nothing can name it to use it again",
+        owns_checkouts: false,
     },
     Kind {
         id: "docker-volume-named",
@@ -353,6 +375,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Docker(&["docker", "volume", "rm"]),
         if_unused: Verdict::CheckFirst,
         why: "a named volume may hold data such as a local database",
+        owns_checkouts: false,
     },
     Kind {
         id: "docker-image",
@@ -362,6 +385,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Docker(&["docker", "image", "rm"]),
         if_unused: Verdict::CanBeDeleted,
         why: "Docker pulls or builds it again",
+        owns_checkouts: false,
     },
     Kind {
         id: "docker-build-cache",
@@ -371,6 +395,7 @@ pub const KINDS: &[Kind] = &[
         remove: Remove::Docker(&["docker", "builder", "prune", "--all", "--force"]),
         if_unused: Verdict::CanBeDeleted,
         why: "the next docker build builds its steps again",
+        owns_checkouts: false,
     },
 ];
 

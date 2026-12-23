@@ -91,9 +91,11 @@ pub fn judge(if_unused: &Verdict, checks: &[CheckResult], kept: Option<&str>) ->
 /// Makes each item no safer than anything inside it, once `judge` has judged each alone. An item
 /// holding one In use is In use too, and one holding a Kept item is Kept, each with a reason
 /// naming the item inside, such as `holds .worktrees/b, which is in use: holds 2 commits on no
-/// remote`; one that would be Can be deleted holding one to Check first is Check first. Items are
-/// taken deepest first, so a verdict passes up through every item holding it. Docker's items hold
-/// no path and nest in nothing.
+/// remote`; one that would be Can be deleted holding one to Check first is Check first, but for a
+/// checkout in a kind that owns its checkouts (`Kind::owns_checkouts`), such as Whooper's clones in
+/// its cache, which passes up only being in use or kept. Items are taken deepest first, so a
+/// verdict passes up through every item holding it. Docker's items hold no path and nest in
+/// nothing.
 pub fn judge_nested(items: &mut [Item]) {
     let by_path: HashMap<PathBuf, usize> = items
         .iter()
@@ -126,6 +128,7 @@ pub fn judge_nested(items: &mut [Item]) {
             Verdict::Kept { why } => Some(Verdict::Kept {
                 why: format!("holds {name}, which is kept: {why}"),
             }),
+            Verdict::CheckFirst if owned(&items[*outer], &items[inner]) => None,
             Verdict::CheckFirst => Some(Verdict::CheckFirst),
             Verdict::CanBeDeleted => None,
         };
@@ -144,6 +147,13 @@ pub fn judge_nested(items: &mut [Item]) {
             _ => {}
         }
     }
+}
+
+/// Whether `inner` is a checkout that `outer`'s kind owns, as its tool clones it again.
+fn owned(outer: &Item, inner: &Item) -> bool {
+    let kind = |item: &Item| crate::kinds::by_id(&item.kind);
+    kind(outer).is_some_and(|kind| kind.owns_checkouts)
+        && kind(inner).is_some_and(|kind| kind.is_checkout())
 }
 
 fn result(check: &str, in_use: bool, says: String) -> CheckResult {
