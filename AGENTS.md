@@ -107,6 +107,9 @@ Every product moves to the same eevee commit and Ditto version in one pass.
 - `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
   default), and `scan-now`; `src/status.rs`: status format 2
   with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
+- `scripts/build-release`: the release archives, one for macOS and one for `linux-x86_64`
+  (Prompting Time's cloud instance, built in Docker on its image's Debian), each one folder with
+  the manifest, `libexec/trubbish`, and the built page.
 - `tests/blackbox/`: the real binary against a throwaway `XDG_STATE_HOME` and `HOME`, and with
   `Trubbish::on_helper` a stand-in for the storage helper (`fake_helper.rs`); the chat
   tests run eevee's stand-in CLIs from `eevee::fake` (the dev-dependency's `fake` feature), at

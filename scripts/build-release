@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Builds Trubbish's release archives, which Prompting Time installs, pinned by their SHA-256:
+#
+#   scripts/build-release
+#
+# It writes, where <version> is prompting-time-plugin.json's:
+#
+# - release/trubbish-<version>-macos.tar.gz, for the Mac: libexec/trubbish built for both Mac
+#   processors;
+# - release/trubbish-<version>-linux-x86_64.tar.gz, for Prompting Time's cloud instance:
+#   libexec/trubbish built for x86_64 Linux;
+#
+# and each one's .sha256 beside it, as shasum -a 256 prints it. Each archive holds one folder,
+# trubbish-<version>/: the files HEAD tracks, as git archive writes them (bin/trubbish, the start
+# command, runs libexec/trubbish), the binary, and page/dist, which npm ci and npm run build make
+# from page/. The checkout must have no changes git sees, so the binaries and the page are HEAD's.
+#
+# The Linux binary is built in Docker, in the official Rust image for linux/amd64 on Debian trixie,
+# the release the cloud's image (deploy/Dockerfile in Prompting Time) runs, so it links against the
+# glibc it runs with; on Apple silicon, Docker runs it through Rosetta or QEMU. Its Cargo downloads
+# stay in the Docker volumes trubbish-cargo-registry and trubbish-cargo-git, and its build in
+# target/linux-x86_64/.
+set -euo pipefail
+
+# The Rust image the Linux binary is built in; its Debian release must be the cloud image's.
+rust_image="rust:1.99.0-trixie"
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+version="$(node -p 'require("./prompting-time-plugin.json").version')"
+entry="$(node -p 'require("./prompting-time-plugin.json").page.entry')"
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "build-release: the checkout has changes git sees, and the archives hold HEAD's files; commit or stash them" >&2
+  exit 1
+fi
+(cd page && npm ci --no-audit --no-fund && npm run build)
+[[ -f "$entry" ]] || { echo "build-release: the build left no $entry, the page prompting-time-plugin.json names" >&2; exit 1; }
+# One Mac binary for both processors: Apple silicon and Intel builds joined with lipo.
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+  cargo build --release --locked --target "$target"
+done
+# --help runs the binary, so a build that can't start on the cloud fails here.
+docker run --rm --platform linux/amd64 \
+  -v "$root:/src" -w /src \
+  -v trubbish-cargo-registry:/usr/local/cargo/registry \
+  -v trubbish-cargo-git:/usr/local/cargo/git \
+  -e CARGO_TARGET_DIR=/src/target/linux-x86_64 \
+  "$rust_image" \
+  sh -c 'cargo build --release --locked && target/linux-x86_64/release/trubbish --help > /dev/null'
+
+name="trubbish-$version"
+# The traps come before the stage folder, so no signal leaves it behind.
+stage=""
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 130' INT TERM HUP
+stage="$(trap '' INT TERM HUP; mktemp -d)"
+mkdir -p release
+for system in macos linux-x86_64; do
+  folder="$stage/$system/$name"
+  mkdir -p "$folder"
+  git archive --format=tar HEAD | tar -x -C "$folder"
+  cp -R page/dist "$folder/page/dist"
+  mkdir -p "$folder/libexec"
+  if [[ "$system" == macos ]]; then
+    lipo -create -output "$folder/libexec/trubbish" target/aarch64-apple-darwin/release/trubbish \
+      target/x86_64-apple-darwin/release/trubbish
+    lipo -info "$folder/libexec/trubbish"
+    "$folder/bin/trubbish" --help > /dev/null
+  else
+    install -m 755 target/linux-x86_64/release/trubbish "$folder/libexec/trubbish"
+  fi
+  archive="$name-$system.tar.gz"
+  # COPYFILE_DISABLE and --no-xattrs keep macOS's tar from adding ._ files and LIBARCHIVE.xattr
+  # headers for extended attributes, which GNU tar on Linux warns about; the files go as root's
+  # rather than as this Mac's user's.
+  COPYFILE_DISABLE=1 tar -czf "release/$archive" --no-xattrs --uid 0 --gid 0 --uname root \
+    --gname root -C "$stage/$system" "$name"
+  (cd release && shasum -a 256 "$archive" > "$archive.sha256")
+  echo "release/$archive"
+  echo "release/$archive.sha256"
+done

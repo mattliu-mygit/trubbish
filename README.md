@@ -405,6 +405,22 @@ Time's storage helper, part of its server, which runs as root, works for Trubbis
 - **Held.** The page lists what Prompting Time holds for Trubbish, with when it goes, and **Put
   back** moves one back to where it was, once you confirm a request naming its held ID; refused if
   something is there now or the folder it was in is gone.
+- **Without `machine_storage`** Trubbish scans only its own home folder and `/tmp`, and cleans
+  with its own remover, which sandboxes itself with Landlock: on a Linux without Landlock it
+  cleans nothing and the clean's summary says so.
+- **Not there.** Memory is macOS only, so the Memory tab says so. The instance has no Docker, so a
+  scan finds no Docker items. The chat's agent runs its CLI as Trubbish's user, whose home holds
+  no login, so it answers that it isn't logged in. Trubbish itself reaches no host; the chat's
+  agent needs its AI's, which the instance's `--egress` must allow: `api.anthropic.com` for Claude
+  Code, `api.devin.ai` and `app.devin.ai` for Devin, `api.openai.com` and `chatgpt.com` for Codex.
+
+## Install a release
+
+`scripts/build-release` builds `release/trubbish-<version>-macos.tar.gz`, for a Mac with either
+processor, and `release/trubbish-<version>-linux-x86_64.tar.gz`, for Prompting Time's cloud
+instance, each with its SHA-256 beside it. Install the one for the machine Prompting Time runs on,
+from the file or a release URL, with that SHA-256. The script builds the Linux binary in Docker
+(`linux/amd64`, Debian trixie, as the cloud's image), so it needs Docker running.
 
 ## Install from a checkout
 
@@ -417,4 +433,6 @@ cargo build --release && mkdir -p libexec && install -m 755 target/release/trubb
 Then add the folder in Prompting Time's plugins. Its state is in `~/.local/state/trubbish`
 (`$XDG_STATE_HOME/trubbish`): one JSON file per scan and `history.jsonl` in `scans/`, `keep.json`,
 `settings.toml`, a clean's request and progress in `clean/`, the chats in `chats/` with `chat`
-naming the one the page shows, and `agent-view.json`, the view the agent last switched to.
+naming the one the page shows, and `agent-view.json`, the view the agent last switched to. What it
+can make again is in `~/.cache/trubbish` (`$XDG_CACHE_HOME/trubbish`): each chat's agent's working
+folder in `chats/`, and the AIs' model lists in `choices/`, kept an hour.
