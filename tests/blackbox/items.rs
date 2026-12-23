@@ -332,3 +332,46 @@ fn keep_takes_a_reason_starting_with_a_dash_as_one_argument() {
         format!("Trubbish keeps {path}: - scratch for PR 12")
     );
 }
+
+/// A checkout inside a cache item, as a package manager's git dependency is: the cache is no
+/// safer than the checkout, here with 3 uncommitted files, and a clean checkout makes it Check
+/// first, since deleting the cache deletes the checkout too.
+#[test]
+fn a_checkout_inside_a_cache_item_makes_it_no_safer() {
+    let old = now() - 60 * 86_400;
+    let trubbish = Trubbish::new();
+    trubbish.machine(
+        400 * GIB,
+        json!([
+            folder("~/app"),
+            file("~/app/package.json", 1, old),
+            folder("~/app/node_modules"),
+            file("~/app/node_modules/big", 2 * GIB, old),
+            folder("~/app/node_modules/dep"),
+            file("~/app/node_modules/dep/.git", 1, old),
+            folder("~/web"),
+            file("~/web/package.json", 1, old),
+            folder("~/web/node_modules"),
+            file("~/web/node_modules/big", 2 * GIB, old),
+            folder("~/web/node_modules/lib"),
+            folder("~/web/node_modules/lib/.git"),
+            file("~/web/node_modules/lib/.git/HEAD", 1, old),
+        ]),
+        json!({"git": {
+            "~/app/node_modules/dep": {"uncommitted": 3},
+            "~/web/node_modules/lib": {},
+        }}),
+    );
+    let scan = trubbish.scan_once();
+    let app = Trubbish::item(&scan, &trubbish.path("~/app/node_modules"));
+    assert_eq!(app["verdict"]["is"], "in_use", "{app:#}");
+    assert!(
+        app["verdict"]["reasons"][0]
+            .as_str()
+            .unwrap()
+            .contains("holds dep, which is in use: holds 3 uncommitted files"),
+        "{app:#}"
+    );
+    let web = Trubbish::item(&scan, &trubbish.path("~/web/node_modules"));
+    assert_eq!(web["verdict"]["is"], "check_first", "{web:#}");
+}

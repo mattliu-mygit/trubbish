@@ -513,6 +513,16 @@ fn session_three(helper: bool) {
     );
     // Kept: a folder whose .git file had gone; unrecognized.
     fx.data("/tmp/wt-lost-git", 5 * DAY);
+    // Not from a session, the rule its checks of uncommitted work imply: a cache item, here
+    // `node_modules`, holding a git dependency's checkout with uncommitted files is kept, as the
+    // checkout would be.
+    fx.file("~/repos/web/package.json", 0, 30 * DAY);
+    fx.data("~/repos/web/node_modules", 10 * DAY);
+    fx.clone(
+        "~/repos/web/node_modules/dep",
+        10 * DAY,
+        json!({"uncommitted": 3}),
+    );
     // Kept: an audit folder's results; its clones, clean and pushed, were removed.
     fx.data("~/scratch/audit", 8 * DAY);
     fx.clone("~/scratch/audit/fix/clone-1", 8 * DAY, json!({}));
@@ -558,6 +568,8 @@ fn session_three(helper: bool) {
             kept("/tmp/wt-kept", Kept("another session's PR worktree")),
             kept("~/repos/app-forge-ui", InUse("38 uncommitted files")),
             kept("~/repos/app-forge-stack", InUse("1 uncommitted file")),
+            kept("~/repos/web/node_modules", InUse("3 uncommitted files")),
+            kept("~/repos/web/node_modules/dep", InUse("3 uncommitted files")),
             kept("/tmp/wt-detached", InUse("2 commits no branch holds")),
             kept("/tmp/wt-lost-git", NotAnItem),
             kept("~/scratch/audit", NotAnItem),

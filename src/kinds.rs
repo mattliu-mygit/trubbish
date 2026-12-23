@@ -530,8 +530,11 @@ pub struct Found<'a> {
 }
 
 /// The folders in `roots` the kinds recognize. `markers` holds each listed folder's markers, by
-/// path. A root itself is never an item, nor anything beneath an item other than a checkout, so a
-/// worktree's `target/` is an item of its own but a cache's insides are not.
+/// path. A root itself is never an item. Beneath an item that isn't a checkout only checkouts are
+/// items, so a cache's insides are not, but a git dependency's checkout in `node_modules` is, and
+/// the cache is no safer than it (`checks::judge_nested`); beneath a checkout every kind is, so a
+/// worktree's `target/` is an item of its own. The tree lists every checkout and each folder
+/// holding one whatever its size (`scan::tree`), so this finds them all.
 pub fn recognize<'a>(
     roots: &'a [Node],
     home: &Path,
@@ -540,16 +543,18 @@ pub fn recognize<'a>(
     let mut found = Vec::new();
     for root in roots {
         let path = Path::new(&root.name);
-        look(root, path, None, home, markers, &mut found);
+        look(root, path, None, false, home, markers, &mut found);
     }
     found
 }
 
-/// Recognizes the folders beneath `node`, at `path`, inside the checkout `checkout` if any.
+/// Recognizes the folders beneath `node`, at `path`, inside the checkout `checkout` if any; only
+/// checkouts when `in_item`, beneath an item that isn't one.
 fn look<'a>(
     node: &'a Node,
     path: &Path,
     checkout: Option<&Path>,
+    in_item: bool,
     home: &Path,
     markers: &std::collections::HashMap<std::path::PathBuf, Markers>,
     found: &mut Vec<Found<'a>>,
@@ -562,15 +567,18 @@ fn look<'a>(
     {
         let child_path = path.join(&child.name);
         let own = markers.get(&child_path).copied().unwrap_or_default();
-        let kind = KINDS.iter().find(|kind| match &kind.matches {
-            Match::Dir { name, beside } => child.name == *name && here.has(*beside),
-            Match::GitWorktree => own.has(Markers::GIT_FILE),
-            Match::GitClone => own.has(Markers::GIT_FOLDER),
-            Match::Home(patterns) => child_path
-                .strip_prefix(home)
-                .is_ok_and(|relative| patterns.iter().any(|pattern| fits(relative, pattern))),
-            Match::DockerVolume { .. } | Match::DockerImage | Match::DockerBuildCache => false,
-        });
+        let kind = KINDS
+            .iter()
+            .filter(|kind| !in_item || kind.is_checkout())
+            .find(|kind| match &kind.matches {
+                Match::Dir { name, beside } => child.name == *name && here.has(*beside),
+                Match::GitWorktree => own.has(Markers::GIT_FILE),
+                Match::GitClone => own.has(Markers::GIT_FOLDER),
+                Match::Home(patterns) => child_path
+                    .strip_prefix(home)
+                    .is_ok_and(|relative| patterns.iter().any(|pattern| fits(relative, pattern))),
+                Match::DockerVolume { .. } | Match::DockerImage | Match::DockerBuildCache => false,
+            });
         if let Some(kind) = kind {
             found.push(Found {
                 path: child_path.clone(),
@@ -578,13 +586,22 @@ fn look<'a>(
                 kind,
                 project: checkout.unwrap_or(path).to_owned(),
             });
-            if !kind.is_checkout() {
-                continue;
+            if kind.is_checkout() {
+                look(
+                    child,
+                    &child_path,
+                    Some(&child_path),
+                    false,
+                    home,
+                    markers,
+                    found,
+                );
+            } else {
+                look(child, &child_path, checkout, true, home, markers, found);
             }
-            look(child, &child_path, Some(&child_path), home, markers, found);
             continue;
         }
-        look(child, &child_path, checkout, home, markers, found);
+        look(child, &child_path, checkout, in_item, home, markers, found);
     }
 }
 
@@ -755,6 +772,8 @@ mod tests {
                 ("/home/me/repos/app/node_modules".into(), "node-modules"),
                 ("/home/me/.cache/uv".into(), "uv-cache"),
                 ("/home/me/.cache/whooper/checkouts".into(), "whooper-cache"),
+                // A checkout in a cache is an item, which the cache is no safer than.
+                ("/home/me/.cache/whooper/checkouts/pr-1".into(), "git-clone",),
                 (
                     "/home/me/.codex/sessions/2026/11".into(),
                     "codex-transcripts"
