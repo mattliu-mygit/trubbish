@@ -148,10 +148,12 @@ items first, through a remover that can write only in them:
   its project**. It opens each item from `/` without following a link, and leaves it unless it is
   still the folder you confirmed, by device and inode; it re-reads each file's device and inode just
   before unlinking it, and never crosses into another volume.
-- **Never these.** Your home folder, `~/.ssh`, `~/.gnupg`, the Keychains, `~/Documents`,
-  `~/Desktop`, iCloud Drive and other cloud drives, Prompting Time's own folder, anything in a
-  repository's `.git`, anything outside the home and temporary folders, and a plain folder that is
-  a repository's main checkout.
+- **Never these.** Your home folder, `~/.ssh`, `~/.gnupg`, the Keychains, iCloud Drive and other
+  cloud drives, Prompting Time's own folder, anything in a repository's `.git`, anything outside
+  the home and temporary folders, and a plain folder that is a repository's main checkout. In
+  `~/Documents` and `~/Desktop` only build output and caches, such as a `target/` or a
+  `node_modules`; never the folders themselves or anything else in them, such as a worktree or a
+  clone. A scan leaves unoffered what a clean would refuse, saying why.
 - **How each goes.** What a tool manages goes by its own command, with the tool's folder setting
   pointed at the item: `cargo clean` (`CARGO_TARGET_DIR`), `uv cache clean` (`UV_CACHE_DIR`), `go
   clean -cache` (`GOCACHE`) and `-modcache` (`GOMODCACHE`), `docker volume rm`, `docker image rm`,

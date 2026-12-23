@@ -332,7 +332,7 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
         })?;
         let path = Path::new(id);
         let found = if id.starts_with('/') {
-            if let Some(why) = disk::protected(path, home) {
+            if let Some(why) = disk::protected(path, home, kind.id) {
                 return Err(format!("{id}: {why}"));
             }
             Some(disk.identify(path)?)
@@ -466,7 +466,7 @@ fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<
     }
     let path = Path::new(id);
     if id.starts_with('/') {
-        if let Some(why) = disk::protected(path, home) {
+        if let Some(why) = disk::protected(path, home, kind.id) {
             return Err(format!("{}: {why}", shown(id)));
         }
         if planned.identity.is_none() {

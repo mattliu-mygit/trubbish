@@ -265,26 +265,91 @@ fn replaced_before_the_run(trubbish: Trubbish) {
     assert!(Path::new(&a).exists());
 }
 
+/// In `~/Documents` and `~/Desktop` Trubbish cleans only build output and caches: a `target/` in a
+/// worktree in `~/Documents` is offered and cleans, while the worktree, a clone that is
+/// `~/Documents` itself, and a worktree on the Desktop are never offered, each saying why, and
+/// `clean --print` refuses them.
 #[test]
-fn protected_places_are_refused() {
+fn in_documents_only_build_output_is_offered_and_cleaned() {
     let trubbish = Trubbish::new();
+    let wt = trubbish.home.join("Documents/.worktrees/wt");
+    fs::create_dir_all(wt.join("target/debug")).unwrap();
+    fs::write(wt.join(".git"), "gitdir: ../../.git/worktrees/wt\n").unwrap();
+    fs::write(wt.join("Cargo.toml"), "[package]\n").unwrap();
+    fs::write(wt.join("target/debug/app"), "x").unwrap();
+    let bin = trubbish.home.join(".cargo/bin");
+    fs::create_dir_all(&bin).unwrap();
+    // Cleans what CARGO_TARGET_DIR names, as `cargo clean` does.
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\n[ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     trubbish.machine(
         400 * GIB,
         json!([
+            {"path": "~/Documents", "kind": "folder"},
+            {"path": "~/Documents/.git", "kind": "folder"},
+            {"path": "~/Documents/.git/HEAD", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/Documents/.worktrees", "kind": "folder"},
+            {"path": "~/Documents/.worktrees/wt", "kind": "folder"},
+            {"path": "~/Documents/.worktrees/wt/.git", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/Documents/.worktrees/wt/Cargo.toml", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/Documents/.worktrees/wt/data", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
+            {"path": "~/Documents/.worktrees/wt/target", "kind": "folder"},
+            {"path": "~/Documents/.worktrees/wt/target/build", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
             {"path": "~/Desktop", "kind": "folder"},
             {"path": "~/Desktop/wt", "kind": "folder"},
             {"path": "~/Desktop/wt/.git", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
             {"path": "~/Desktop/wt/data", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
         ]),
-        json!({"git": {"~/Desktop/wt": {}}}),
+        json!({"git": {
+            "~/Documents": {},
+            "~/Documents/.worktrees/wt": {},
+            "~/Desktop/wt": {},
+        }}),
     );
     let _running = scanned(&trubbish, false);
-    let wt = trubbish.path("~/Desktop/wt");
-    let error = trubbish.refused(&["clean", &wt, "--print"]);
-    assert!(
-        error.contains("Desktop, which Trubbish never deletes from"),
-        "{error}"
+    let scan = trubbish.json(&["view"])["scan"].clone();
+    for (id, says) in [
+        (
+            "~/Documents",
+            "Documents, which Trubbish never deletes from",
+        ),
+        (
+            "~/Documents/.worktrees/wt",
+            "in ~/Documents, where Trubbish cleans only build output and caches",
+        ),
+        (
+            "~/Desktop/wt",
+            "in ~/Desktop, where Trubbish cleans only build output and caches",
+        ),
+    ] {
+        let id = trubbish.path(id);
+        let item = Trubbish::item(&scan, &id);
+        assert_eq!(item["verdict"]["is"], "in_use", "{item:#}");
+        assert!(
+            item["verdict"]["reasons"].to_string().contains(says),
+            "{item:#}"
+        );
+        let error = trubbish.refused(&["clean", &id, "--print"]);
+        assert!(error.contains(says), "{error}");
+    }
+
+    let target = trubbish.path("~/Documents/.worktrees/wt/target");
+    let item = Trubbish::item(&scan, &target);
+    assert_eq!(item["verdict"]["is"], "can_be_deleted", "{item:#}");
+    confirm(&trubbish, &[&target]);
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(target.clone(), "deleted".into())],
+        "{cleaning:#}"
     );
+    assert!(!Path::new(&target).exists());
+    assert!(wt.join("Cargo.toml").exists());
 }
 
 #[test]

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use super::{Disk, sandbox};
 use crate::checks::{self, Machine, Target};
 use crate::clean::{self, Confirmed, How, Planned};
-use crate::page_types::CleaningState;
+use crate::page_types::{CleaningState, Verdict};
 use crate::{Result, kinds, run, scan, settings, state};
 
 /// What the remover reports, one JSON line each on its stdout.
@@ -70,17 +70,23 @@ const PROTECTED: &[&str] = &[
     ".ssh",
     ".gnupg",
     "Library/Keychains",
-    "Documents",
-    "Desktop",
     "Library/Mobile Documents",
     "Library/CloudStorage",
     "Library/Application Support/com.promptingtime.desktop",
 ];
 
-/// Why Trubbish never deletes `path`, or None: it is the home folder or holds it, is in or holds
-/// one of the protected places, is in a repository's `.git`, or is outside the folders Trubbish
-/// scans.
-pub fn protected(path: &Path, home: &Path) -> Option<String> {
+/// The places in a home folder where Trubbish deletes only what a command makes again: an item in
+/// one whose kind is Can be deleted when unused, such as a `target/` or a `node_modules`. The
+/// place itself, anything holding it, and every other item in it, such as a worktree, a clone, or
+/// a transcript, it never deletes.
+const BUILD_OUTPUT_ONLY: &[&str] = &["Documents", "Desktop"];
+
+/// Why Trubbish never deletes `path`, an item of the kind whose ID is `kind`, or None: it is the
+/// home folder or holds it, is in or holds one of the protected places, is or holds one of the
+/// build-output-only places or is in one and not of a kind a command makes again, is in a
+/// repository's `.git`, or is outside the folders Trubbish scans. A scan leaves unoffered what
+/// this refuses, and `clean --print`, its confirmed run, and the remover refuse it.
+pub fn protected(path: &Path, home: &Path, kind: &str) -> Option<String> {
     if !path.is_absolute()
         || path
             .components()
@@ -91,12 +97,19 @@ pub fn protected(path: &Path, home: &Path) -> Option<String> {
     if home.starts_with(path) {
         return Some("it is or holds your home folder, which Trubbish never deletes".into());
     }
-    for place in PROTECTED {
-        let place = home.join(place);
-        if path.starts_with(&place) || place.starts_with(path) {
+    for place in PROTECTED.iter().chain(BUILD_OUTPUT_ONLY) {
+        let at = home.join(place);
+        if at.starts_with(path) || (path.starts_with(&at) && PROTECTED.contains(place)) {
             return Some(format!(
                 "it is in or holds {}, which Trubbish never deletes from",
-                place.display()
+                at.display()
+            ));
+        }
+        if path.starts_with(&at)
+            && !kinds::by_id(kind).is_some_and(|kind| kind.if_unused == Verdict::CanBeDeleted)
+        {
+            return Some(format!(
+                "it is in ~/{place}, where Trubbish cleans only build output and caches"
             ));
         }
     }
@@ -422,7 +435,7 @@ fn remove_one(
         return Ok((CleaningState::Deleted, None));
     }
     let path = Path::new(&planned.id);
-    if let Some(why) = protected(path, home) {
+    if let Some(why) = protected(path, home, &planned.kind) {
         return skipped(format!("refused: {why}"));
     }
     let (parent, name) = match open_parent(path) {
@@ -1260,30 +1273,50 @@ mod tests {
     #[test]
     fn protected_places_are_refused_and_ordinary_items_are_not() {
         let home = Path::new("/home/me");
-        for path in [
-            "/home/me",
-            "/home",
-            "/home/me/.ssh",
-            "/home/me/.ssh/keys",
-            "/home/me/Library/Keychains/login.keychain-db",
-            "/home/me/Documents/app/node_modules",
-            "/home/me/Desktop/wt",
-            "/home/me/Library/Mobile Documents/com~apple~CloudDocs/app",
-            "/home/me/Library",
-            "/home/me/repos/app/.git",
-            "/home/me/repos/app/.git/worktrees/wt",
-            "/home/me/repos/../.ssh",
-            "/etc/app/node_modules",
-            "relative/target",
+        for (path, kind) in [
+            ("/home/me", "git-clone"),
+            ("/home", "git-clone"),
+            ("/home/me/.ssh", "git-clone"),
+            ("/home/me/.ssh/keys", "node-modules"),
+            ("/home/me/Library/Keychains/login.keychain-db", "uv-cache"),
+            ("/home/me/Documents", "git-clone"),
+            ("/home/me/Documents", "node-modules"),
+            ("/home/me/Desktop/wt", "git-worktree"),
+            ("/home/me/Documents/app", "git-clone"),
+            ("/home/me/Documents/x/.worktrees/wt", "git-worktree"),
+            ("/home/me/Documents/app/notes", "claude-transcripts"),
+            ("/home/me/Documents/app/stuff", "no-such-kind"),
+            ("/home/me/Documents/app/.git/target", "cargo-target"),
+            (
+                "/home/me/Library/Mobile Documents/com~apple~CloudDocs/app/node_modules",
+                "node-modules",
+            ),
+            (
+                "/home/me/Library/CloudStorage/Drive/app/target",
+                "cargo-target",
+            ),
+            ("/home/me/Library", "git-clone"),
+            ("/home/me/repos/app/.git", "git-clone"),
+            ("/home/me/repos/app/.git/worktrees/wt", "git-worktree"),
+            ("/home/me/repos/../.ssh", "git-clone"),
+            ("/etc/app/node_modules", "node-modules"),
+            ("relative/target", "cargo-target"),
         ] {
-            assert!(protected(Path::new(path), home).is_some(), "{path}");
+            assert!(protected(Path::new(path), home, kind).is_some(), "{path}");
         }
-        for path in [
-            "/home/me/repos/app/target",
-            "/home/me/.cache/uv",
-            "/home/me/repos/wt",
+        assert_eq!(
+            protected(Path::new("/home/me/Documents/app"), home, "git-clone").as_deref(),
+            Some("it is in ~/Documents, where Trubbish cleans only build output and caches")
+        );
+        for (path, kind) in [
+            ("/home/me/repos/app/target", "cargo-target"),
+            ("/home/me/.cache/uv", "uv-cache"),
+            ("/home/me/repos/wt", "git-worktree"),
+            ("/home/me/Documents/app/node_modules", "node-modules"),
+            ("/home/me/Documents/x/.worktrees/wt/target", "cargo-target"),
+            ("/home/me/Desktop/app/target", "cargo-target"),
         ] {
-            assert_eq!(protected(Path::new(path), home), None, "{path}");
+            assert_eq!(protected(Path::new(path), home, kind), None, "{path}");
         }
     }
 

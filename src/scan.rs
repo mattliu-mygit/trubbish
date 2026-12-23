@@ -124,7 +124,7 @@ pub fn scan(
     }
     problems.extend(keep.problems.iter().cloned());
     let candidates = candidates(&trees, home, &markers, settings.smallest, &machine);
-    let items = items(&candidates, &machine, keep, &unoffered, progress);
+    let items = items(&candidates, home, &machine, keep, &unoffered, progress);
     println!(
         "{} walked in {:.1} s; read the processes and Docker and checked {} items in {:.1} s",
         Timestamp::now(),
@@ -197,6 +197,7 @@ fn candidates(
 /// `candidates` checked and judged, largest first, each counted in `progress` as it's done.
 fn items(
     candidates: &[Candidate],
+    home: &Path,
     machine: &Machine,
     keep: &Keep,
     unoffered: &[(PathBuf, Unoffered)],
@@ -210,7 +211,7 @@ fn items(
         for _ in 0..CHECKERS.min(candidates.len()) {
             scope.spawn(|| {
                 while let Some(candidate) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let item = check(candidate, machine, keep, unoffered);
+                    let item = check(candidate, home, machine, keep, unoffered);
                     let mut done = done.lock().expect("no checker panics holding the lock");
                     done.1.checked(&item);
                     done.0.push(item);
@@ -232,6 +233,7 @@ fn items(
 
 fn check(
     candidate: &Candidate,
+    home: &Path,
     machine: &Machine,
     keep: &Keep,
     unoffered: &[(PathBuf, Unoffered)],
@@ -240,6 +242,14 @@ fn check(
     let mut checks = checks::run(kind, &candidate.target, candidate.modified, machine);
     if let Target::Path { path, .. } = &candidate.target {
         checks.extend(helper_refuses(path, unoffered));
+        // What a clean would refuse, such as a worktree in ~/Documents, is never offered.
+        if let Some(why) = crate::disk::protected(path, home, kind.id) {
+            checks.push(CheckResult {
+                check: "unoffered".into(),
+                in_use: true,
+                says: why,
+            });
+        }
     }
     Item {
         id: candidate.id.clone(),

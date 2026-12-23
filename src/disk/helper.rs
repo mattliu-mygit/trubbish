@@ -160,7 +160,7 @@ impl Helper {
             }
         };
         let path = Path::new(&planned.id);
-        if let Some(why) = super::protected(path, &self.home) {
+        if let Some(why) = super::protected(path, &self.home, &planned.kind) {
             return skipped(format!("refused: {why}"));
         }
         match self.identify(path) {
