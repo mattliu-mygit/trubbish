@@ -1,13 +1,14 @@
 import { flush, Show } from "solid-js";
-import { Button } from "solid-ditto";
+import { Button, Tabs } from "solid-ditto";
 import { SplitPane } from "solid-ditto/chat";
 import { Chat } from "./Chat";
 import { DiskMap } from "./DiskMap";
 import { Held } from "./Held";
 import { History } from "./History";
 import { Items } from "./Items";
+import { Memory, strained } from "./Memory";
 import { Sizes } from "./Sizes";
-import { gone, type PageStore } from "./store";
+import { gone, type PageStore, type Tab } from "./store";
 import { Now, Summary } from "./Summary";
 
 /** The chat's share of the page's width before Matt resizes it: the chat is the main view. */
@@ -21,11 +22,19 @@ export function chatWidth(width: number): number {
   return Math.max(NARROWEST, Math.min(Math.round(width * CHAT_SHARE), width - NARROWEST));
 }
 
+/** The left column's tabs; the chat beside them is the same for both. */
+const TABS: { value: Tab; label: string }[] = [
+  { value: "disk", label: "Disk" },
+  { value: "memory", label: "Memory" },
+];
+
 /** Trubbish's page: the chat with Trubbish's agent as the main view, and beside it what happens on
  * the disk, calm: free space, the disk map, what runs now and the last few things a clean did; then
  * All items, the list Trubbish recognized with what Prompting Time holds and what uses the disk
  * folder by folder, and the last 30 days, each closed until opened. While a scan runs again, the
- * last scan's map and list stay, so its items can still be picked and cleaned. */
+ * last scan's map and list stay, so its items can still be picked and cleaned. A Memory tab beside
+ * Disk shows what uses memory the same calm way (Memory.tsx), with a dot while memory pressure is
+ * a warning or critical. */
 
 export function App(props: { store: PageStore }) {
   let page: HTMLElement | undefined;
@@ -56,54 +65,64 @@ export function App(props: { store: PageStore }) {
       label="Resize the chat"
     >
       <main class="t-page" ref={(element: HTMLElement) => (page = element)}>
-        <Show when={props.store.state.loadError}>
-          {(error) => (
-            <div class="t-load-error">
-              <p class="t-error" role="alert">
-                {error()}
-              </p>
-              <Button onClick={() => props.store.reload()}>Try again</Button>
-            </div>
-          )}
-        </Show>
-        <Show
-          when={props.store.state.view}
-          fallback={
-            <Show when={!props.store.state.loadError}>
-              <p class="t-quiet">Reading Trubbish's newest scan…</p>
-            </Show>
-          }
+        <Tabs
+          class={strained(props.store.state.memory?.pressure) ? "t-tabs t-tabs-warn" : "t-tabs"}
+          label="What Trubbish shows"
+          tabs={TABS}
+          value={props.store.state.tab}
+          onChange={(tab) => props.store.setTab(tab as Tab)}
         >
-          {(view) => (
-            <>
-              <Summary store={props.store} view={view()} />
-              <Show when={view().scan}>
-                {(scan) => <DiskMap scan={scan()} current={props.store.state.current} cleaning={props.store.state.cleaning} justFreed={props.store.state.justFreed} onSelect={find} />}
-              </Show>
-              <Now store={props.store} view={view()} />
-              <Show when={view().scan}>
-                {(scan) => (
-                  <details class="t-more" open={props.store.state.listOpen} onToggle={(event) => props.store.showList(event.currentTarget.open)}>
-                    <summary>All items ({scan().items.filter((item) => !gone(props.store.state.cleaning, item.id)).length})</summary>
-                    <div class="t-more-body">
-                      <Items store={props.store} items={scan().items} home={scan().roots[0]?.name} />
-                      <Held store={props.store} />
-                      <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
-                    </div>
-                  </details>
-                )}
-              </Show>
-              <Show when={view().history.length >= 2}>
-                <details class="t-more">
-                  <summary>Last 30 days</summary>
-                  <div class="t-more-body">
-                    <History history={view().history} />
-                  </div>
-                </details>
-              </Show>
-            </>
-          )}
-        </Show>
+          <Show when={props.store.state.tab === "disk"} fallback={<Memory store={props.store} />}>
+            <Show when={props.store.state.loadError}>
+              {(error) => (
+                <div class="t-load-error">
+                  <p class="t-error" role="alert">
+                    {error()}
+                  </p>
+                  <Button onClick={() => props.store.reload()}>Try again</Button>
+                </div>
+              )}
+            </Show>
+            <Show
+              when={props.store.state.view}
+              fallback={
+                <Show when={!props.store.state.loadError}>
+                  <p class="t-quiet">Reading Trubbish's newest scan…</p>
+                </Show>
+              }
+            >
+              {(view) => (
+                <>
+                  <Summary store={props.store} view={view()} />
+                  <Show when={view().scan}>
+                    {(scan) => <DiskMap scan={scan()} current={props.store.state.current} cleaning={props.store.state.cleaning} justFreed={props.store.state.justFreed} onSelect={find} />}
+                  </Show>
+                  <Now store={props.store} view={view()} />
+                  <Show when={view().scan}>
+                    {(scan) => (
+                      <details class="t-more" open={props.store.state.listOpen} onToggle={(event) => props.store.showList(event.currentTarget.open)}>
+                        <summary>All items ({scan().items.filter((item) => !gone(props.store.state.cleaning, item.id)).length})</summary>
+                        <div class="t-more-body">
+                          <Items store={props.store} items={scan().items} home={scan().roots[0]?.name} />
+                          <Held store={props.store} />
+                          <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
+                        </div>
+                      </details>
+                    )}
+                  </Show>
+                  <Show when={view().history.length >= 2}>
+                    <details class="t-more">
+                      <summary>Last 30 days</summary>
+                      <div class="t-more-body">
+                        <History history={view().history} />
+                      </div>
+                    </details>
+                  </Show>
+                </>
+              )}
+            </Show>
+          </Show>
+        </Tabs>
       </main>
     </SplitPane>
   );

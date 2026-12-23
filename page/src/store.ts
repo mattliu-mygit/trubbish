@@ -3,6 +3,7 @@ import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { AgentChoices, ChatReply } from "solid-ditto/chat";
 import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemTreeResponse, ItemView, ScanProgress, ScanProgressResponse, TreeNode, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
+import type { MemoryResponse, MemoryStopping } from "./memoryTypes";
 import { offeredNodes, oldFilesNodes } from "./ItemTree";
 
 /** The views of the items, filters over one list (Items.tsx). */
@@ -17,6 +18,56 @@ export const FREED_MS = 1600;
 
 /** How often the page reads a running clean's progress again, in milliseconds. */
 export const CLEANING_POLL_MS = 1000;
+
+/** How often the page reads memory again while the page shows, in milliseconds. */
+export const MEMORY_POLL_MS = 10_000;
+
+/** How often the page reads memory again while a stop runs, in milliseconds. */
+export const MEMORY_STOPPING_POLL_MS = 1000;
+
+/** The left column's tabs. */
+export type Tab = "disk" | "memory";
+
+/** Where the page keeps the tab Matt chose last, for the next visit. */
+export const TAB_KEY = "trubbish.tab";
+
+/** The tab Matt chose last; Disk at first, and where storage throws, as in Prompting Time's
+ * sandboxed frame, the choice lasts while the page is open. */
+function savedTab(): Tab {
+  try {
+    return globalThis.localStorage?.getItem(TAB_KEY) === "memory" ? "memory" : "disk";
+  } catch {
+    return "disk";
+  }
+}
+
+function saveTab(tab: Tab) {
+  try {
+    globalThis.localStorage?.setItem(TAB_KEY, tab);
+  } catch {
+    // Storage throws in a sandboxed frame; the choice lasts while the page is open.
+  }
+}
+
+/** The proposal target of the agent's memory card: `memory:` and a JSON array of group IDs. */
+export const MEMORY_TARGET = "memory:";
+
+/** The group IDs a memory card's target names; null for any other target. */
+export function proposedGroups(target: string): string[] | null {
+  if (!target.startsWith(MEMORY_TARGET)) return null;
+  try {
+    const ids: unknown = JSON.parse(target.slice(MEMORY_TARGET.length));
+    return Array.isArray(ids) && ids.every((id) => typeof id === "string") ? ids : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a stop is under way. */
+export const stopRuns = (stopping: MemoryStopping | null) => stopping !== null && stopping.finished_at === null;
+
+/** The IDs of the groups `stopping` stopped. */
+export const stoppedIds = (stopping: MemoryStopping | null): string[] => stopping?.items.filter((item) => item.state === "stopped").map((item) => item.id) ?? [];
 
 /** Whether the reader asked for less motion: then the map drops a removed item at once. */
 export const reducedMotion = () => typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -101,6 +152,21 @@ export interface PageState {
   /** What the clean shown removed a moment ago, by ID: the map shows each as freed for
    * `FREED_MS`, then lays out without it. */
   justFreed: string[];
+  /** The left column's tab, Disk or Memory, as Matt chose it last. */
+  tab: Tab;
+  /** What uses memory now and in the last 24 h, or null until first read. */
+  memory: MemoryResponse | null;
+  /** Why the last read of memory failed, or null. */
+  memoryError: string | null;
+  /** What became of the last Stop, or null. */
+  memoryAction: { state: "running" | "failed"; words: string } | null;
+  /** Whether All groups shows open; closed at first. */
+  groupsOpen: boolean;
+  /** The group a memory map tile pointed to, marked in All groups, or null. */
+  memoryCurrent: string | null;
+  /** What the stop shown stopped a moment ago, by ID: the memory map shows each as freed for
+   * `FREED_MS`, then lays out without it. */
+  justStopped: string[];
 }
 
 /** The start of a selection's ID that takes only the old files of an item or a folder in one, as
@@ -127,9 +193,11 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {}, listOpen: false, justFreed: [] });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {}, listOpen: false, justFreed: [], tab: savedTab(), memory: null, memoryError: null, memoryAction: null, groupsOpen: false, memoryCurrent: null, justStopped: [] });
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
+  // The groups checked in All groups, apart from the disk's items.
+  const [groupsSelected, setGroupsSelected] = createSignal<ReadonlySet<string>>(new Set());
   let started = 0;
   let shown = 0;
   let cleaningStarted = 0;
@@ -147,6 +215,15 @@ export function createPageStore(link: HostLink) {
   /** The next read of a running clean's progress: the page reads it about once a second while a
    * clean runs, so the map and free space keep up even when a change notice is missed. */
   let cleaningPoll: ReturnType<typeof setTimeout> | undefined;
+  let memoryStarted = 0;
+  let memoryShown = 0;
+  /** The next read of memory: every `MEMORY_POLL_MS` while the page shows, on either tab, so the
+   * Memory tab can say a warning; every `MEMORY_STOPPING_POLL_MS` while a stop runs. */
+  let memoryPoll: ReturnType<typeof setTimeout> | undefined;
+  const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+  const onVisible = () => {
+    if (!hidden()) readMemory();
+  };
 
   /** Reads what changed: the clean's progress, the scan's, and the chat each on their own, so
    * their frequent changes don't read the whole scan again each time. A scan starting or ending
@@ -157,7 +234,10 @@ export function createPageStore(link: HostLink) {
       const isChat = (file: string) => file === "chat" || file.startsWith("chats/");
       // `scan-progress.json`, and the temporary file Trubbish renames over it.
       const isScanProgress = (file: string) => file.startsWith("scan-progress.json");
-      if (files === null || files.length === 0 || files.some((file) => !isClean(file) && !isChat(file) && !isScanProgress(file))) read();
+      // Memory's samples and its stop's progress, which the page reads on its own timer.
+      const isMemory = (file: string) => file.startsWith("memory");
+      if (files === null || files.length === 0 || files.some((file) => !isClean(file) && !isChat(file) && !isScanProgress(file) && !isMemory(file))) read();
+      if (files === null) readMemory();
       if (files === null || files.some(isClean)) readCleaning();
       if (files === null || files.some(isChat)) readChat();
       if (files === null || files.some((file) => isScanProgress(file) || file === "scanning")) readScanProgress();
@@ -259,6 +339,52 @@ export function createPageStore(link: HostLink) {
         setState((s) => {
           s.loadError = message(error);
         }),
+    );
+  }
+
+  /** Reads what uses memory, then reads it again after `MEMORY_POLL_MS`, or `MEMORY_STOPPING_POLL_MS`
+   * while a stop runs; while the page is hidden it waits until the page shows again. */
+  function readMemory() {
+    const number = ++memoryStarted;
+    const again = () => {
+      clearTimeout(memoryPoll);
+      const wait = stopRuns(state.memory?.stopping ?? null) ? MEMORY_STOPPING_POLL_MS : MEMORY_POLL_MS;
+      memoryPoll = setTimeout(() => (hidden() ? again() : readMemory()), wait);
+    };
+    (host.call("memory") as Promise<MemoryResponse>).then(
+      (memory) => {
+        if (number < memoryShown) return again();
+        memoryShown = number;
+        // What this stop stopped since the last read, which the map shows as freed for a moment;
+        // nothing on the first read, nor with less motion asked for.
+        const before = state.memory?.stopping ?? null;
+        const now = memory.stopping;
+        const fresh = before !== null && now !== null && before.started_at === now.started_at && !reducedMotion() ? stoppedIds(now).filter((id) => !stoppedIds(before).includes(id)) : [];
+        setState((s) => {
+          s.memory = memory;
+          s.memoryError = null;
+          s.justStopped = [...s.justStopped.filter((id) => now?.items.some((item) => item.id === id)), ...fresh];
+        });
+        if (fresh.length > 0)
+          setTimeout(
+            () =>
+              setState((s) => {
+                s.justStopped = s.justStopped.filter((id) => !fresh.includes(id));
+              }),
+            FREED_MS,
+          );
+        // A group that ended, or that can't be stopped now, leaves the selection.
+        const still = new Set(memory.groups.filter((group) => group.verdict.is !== "never").map((group) => group.id));
+        const kept = [...groupsSelected()].filter((id) => still.has(id) && !stoppedIds(now).includes(id));
+        if (kept.length < groupsSelected().size) setGroupsSelected(new Set(kept));
+        again();
+      },
+      (error) => {
+        setState((s) => {
+          s.memoryError = message(error);
+        });
+        again();
+      },
     );
   }
 
@@ -455,6 +581,47 @@ export function createPageStore(link: HostLink) {
       }
       readHeld();
     },
+    /** Shows the Disk or the Memory tab, and keeps the choice for the next visit. */
+    setTab: (tab: Tab) => {
+      saveTab(tab);
+      setState((s) => {
+        s.tab = tab;
+      });
+    },
+    /** The groups checked in All groups. */
+    groupsSelected,
+    setGroupsSelected: (ids: Set<string>) => setGroupsSelected(ids),
+    /** Opens or closes All groups. */
+    showGroups: (open: boolean) =>
+      setState((s) => {
+        s.groupsOpen = open;
+      }),
+    /** Marks the group a memory map tile stands for in All groups, opening it. */
+    pointGroup: (id: string) =>
+      setState((s) => {
+        s.memoryCurrent = id;
+        s.groupsOpen = true;
+      }),
+    /** Asks Prompting Time to confirm stopping, or quitting, the groups `ids`, which it shows, then
+     * hands to Trubbish. A cancelled confirmation leaves them running. */
+    stopGroups: async (ids: string[]) => {
+      setState((s) => {
+        s.memoryAction = { state: "running", words: "Asking Prompting Time to confirm…" };
+      });
+      try {
+        await host.call("memory-stop", ids);
+        setState((s) => {
+          s.memoryAction = null;
+        });
+      } catch (error) {
+        setState((s) => {
+          s.memoryAction = error instanceof CallError && error.failure.stage === "cancelled" ? null : { state: "failed", words: message(error) };
+        });
+      }
+      readMemory();
+    },
+    /** Reads memory again, as Try again does after a read failed. */
+    reloadMemory: () => readMemory(),
     /** Asks the clean to stop once the item it's on is done. */
     stopClean: () => act("Stopping once this item is done…", () => host.call("clean-stop").then(readCleaning)),
     /** Clears a finished clean's summary. */
@@ -526,10 +693,14 @@ export function createPageStore(link: HostLink) {
       readCleaning();
       readChat();
       readHeld();
+      readMemory();
+      document.addEventListener("visibilitychange", onVisible);
     },
     dispose: () => {
       clearTimeout(unhighlight);
       clearTimeout(cleaningPoll);
+      clearTimeout(memoryPoll);
+      document.removeEventListener("visibilitychange", onVisible);
       host.close();
     },
   };

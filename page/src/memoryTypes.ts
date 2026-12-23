@@ -1,0 +1,81 @@
+// What the `memory` action prints, written by hand until `src/page_types.rs` generates it into
+// api.gen.ts; keep the two the same.
+
+/** macOS's memory pressure (`kern.memorystatus_vm_pressure_level`). */
+export type MemoryPressure = "normal" | "warning" | "critical";
+
+/** What started a group's processes. */
+export type MemoryKind = "app" | "agent" | "build" | "server" | "docker" | "system" | "other";
+
+export type MemoryVerdict = { is: "can_be_stopped" | "check_first" | "never"; reasons: string[] };
+
+export type MemoryProcess = { pid: number; name: string; footprint: number; cpu_percent: number };
+
+/** Processes that go together, such as an agent session's CLI and everything under it. */
+export type MemoryGroup = {
+  /** Stable while the group runs: its kind, leading PID, and that PID's start time. */
+  id: string;
+  kind: MemoryKind;
+  label: string;
+  /** Where it works, such as `~/repos/app`; null for an app. */
+  where: string | null;
+  /** Bytes of memory its processes hold (phys_footprint), what Activity Monitor shows. */
+  footprint: number;
+  cpu_percent: number;
+  /** Seconds since it last used CPU. */
+  idle_seconds: number;
+  processes: MemoryProcess[];
+  verdict: MemoryVerdict;
+  /** stop: SIGTERM, then SIGKILL after 10 s; quit: ask the app to quit. */
+  how: "stop" | "quit";
+};
+
+/** One sample of the last 24 h. */
+export type MemoryHistoryLine = {
+  /** Seconds since 1970. */
+  at: number;
+  pressure: MemoryPressure;
+  used: number;
+  swap_used: number;
+  /** The largest group then; null when none was recorded. */
+  top: { label: string; footprint: number } | null;
+};
+
+export type MemoryStoppingGroup = {
+  id: string;
+  name: string;
+  /** Its footprint when Matt confirmed, what stopping it frees. */
+  footprint: number;
+  how: "stop" | "quit";
+  state: "waiting" | "working" | "stopped" | "failed" | "skipped";
+  /** Why it failed or was skipped. */
+  says: string | null;
+};
+
+/** A stop under way, or the last one, as a clean's progress is. */
+export type MemoryStopping = {
+  /** RFC 3339. */
+  started_at: string;
+  /** None while it runs. */
+  finished_at: string | null;
+  by_agent: boolean;
+  problem: string | null;
+  items: MemoryStoppingGroup[];
+};
+
+export type MemoryResponse = {
+  format: 1;
+  /** Seconds since 1970. */
+  sampled_at: number;
+  pressure: MemoryPressure;
+  total: number;
+  used: number;
+  compressed: number;
+  swap_used: number;
+  swap_total: number;
+  /** Largest first. */
+  groups: MemoryGroup[];
+  /** The last 24 h, oldest first. */
+  history: MemoryHistoryLine[];
+  stopping: MemoryStopping | null;
+};

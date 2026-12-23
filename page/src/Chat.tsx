@@ -5,7 +5,8 @@ import type { ChatAi, ChatChoice, Item } from "./api.gen";
 import { size } from "./format";
 import { offered } from "./Items";
 import { fromHome, middleTruncate } from "./paths";
-import { MAX_CLEAN, proposedIds, type PageStore } from "./store";
+import type { MemoryGroup } from "./memoryTypes";
+import { MAX_CLEAN, proposedGroups, proposedIds, stoppedIds, stopRuns, type PageStore } from "./store";
 
 /** The chat before the first message: empty, its composer starting one. */
 const NONE: ChatState = { format: 1, id: "", status: "idle", items: [], queue: [], queue_held: false };
@@ -25,7 +26,7 @@ const AIS = [
 export const STARTER = "Let's do a disk audit and cleanup.";
 
 /** The questions the empty chat suggests, each sent as it reads. */
-export const SUGGESTED = ["What can I delete?", "Free 100 GiB"] as const;
+export const SUGGESTED = ["What can I delete?", "Free 100 GiB", "What's using memory?"] as const;
 
 /** What a fresh install's first chat runs. */
 const FIRST: ChatChoice = { ai: "devin" };
@@ -170,7 +171,11 @@ export function Chat(props: { store: PageStore }) {
           </EmptyState>
         }
         renderText={(text) => said(text)}
-        renderProposal={(proposal) => <Proposal store={props.store} proposal={proposal()} />}
+        renderProposal={(proposal) => (
+          <Show when={proposedGroups(proposal().target)} fallback={<Proposal store={props.store} proposal={proposal()} />}>
+            <MemoryProposal store={props.store} proposal={proposal()} />
+          </Show>
+        )}
         actions={{
           send,
           steer,
@@ -233,6 +238,48 @@ function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
           </Show>
         </div>
       </Show>
+    </section>
+  );
+}
+
+/** The agent's suggestion to free memory: the groups it names, each with where it works and its
+ * memory, up to three and then a count; and Stop these, which asks Prompting Time to confirm
+ * stopping, or quitting, exactly those groups. A group that ended, or that Trubbish never stops,
+ * is said so and left out. */
+function MemoryProposal(props: { store: PageStore; proposal: ChatProposal }) {
+  const ids = () => proposedGroups(props.proposal.target) ?? [];
+  const found = () => {
+    const memory = props.store.state.memory;
+    const stopped = stoppedIds(memory?.stopping ?? null);
+    return ids()
+      .map((id) => memory?.groups.find((group) => group.id === id))
+      .filter((group): group is MemoryGroup => group !== undefined && group.verdict.is !== "never" && !stopped.includes(group.id));
+  };
+  const missing = () => ids().length - found().length;
+  const busy = () => stopRuns(props.store.state.memory?.stopping ?? null) || props.store.state.memoryAction?.state === "running";
+  return (
+    <section class="t-proposal" aria-label={props.proposal.title}>
+      <h4>{props.proposal.title}</h4>
+      <Show when={props.proposal.body}>{(body) => said(body)}</Show>
+      <p class="t-quiet">Suggested:</p>
+      <ul class="t-proposal-items">
+        <For each={found().slice(0, NAMED)}>
+          {(group) => (
+            <li>
+              <code title={group.where ?? group.label}>{middleTruncate([group.label, group.where].filter(Boolean).join(" in "), 44)}</code>
+              <span>{size(group.footprint)}</span>
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={found().length > NAMED || missing() > 0}>
+        <p class="t-quiet">{[found().length > NAMED ? `and ${found().length - NAMED} more` : "", missing() > 0 ? `${missing()} no longer running or not stoppable` : ""].filter(Boolean).join(" · ")}</p>
+      </Show>
+      <div class="t-proposal-actions">
+        <Button variant="primary" disabled={found().length === 0 || found().length > MAX_CLEAN || busy()} onClick={() => void props.store.stopGroups(found().map((group) => group.id))}>
+          Stop these
+        </Button>
+      </div>
     </section>
   );
 }
