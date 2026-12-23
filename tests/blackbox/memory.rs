@@ -533,7 +533,7 @@ fn the_agent_stops_a_leftover_holding_a_target_by_its_process_then_rechecks_and_
     assert_eq!(holder["may"], "memory_stop", "{held:#}");
     let why = holder["reasons"][0].as_str().unwrap();
     assert!(
-        why.starts_with("its folder was deleted and whatever started it has exited; idle "),
+        why.starts_with("its folder was deleted and whatever started it has exited, for "),
         "{why}"
     );
     let login = &mcp.call(2, "holders", json!({"item": lib_target}))["holders"][0];

@@ -329,7 +329,7 @@ Each group gets a verdict, in plain words:
   saw what started it, then saw launchd take its first process) that used under 1% CPU for 10
   minutes; a build from an agent session whose agent no longer runs; a dev or language server
   whose parent lives, idle for more than an hour; a build, server, or other process of yours that
-  launchd holds, idle 10 minutes, whose working folder or script's folder was deleted, such as a
+  launchd holds, seen so 10 minutes using under 10% CPU, whose working folder or script's folder was deleted, such as a
   test's stand-in script left looping after its test and temporary folder ended. Idle time counts
   only across readings 10 s apart: after a gap, such as the Mac asleep, each group is as idle as
   before it.

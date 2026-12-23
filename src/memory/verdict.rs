@@ -4,7 +4,7 @@
 //!   then saw launchd take its first process when that ended) that used under 1% CPU for 10
 //!   minutes; a build from an agent session whose agent no longer runs; a server whose parent
 //!   lives idle for more than an hour; and a build, server, or other process of the user's that
-//!   launchd holds, whose folder (where it works, or its script's) was deleted, idle 10 minutes,
+//!   launchd holds, whose folder (where it works, or its script's) was deleted, seen so 10 minutes under 10% CPU,
 //!   whether or not Trubbish saw it reparented, such as a test's stand-in script looping on
 //!   `sleep` after its test and temporary folder ended. The agent's `memory_stop` stops these
 //!   itself.
@@ -37,6 +37,9 @@ fn left_idle() -> i64 {
 pub const SERVER_IDLE: i64 = 60 * 60;
 /// Under this much CPU, 100 a core, a group is idle.
 pub const BUSY_PERCENT: f64 = 1.0;
+/// Under this much CPU, a group whose folder was deleted and whose starter exited is a leftover
+/// once seen that way `LEFT_IDLE`: a loop such as `while sleep 1` uses a little, a real build more.
+pub const ABANDONED_BUSY_PERCENT: f64 = 10.0;
 
 /// What a verdict reads of a group.
 pub struct Facts<'a> {
@@ -53,6 +56,8 @@ pub struct Facts<'a> {
     /// longer exists (`Proc::gone`): what started it ended, wherever it ran from, unless it was an
     /// agent that still runs.
     pub abandoned: bool,
+    /// How long it has been abandoned in every sample, seconds.
+    pub abandoned_seconds: i64,
     /// What its first process was started under while that lived.
     pub origin: Option<&'a Origin>,
     pub cpu_percent: f64,
@@ -76,12 +81,15 @@ pub fn judge(facts: &Facts) -> MemoryVerdict {
             vec!["macOS's own, or another user's".into()],
         ),
         MemoryKind::Build | MemoryKind::Server | MemoryKind::Other
-            if facts.abandoned && idle && facts.idle_seconds >= left_idle() =>
+            if facts.abandoned
+                && facts.cpu_percent < ABANDONED_BUSY_PERCENT
+                && facts.abandoned_seconds >= left_idle() =>
         {
             verdict(
                 StopVerdict::CanBeStopped,
                 vec![format!(
-                    "its folder was deleted and whatever started it has exited; {activity}"
+                    "its folder was deleted and whatever started it has exited, for {}; {activity}",
+                    duration_words(facts.abandoned_seconds)
                 )],
             )
         }
@@ -222,6 +230,7 @@ mod tests {
             left_behind: false,
             from_launchd: false,
             abandoned: false,
+            abandoned_seconds: 0,
             origin: None,
             cpu_percent: 0.0,
             idle_seconds: 0,
@@ -288,9 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn what_launchd_holds_whose_folder_was_deleted_is_a_leftover_once_idle_10_minutes() {
+    fn what_launchd_holds_whose_folder_was_deleted_is_a_leftover_once_seen_so_10_minutes() {
         let abandoned = |kind| Facts {
             abandoned: true,
+            abandoned_seconds: 3600,
             from_launchd: true,
             idle_seconds: 3600,
             ..facts(kind)
@@ -300,21 +310,29 @@ mod tests {
             MemoryVerdict {
                 is: StopVerdict::CanBeStopped,
                 reasons: vec![
-                    "its folder was deleted and whatever started it has exited; idle 1 h".into()
+                    "its folder was deleted and whatever started it has exited, for 1 h; idle 1 h"
+                        .into()
                 ]
             }
         );
         for kind in [MemoryKind::Build, MemoryKind::Server] {
             assert_eq!(is(&abandoned(kind)), StopVerdict::CanBeStopped, "{kind:?}");
         }
-        // Not idle 10 minutes yet, or busy: launchd started it, as before.
+        // A loop's little CPU, such as a shell sleeping in a loop, still counts.
+        let looping = Facts {
+            cpu_percent: 2.0,
+            idle_seconds: 0,
+            ..abandoned(MemoryKind::Other)
+        };
+        assert_eq!(is(&looping), StopVerdict::CanBeStopped);
+        // Not seen so 10 minutes yet, or as busy as a build: launchd started it, as before.
         let recent = Facts {
-            idle_seconds: 5 * 60,
+            abandoned_seconds: 5 * 60,
             ..abandoned(MemoryKind::Other)
         };
         assert_eq!(is(&recent), StopVerdict::CheckFirst);
         let busy = Facts {
-            cpu_percent: 2.0,
+            cpu_percent: 40.0,
             ..abandoned(MemoryKind::Build)
         };
         assert_eq!(is(&busy), StopVerdict::CheckFirst);

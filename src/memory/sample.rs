@@ -54,6 +54,8 @@ pub struct Sampler {
     last_ms: Option<i64>,
     /// When each group last used CPU, seconds.
     busy: HashMap<String, i64>,
+    /// Since when each group has been abandoned (`Facts::abandoned`) in every sample, seconds.
+    abandoned_since: HashMap<String, i64>,
     origins: BTreeMap<String, Origin>,
     elevated_since: Option<i64>,
     /// When the sample before was taken, seconds, also one `resume` took on.
@@ -75,6 +77,7 @@ impl Sampler {
             cpu: HashMap::new(),
             last_ms: None,
             busy: HashMap::new(),
+            abandoned_since: HashMap::new(),
             origins: BTreeMap::new(),
             elevated_since: None,
             last_at: None,
@@ -128,6 +131,9 @@ impl Sampler {
                 for since in self.busy.values_mut() {
                     *since += now - last_at;
                 }
+                for since in self.abandoned_since.values_mut() {
+                    *since += now - last_at;
+                }
             }
             self.stoppable.clear();
         }
@@ -172,6 +178,7 @@ impl Sampler {
             .map(|tracked| tracked.group.id.as_str())
             .collect();
         self.busy.retain(|id, _| live.contains(id.as_str()));
+        (self.abandoned_since).retain(|id, _| live.contains(id.as_str()));
         if !baseline {
             for tracked in &tracked {
                 let id = &tracked.group.id;
@@ -301,12 +308,20 @@ impl Sampler {
             }
             _ => false,
         };
+        let abandoned = moved && root.is_some_and(|root| root.gone) && !agent_runs;
+        let abandoned_seconds = if abandoned {
+            now - *self.abandoned_since.entry(id.clone()).or_insert(now)
+        } else {
+            self.abandoned_since.remove(&id);
+            0
+        };
         let facts = Facts {
             kind: group.kind,
             protected: verdict::protected(group, procs, by_pid, self.me),
             left_behind: moved && origin.is_some() && !agent_runs,
             from_launchd: moved && origin.is_none(),
-            abandoned: moved && root.is_some_and(|root| root.gone) && !agent_runs,
+            abandoned,
+            abandoned_seconds,
             origin,
             cpu_percent: cpu,
             idle_seconds,
@@ -694,7 +709,7 @@ mod tests {
         assert_eq!(left.verdict.is, StopVerdict::CanBeStopped, "{left:?}");
         assert_eq!(
             left.verdict.reasons,
-            ["its folder was deleted and whatever started it has exited; idle 1 h"]
+            ["its folder was deleted and whatever started it has exited, for 1 h; idle 1 h"]
         );
         assert!(sampler.may_stop("other:70:700"));
         let daemon = group(&later, "daemon");
