@@ -21,7 +21,15 @@ fn actions() -> Vec<Value> {
 
 #[test]
 fn the_manifest_fits_prompting_times_schema() {
-    let errors = schema_errors(prompting_time_plugin::schemas::MANIFEST, &manifest());
+    let mut manifest = manifest();
+    // `needs` comes with Prompting Time's storage helper, which the pinned prompting-time-plugin's
+    // schema predates: check the rest against it, and `needs` here, until the pin moves past it.
+    let schema: Value = serde_json::from_str(prompting_time_plugin::schemas::MANIFEST).unwrap();
+    if schema["properties"].get("needs").is_none() {
+        let needs = manifest.as_object_mut().unwrap().remove("needs");
+        assert_eq!(needs, Some(serde_json::json!(["machine_storage"])));
+    }
+    let errors = schema_errors(prompting_time_plugin::schemas::MANIFEST, &manifest);
     assert!(errors.is_empty(), "{errors:#?}");
 }
 
