@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@solidjs/web": "2.0.1",
-    "solid-ditto": "0.9.3",
+    "solid-ditto": "0.10.0",
     "solid-js": "2.0.1"
   },
   "devDependencies": {

@@ -211,8 +211,6 @@ cargo build --release && mkdir -p libexec && install -m 755 target/release/trubb
 (cd page && npm ci && npm run build)
 ```
 
-Until Ditto 0.10.0 is published, the page builds only with a pack of Ditto's `trubbish-parts`
-branch installed after `npm ci` (`npm install --no-save <pack>.tgz`); AGENTS.md says more.
 
 Then add the folder in Prompting Time's plugins. Its state is in `~/.local/state/trubbish`
 (`$XDG_STATE_HOME/trubbish`): one JSON file per scan and `history.jsonl` in `scans/`, `keep.json`,

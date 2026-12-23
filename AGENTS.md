@@ -21,12 +21,6 @@ cargo test                      # unit tests; tests/blackbox against a temp stat
 (cd page && npm ci && npm test && npm run typecheck && npm run build)
 ```
 
-The page needs Ditto 0.10.0 (`Treemap`, `SelectableList`), not yet published; `package.json` and
-the lockfile still name 0.9.3. Until 0.10.0 is out, install a pack of Ditto's `trubbish-parts`
-branch over it after `npm ci`, without saving it: `npm install --no-save <solid-ditto-0.x.tgz>`
-(`npm pack` in that branch makes one). Once 0.10.0 is published, set `"solid-ditto": "0.10.0"` in
-`page/package.json`, run `npm install` to update `package-lock.json`, and drop this paragraph.
-
 `page/src/api.gen.ts` is generated from `src/page_types.rs`; `npm run generate:types` in `page/`
 rewrites it, and `cargo test` fails while it is stale.
 
