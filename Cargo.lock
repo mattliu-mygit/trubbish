@@ -861,8 +861,9 @@ dependencies = [
 [[package]]
 name = "prompting-time-plugin"
 version = "0.1.0"
-source = "git+https://github.com/mattliu-mygit/prompting-time?rev=e349e6be363ba0d59c4ebccc89ade8d584d6603a#e349e6be363ba0d59c4ebccc89ade8d584d6603a"
+source = "git+https://github.com/mattliu-mygit/prompting-time?rev=9a45a4a4d6a8af3a020279eb86bd6e9af1e3fef7#9a45a4a4d6a8af3a020279eb86bd6e9af1e3fef7"
 dependencies = [
+ "eevee-os",
  "serde",
  "sha2",
 ]

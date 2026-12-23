@@ -58,12 +58,19 @@ pub fn put_back(held_id: &str, mode: &Mode) -> std::result::Result<(), Error> {
         )));
     };
     let text = render(entry);
-    let file = state::dir()?.join(SHOWN);
+    let state = state::dir()?;
+    let file = state.join(SHOWN);
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("can't make {}: {error}", parent.display()))?;
     }
-    match confirm::confirm(&file, &text, mode, &mut std::io::stdout()) {
+    match confirm::confirm(
+        mode,
+        &text,
+        &state,
+        std::path::Path::new(SHOWN),
+        &mut std::io::stdout(),
+    ) {
         Ok(Outcome::Printed) => Ok(()),
         Ok(Outcome::Confirmed) => {
             let Mode::Expect(fingerprint) = mode else {
@@ -97,6 +104,7 @@ pub fn put_back(held_id: &str, mode: &Mode) -> std::result::Result<(), Error> {
             "can't save {}: {error}",
             file.display()
         ))),
+        Err(refusal) => Err(Error::Refused(refusal.to_string())),
     }
 }
 

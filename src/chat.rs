@@ -952,7 +952,13 @@ pub fn set_level(level: &str, mode: &Mode) -> std::result::Result<(), crate::cle
         fs::create_dir_all(folder)
             .map_err(|error| format!("can't make {}: {error}", folder.display()))?;
     }
-    match confirm::confirm(&file, &text, mode, &mut std::io::stdout()) {
+    match confirm::confirm(
+        mode,
+        &text,
+        &state,
+        Path::new(LEVEL_SHOWN),
+        &mut std::io::stdout(),
+    ) {
         Ok(Outcome::Printed) => Ok(()),
         Ok(Outcome::Confirmed) => {
             settings::save(
@@ -971,6 +977,7 @@ pub fn set_level(level: &str, mode: &Mode) -> std::result::Result<(), crate::cle
             "can't save {}: {error}",
             file.display()
         ))),
+        Err(refusal) => Err(Error::Refused(refusal.to_string())),
     }
 }
 
@@ -1037,7 +1044,13 @@ pub fn answer(
     let text =
         actions::answer_text(&store, &chat, request, &reply).map_err(|error| error.to_string())?;
     let file = state.join(state::CHAT_ANSWER);
-    match confirm::confirm(&file, &text, mode, &mut std::io::stdout()) {
+    match confirm::confirm(
+        mode,
+        &text,
+        &state,
+        Path::new(state::CHAT_ANSWER),
+        &mut std::io::stdout(),
+    ) {
         Ok(Outcome::Printed) => Ok(()),
         Ok(Outcome::Confirmed) => {
             let fingerprint = actions::fingerprint(&text);
@@ -1054,6 +1067,7 @@ pub fn answer(
             "can't save {}: {error}",
             file.display()
         ))),
+        Err(refusal) => Err(AnswerError::Refused(refusal.to_string())),
     }
 }
 

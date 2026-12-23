@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use jiff::Timestamp;
-use prompting_time_plugin::run_lock;
+use prompting_time_plugin::{RUN_LOCK, run_lock};
 
 use super::{Current, groups, machine, verdict};
 use crate::clean::{self, Error};
@@ -260,7 +260,7 @@ pub fn confirmed(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> 
         fs::create_dir_all(parent)
             .map_err(|error| format!("can't make {}: {error}", parent.display()))?;
     }
-    match confirm::confirm(&shown, &text, mode, &mut io::stdout()) {
+    match confirm::confirm(mode, &text, &state, Path::new(SHOWN), &mut io::stdout()) {
         Ok(Outcome::Printed) => {
             let saved = Saved {
                 fingerprint: confirm::fingerprint(&text),
@@ -288,6 +288,7 @@ pub fn confirmed(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> 
             "can't save {}: {error}",
             shown.display()
         ))),
+        Err(refusal) => Err(Error::Refused(refusal.to_string())),
     }
 }
 
@@ -302,7 +303,7 @@ pub fn ask(ids: &[String]) -> Result<Value> {
         return Err(format!("a stop takes at most {MOST} groups"));
     }
     let state = state::dir()?;
-    if run_lock::holder(&state, state::NAME).is_none() {
+    if run_lock::holder(&state, RUN_LOCK, state::NAME).is_none() {
         return Err(
             "Trubbish isn't running, so nothing would stop; the user starts it in Prompting Time"
                 .into(),
@@ -616,7 +617,7 @@ pub fn stop(
         ));
     }
     // `trubbish run`, whose chats' agents are never stopped.
-    let run = run_lock::holder(state, state::NAME).unwrap_or(std::process::id());
+    let run = run_lock::holder(state, RUN_LOCK, state::NAME).unwrap_or(std::process::id());
     let mut stopping = MemoryStopping {
         started_at: jiff::Timestamp::now().to_string(),
         finished_at: None,

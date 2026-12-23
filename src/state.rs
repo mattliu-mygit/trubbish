@@ -30,8 +30,8 @@ pub const CHAT_CHOICE: &str = "chat-choice.json";
 pub const AGENT_VIEW: &str = "agent-view.json";
 
 pub fn dir() -> crate::Result<PathBuf> {
-    prompting_time_plugin::state_dir(NAME)
-        .ok_or_else(|| "can't find the state folder: set an absolute XDG_STATE_HOME or HOME".into())
+    eevee_os::dirs::state_dir(NAME, None)
+        .map_err(|error| format!("can't find the state folder: {error}"))
 }
 
 /// Writes `text` to a temporary file beside `path`, then renames it over `path`, so a reader such

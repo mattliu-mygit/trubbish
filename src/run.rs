@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use jiff::Timestamp;
-use prompting_time_plugin::{progress, run_lock};
+use prompting_time_plugin::{RUN_LOCK, progress, run_lock};
 
 use crate::{
     Result, agent_clean, chat, clean, disk, history, keep, memory, scan, scan_progress, settings,
@@ -40,21 +40,18 @@ pub fn run() -> Result<()> {
     let state = state::dir()?;
     let home = home()?;
     signals::catch();
-    let _lock = match run_lock::take(&state, state::NAME) {
+    let _lock = match run_lock::take(&state, RUN_LOCK, state::NAME, |_| Ok(())) {
         Ok(lock) => lock,
-        Err(run_lock::TakeError::Held(pid)) => {
+        Err(run_lock::Taken::Held { pid }) => {
             return Err(format!(
                 "process {pid} is already running Trubbish; see {}",
-                state.join("run.lock/pid").display()
+                state.join(RUN_LOCK).join("pid").display()
             ));
         }
-        Err(run_lock::TakeError::Raced) => {
-            return Err("another copy of Trubbish took the run lock first".into());
-        }
-        Err(run_lock::TakeError::Io(error)) => {
+        Err(run_lock::Taken::Io(error)) => {
             return Err(format!(
                 "can't take {}: {error}",
-                state.join("run.lock").display()
+                state.join(RUN_LOCK).display()
             ));
         }
     };
@@ -246,7 +243,7 @@ fn scan_once(state: &Path, home: &Path) {
 /// tool calls it too.
 pub fn scan_now() -> Result<String> {
     let state = state::dir()?;
-    let Some(pid) = run_lock::holder(&state, state::NAME) else {
+    let Some(pid) = run_lock::holder(&state, RUN_LOCK, state::NAME) else {
         return Err(
             "Trubbish isn't running, so nothing can scan; start it in Prompting Time".into(),
         );

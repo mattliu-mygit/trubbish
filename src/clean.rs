@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use prompting_time_plugin::confirm::{self, Mode, Outcome, Refusal};
-use prompting_time_plugin::{progress, run_lock};
+use prompting_time_plugin::{RUN_LOCK, progress, run_lock};
 use serde::{Deserialize, Serialize};
 
 use crate::disk::{self, Disk, RemoveEvent};
@@ -258,7 +258,7 @@ pub fn clean(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
     }
     let state = state::dir()?;
     let home = run::home()?;
-    if run_lock::holder(&state, state::NAME).is_none() {
+    if run_lock::holder(&state, RUN_LOCK, state::NAME).is_none() {
         return Err(Error::Refused(
             "Trubbish isn't running, so nothing would clean; start it in Prompting Time".into(),
         ));
@@ -277,7 +277,7 @@ pub fn clean(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
         fs::create_dir_all(parent)
             .map_err(|error| format!("can't make {}: {error}", parent.display()))?;
     }
-    match confirm::confirm(&shown, &text, mode, &mut io::stdout()) {
+    match confirm::confirm(mode, &text, &state, Path::new(SHOWN), &mut io::stdout()) {
         Ok(Outcome::Printed) => Ok(()),
         Ok(Outcome::Confirmed) => {
             let Mode::Expect(fingerprint) = mode else {
@@ -294,6 +294,7 @@ pub fn clean(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
             "can't save {}: {error}",
             shown.display()
         ))),
+        Err(refusal) => Err(Error::Refused(refusal.to_string())),
     }
 }
 

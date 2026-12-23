@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use prompting_time_plugin::run_lock;
+use prompting_time_plugin::{RUN_LOCK, run_lock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -97,7 +97,7 @@ pub fn ask(ids: &[String]) -> Result<Value> {
         return Err(format!("name at most {MOST} items at once"));
     }
     let state = state::dir()?;
-    if run_lock::holder(&state, state::NAME).is_none() {
+    if run_lock::holder(&state, RUN_LOCK, state::NAME).is_none() {
         return Err(
             "Trubbish isn't running, so nothing would clean; the user starts it in \
                     Prompting Time"

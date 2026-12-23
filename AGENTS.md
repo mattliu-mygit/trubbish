@@ -25,6 +25,20 @@ cargo test                      # unit tests; tests/blackbox against a temp stat
 `page/src/api.gen.ts` is generated from `src/page_types.rs`; `npm run generate:types` in `page/`
 rewrites it, and `cargo test` fails while it is stale.
 
+## Taking a new eevee or Ditto
+
+Every product moves to the same eevee commit and Ditto version in one pass.
+
+- **eevee:** read eevee's `AGENTS.md`, "Taking a new eevee", and the subjects with `!` in
+  `git log --oneline <old>..<new>`. Set the one rev on `eevee`, `eevee-chat`, `eevee-os`, and the
+  `eevee` dev-dependency, and on `prompting-time-plugin`'s rev, which pins its own `eevee-os`: take
+  the Prompting Time commit that pins the same eevee rev, or the build has two `eevee-os`
+  (`cargo tree -i eevee-os` shows one). Run `cargo update -p eevee -p eevee-chat -p eevee-os -p
+  prompting-time-plugin`, then the checks.
+- **Ditto:** read the release commits since the version `page/package.json` names: a breaking
+  change says what to do instead. Set the exact version, `npm install` in `page/` to update the
+  lockfile, then the page's checks.
+
 ## Layout
 
 - `src/disk/`: the `Disk` trait, the one way Trubbish reads the machine and, through `remove`,

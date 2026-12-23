@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use prompting_time_plugin::run_lock;
+use prompting_time_plugin::{RUN_LOCK, run_lock};
 
 use crate::page_types::ViewResponse;
 
@@ -483,7 +483,7 @@ fn print_json(value: &serde_json::Value) -> Result<()> {
 
 fn view() -> Result<()> {
     let state = state::dir()?;
-    let running = run_lock::holder(&state, state::NAME).is_some();
+    let running = run_lock::holder(&state, RUN_LOCK, state::NAME).is_some();
     let scanning_since = running
         .then(|| fs::read_to_string(state.join(state::SCANNING)).ok())
         .flatten()

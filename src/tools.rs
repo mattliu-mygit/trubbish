@@ -25,7 +25,7 @@ use eevee_chat::tools::{self, Tool};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
-use prompting_time_plugin::run_lock;
+use prompting_time_plugin::{RUN_LOCK, run_lock};
 
 use crate::page_types::{
     AgentView, Item, ItemView, MemoryKind, NodeKind, Scan, StopVerdict, TreeNode, Verdict,
@@ -163,7 +163,7 @@ fn hours_ago(at: &str) -> Option<f64> {
 
 /// Whether the running Trubbish scans now, or is about to, having taken a Scan now.
 fn scanning(state: &Path) -> bool {
-    run_lock::holder(state, state::NAME).is_some()
+    run_lock::holder(state, RUN_LOCK, state::NAME).is_some()
         && (state.join(state::SCANNING).exists() || state.join(state::SCAN_NOW).exists())
 }
 

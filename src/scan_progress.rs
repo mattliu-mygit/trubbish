@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use prompting_time_plugin::run_lock;
+use prompting_time_plugin::{RUN_LOCK, run_lock};
 
 use crate::page_types::{
     Item, ScanLogLine, ScanProgress, ScanProgressResponse, ScanStep, ScanStepStart, ScanTile,
@@ -694,7 +694,7 @@ impl Throttle {
 /// The running scan's progress, or None when no scan runs or it wrote none yet. A scan runs only
 /// while `trubbish run` does, so a file a stopped one left says nothing.
 pub fn read(state: &Path) -> Result<Option<ScanProgress>> {
-    if run_lock::holder(state, state::NAME).is_none() {
+    if run_lock::holder(state, RUN_LOCK, state::NAME).is_none() {
         return Ok(None);
     }
     let file = state.join(state::SCAN_PROGRESS);

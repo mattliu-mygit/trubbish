@@ -7,11 +7,12 @@ description = "Trubbish's single binary: Prompting Time's start command (trubbis
 
 [dependencies]
 # The plugin side of Prompting Time's plugin contract, pinned by rev; bump the rev to take a new one.
-prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "e349e6be363ba0d59c4ebccc89ade8d584d6603a" }
+prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "9a45a4a4d6a8af3a020279eb86bd6e9af1e3fef7" }
 clap = { version = "4", features = ["derive"] }
 # The chat's agent: eevee runs Claude Code, Devin, or Codex, and eevee-chat keeps the chat, runs its
 # host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
-# pinned by one rev; bump every rev together to take a new eevee. eevee-os holds the mark an agent's
+# pinned by one rev, the one prompting-time-plugin pins too, so the build has one eevee-os; bump
+# every rev together to take a new eevee (AGENTS.md). eevee-os holds the mark an agent's
 # processes carry (`eevee_os::agent::started_by_agent`).
 eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "f51938880422f0551d2bbac593c863861546197b" }
 eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "f51938880422f0551d2bbac593c863861546197b" }

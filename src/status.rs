@@ -9,8 +9,8 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use prompting_time_plugin::run_lock;
 use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, Status};
+use prompting_time_plugin::{RUN_LOCK, run_lock};
 
 use crate::page_types::{Pressure, ScanStep, Totals};
 use crate::settings::Settings;
@@ -56,7 +56,7 @@ fn status(state: &Path, home: &Path) -> Status {
         .ok()
         .or(newest.as_ref().map(|scan| scan.space.free));
     let totals = newest.as_ref().map(|scan| history::totals(&scan.items));
-    let running = run_lock::holder(state, state::NAME).is_some();
+    let running = run_lock::holder(state, RUN_LOCK, state::NAME).is_some();
     let scanning = running && state.join(state::SCANNING).exists();
     let words = if running {
         let mut words = vec![match free {
@@ -114,7 +114,7 @@ fn status(state: &Path, home: &Path) -> Status {
     if let Ok(Some(current)) = memory::read_current(state) {
         items.extend(memory_item(&current, memory::now()));
     }
-    Status::new(Some(Agent { words, dot }), blockers, items)
+    Status::new(Some(Agent { words, dot }), blockers, items, false)
 }
 
 /// The memory item while a fresh reading's pressure is critical, or has been at warning or above
