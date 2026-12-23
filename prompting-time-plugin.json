@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "name": "trubbish",
+  "title": "Trubbish",
+  "version": "0.1.0",
+  "description": "Shows what uses the disk of the machine Prompting Time runs on. Trubbish scans your home folder and the temporary folder when it starts and when you choose Scan now, without following links or crossing to another volume, and its page lists the largest folders with what deleting each would free beside its size on disk: on APFS, clones and hard links are counted once, so a pnpm node_modules shows the space it holds alone, not what du says. Folders macOS won't let it read show as Not readable. It only reads: it deletes nothing.",
+  "start": ["bin/trubbish", "run"],
+  "prerequisites": [],
+  "page": { "entry": "page/dist/index.html", "protocol": 2 },
+  "status": {
+    "format": 2,
+    "groups": [{ "id": "low-disk", "title": "Disk almost full", "needs_you": true, "order": 0 }],
+    "item_actions": []
+  },
+  "settings": "schemas/settings.json",
+  "actions": [
+    { "name": "status", "title": "Status", "description": "Prints Prompting Time's status format 2: free space and when Trubbish last scanned, such as 358 GiB free · scanned 00:52. Reads files only.", "command": ["bin/trubbish", "status"], "confirm": false, "timeout_seconds": 120 },
+    { "name": "scan-now", "title": "Scan now", "description": "Asks the running Trubbish to scan now, and returns once it starts; a scan already running counts.", "command": ["bin/trubbish", "scan-now"], "confirm": false, "timeout_seconds": 120 },
+    { "name": "view", "title": "Read the newest scan", "description": "Prints the newest scan as JSON for Trubbish's page: free space, and the folders that use the disk with their sizes. Reads files only.", "command": ["bin/trubbish", "view"], "confirm": false, "timeout_seconds": 120 },
+    { "name": "get-settings", "title": "Read settings", "description": "Prints the settings as JSON.", "command": ["bin/trubbish", "get-settings"], "confirm": false, "timeout_seconds": 120 },
+    { "name": "save-settings", "title": "Save settings", "description": "Checks the changed settings against the schema and saves them in settings.toml in Trubbish's state folder, keeping its comments.", "command": ["bin/trubbish", "save-settings"], "confirm": false, "timeout_seconds": 120 }
+  ]
+}

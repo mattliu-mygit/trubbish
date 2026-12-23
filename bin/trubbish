@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs Trubbish's binary, libexec/trubbish, with the arguments given: `bin/trubbish run` is Prompting
+# Time's start command, and each action is `bin/trubbish <action>`. A release archive carries
+# libexec/trubbish; a checkout builds it with
+# `cargo build --release && mkdir -p libexec && install -m 755 target/release/trubbish libexec/trubbish`.
+#
+# The binary replaces this script (exec), keeping its process ID, so `ps` shows
+# `<folder>/libexec/trubbish run`. Its last path component, trubbish, is the start program's file
+# name (bin/trubbish), which Prompting Time's run lock check and Trubbish's own look for.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+native="$root/libexec/trubbish"
+if [[ ! -x "$native" ]]; then
+  echo "trubbish: $native is missing; build it with \`cargo build --release && mkdir -p libexec && install -m 755 target/release/trubbish libexec/trubbish\`" >&2
+  exit 1
+fi
+exec "$native" "$@"

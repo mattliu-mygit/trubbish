@@ -1,0 +1,83 @@
+//! `prompting-time-plugin.json`: it fits Prompting Time's manifest schema, each action has a time
+//! limit, and each command it names runs.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::common::*;
+
+const MANIFEST: &str = include_str!("../../prompting-time-plugin.json");
+
+fn manifest() -> Value {
+    serde_json::from_str(MANIFEST).unwrap()
+}
+
+fn actions() -> Vec<Value> {
+    manifest()["actions"].as_array().unwrap().clone()
+}
+
+#[test]
+fn the_manifest_fits_prompting_times_schema() {
+    let errors = schema_errors(prompting_time_plugin::schemas::MANIFEST, &manifest());
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+#[test]
+fn each_action_declares_a_time_limit_and_none_asks_to_confirm() {
+    for action in actions() {
+        assert!(
+            action["timeout_seconds"].is_u64(),
+            "{} declares timeout_seconds",
+            action["name"]
+        );
+        // Trubbish only reads until Phase 5's clean, the one action that will.
+        assert_eq!(action["confirm"], false, "{}", action["name"]);
+    }
+}
+
+#[test]
+fn the_start_command_and_each_action_run_bin_trubbish_with_a_subcommand_it_has() {
+    let manifest = manifest();
+    assert_eq!(
+        manifest["start"],
+        serde_json::json!(["bin/trubbish", "run"])
+    );
+    let trubbish = Trubbish::new();
+    let commands = std::iter::once(manifest["start"].clone()).chain(
+        actions()
+            .into_iter()
+            .map(|action| action["command"].clone()),
+    );
+    for command in commands {
+        let words: Vec<&str> = command
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|word| word.as_str().unwrap())
+            .collect();
+        assert_eq!(words[0], "bin/trubbish", "{command}");
+        let mut args = words[1..].to_vec();
+        args.push("--help");
+        trubbish.ok(&args);
+    }
+}
+
+#[test]
+fn the_files_the_manifest_names_are_there() {
+    let manifest = manifest();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let start = fs::metadata(folder.join("bin/trubbish")).unwrap();
+    assert!(
+        start.permissions().mode() & 0o111 != 0,
+        "bin/trubbish is executable"
+    );
+    let settings = fs::read_to_string(folder.join(manifest["settings"].as_str().unwrap())).unwrap();
+    assert!(
+        serde_json::from_str::<Value>(&settings)
+            .unwrap()
+            .is_object()
+    );
+}

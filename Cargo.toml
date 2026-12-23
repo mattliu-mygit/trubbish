@@ -1,0 +1,27 @@
+[package]
+name = "trubbish"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Trubbish's single binary: Prompting Time's start command (trubbish run) and the plugin's actions"
+
+[dependencies]
+# The plugin side of Prompting Time's plugin contract, pinned by rev; bump the rev to take a new one.
+prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "e349e6be363ba0d59c4ebccc89ade8d584d6603a" }
+clap = { version = "4", features = ["derive"] }
+jiff = "1"
+jsonschema = { version = "0.63", default-features = false }
+# statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml_edit = "0.25"
+# The TypeScript types of the JSON the page's actions print, rendered into page/src/api.gen.ts
+# (page_types.rs); the same major version as Rotom's and Golem's.
+ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true

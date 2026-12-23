@@ -1,0 +1,16 @@
+{
+  "title": "Trubbish settings",
+  "description": "Saved in $XDG_STATE_HOME/trubbish/settings.toml (default ~/.local/state/trubbish/settings.toml), which keeps the comments you write there. A change applies from the next scan.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "smallest_mib": {
+      "title": "Smallest item listed (MiB)",
+      "description": "Folders and files smaller than this, both in what deleting them frees and in size on disk, are counted in their folder's total rather than listed on their own, which keeps each scan small. From 16 to 10240 MiB.",
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 10240,
+      "default": 100
+    }
+  }
+}
