@@ -714,7 +714,18 @@ fn an_item_whose_tool_is_missing_is_refused_naming_it() {
     );
     let _running = scanned(&trubbish, false);
     let id = trubbish.path("~/.cache/go-build");
-    let error = trubbish.refused(&["clean", &id, "--print"]);
+    // A PATH holding only ps, which the run lock's check runs, since a machine may have go in
+    // /usr/bin, as GitHub's Ubuntu does.
+    let nothing = trubbish.root.join("nothing");
+    fs::create_dir_all(&nothing).unwrap();
+    std::os::unix::fs::symlink("/bin/ps", nothing.join("ps")).unwrap();
+    let out = trubbish
+        .command(&["clean", &id, "--print"])
+        .env("PATH", &nothing)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "it ran");
+    let error = String::from_utf8_lossy(&out.stderr);
     assert!(
         error.contains("goes by `go clean -cache`, but Trubbish can't find go on PATH or in"),
         "{error}"
