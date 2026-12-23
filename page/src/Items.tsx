@@ -1,8 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
 import { Button, ListRow, Select, SelectableList, TextField } from "solid-ditto";
 import type { Item, Verdict } from "./api.gen";
+import { CleaningRow } from "./Cleaning";
 import { signedSize, size } from "./format";
-import type { PageStore, View } from "./store";
+import { gone, MAX_CLEAN, type PageStore, type View } from "./store";
 
 /** The views: filters over the one list of items, so an item can be in several. In use or kept
  * shows what the other views leave out, such as a worktree with unpushed commits, with why. */
@@ -57,16 +58,20 @@ export const offered = (item: Item) => item.verdict.is === "can_be_deleted" || i
 /** The items Trubbish recognized, in one view at a time, each with its verdict and why. What the
  * view offers for cleaning has a checkbox; checked rows stay checked in every view, and the header
  * counts those the view leaves out. What's in use or kept follows, with no checkbox. A row opens to
- * each check's result and Keep or Stop keeping. */
+ * each check's result and Keep or Stop keeping. Clean asks Prompting Time to confirm the checked
+ * items; while they go, the clean's row leads the list, and each item's row leaves once it's gone. */
 export function Items(props: { store: PageStore; items: Item[] }) {
   const view = () => VIEWS.find((view) => view.value === props.store.state.itemView) ?? VIEWS[0];
-  const shown = () => props.items.filter(view().shows);
+  const cleaning = () => props.store.state.cleaning;
+  const running = () => cleaning() !== null && cleaning()!.finished_at === null;
+  const shown = () => props.items.filter((item) => view().shows(item) && !gone(cleaning(), item.id));
   const busy = () => shown().filter((item) => !offered(item));
   const options = () => VIEWS.map((view) => ({ value: view.value, label: `${view.label} · ${props.items.filter(view.shows).length}` }));
   const chosen = () => props.items.filter((item) => props.store.selected().has(item.id));
   const count = () => props.store.selected().size;
   return (
     <section class="t-items" aria-label="Items">
+      <Show when={cleaning()}>{(cleaning) => <CleaningRow store={props.store} cleaning={cleaning()} />}</Show>
       <p class="t-quiet" role="status">
         {shown().length === 0 ? `No item is ${view().label.toLowerCase()}.` : `${shown().length} ${shown().length === 1 ? "item" : "items"} · frees ${size(freesTogether(shown()))}`}
       </p>
@@ -83,16 +88,18 @@ export function Items(props: { store: PageStore; items: Item[] }) {
         selected={props.store.selected()}
         onSelectedChange={props.store.setSelected}
         total={`frees ${size(freesTogether(chosen()))}`}
-        actionLabel={`Clean ${count()} ${count() === 1 ? "item" : "items"}`}
-        // Cleaning arrives with the sandboxed remover; until then the button stays off.
-        actionDisabled
-        onAction={() => {}}
+        actionLabel={running() ? "Cleaning…" : `Clean ${count()} ${count() === 1 ? "item" : "items"}`}
+        actionDisabled={running() || count() > MAX_CLEAN || props.store.state.action?.state === "running"}
+        // In the list's order, largest first.
+        onAction={() => props.store.clean(props.items.filter((item) => props.store.selected().has(item.id)).map((item) => item.id))}
         current={props.store.state.current ?? undefined}
         empty={`Nothing ${view().label.toLowerCase()} can be cleaned.`}
         toolbar={
           <>
             <Select label="Show" value={view().value} options={options()} onChange={(event) => props.store.setItemView(event.currentTarget.value as View)} />
-            <span class="t-quiet">Cleaning comes in a later version.</span>
+            <Show when={count() > MAX_CLEAN}>
+              <span class="t-quiet">Select at most {MAX_CLEAN} items to clean at once.</span>
+            </Show>
           </>
         }
       >

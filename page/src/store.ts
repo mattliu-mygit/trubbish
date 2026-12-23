@@ -1,6 +1,6 @@
 import { createSignal, createStore } from "solid-js";
-import { connectHost, type HostLink } from "solid-ditto/plugin-page";
-import type { Item, ViewResponse } from "./api.gen";
+import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
+import type { CleanProgressResponse, Cleaning, Item, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
 
 /** The views of the items, filters over one list (Items.tsx). */
@@ -22,7 +22,16 @@ export interface PageState {
   /** The item or folder a disk map tile pointed to, marked in the lists: an item's ID, or a
    * folder's path in the size list; or null. */
   current: string | null;
+  /** The clean under way, or the last one until its summary is dismissed; null when none. */
+  cleaning: Cleaning | null;
 }
+
+/** The most items one clean takes: Prompting Time passes a page's call at most 64 arguments. */
+export const MAX_CLEAN = 64;
+
+/** Whether the item left the disk in this clean, so its row leaves the list. */
+export const gone = (cleaning: Cleaning | null, id: string) =>
+  cleaning?.items.some((item) => item.id === id && (item.state === "deleted" || item.state === "trashed")) ?? false;
 
 export type PageStore = ReturnType<typeof createPageStore>;
 
@@ -35,13 +44,43 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null });
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   let started = 0;
   let shown = 0;
+  let cleaningStarted = 0;
+  let cleaningShown = 0;
 
-  const host = connectHost(link, { changed: () => read() });
+  /** Reads what changed: only the clean's progress when that is all, so a clean's frequent
+   * progress doesn't read the whole scan again each time. */
+  const host = connectHost(link, {
+    changed: (files) => {
+      const cleanOnly = files !== null && files.length > 0 && files.every((file) => file.startsWith("clean/"));
+      if (!cleanOnly) read();
+      if (files === null || files.some((file) => file.startsWith("clean/"))) readCleaning();
+    },
+  });
+
+  function readCleaning() {
+    const number = ++cleaningStarted;
+    (host.call("clean-progress") as Promise<CleanProgressResponse>).then(
+      ({ cleaning }) => {
+        if (number < cleaningShown) return;
+        cleaningShown = number;
+        setState((s) => {
+          s.cleaning = cleaning;
+        });
+        // An item this clean removed leaves the selection; the rest stay selected.
+        const kept = [...selected()].filter((id) => !gone(cleaning, id));
+        if (kept.length < selected().size) setSelected(new Set(kept));
+      },
+      (error) =>
+        setState((s) => {
+          s.loadError = message(error);
+        }),
+    );
+  }
 
   function read() {
     const number = ++started;
@@ -122,6 +161,22 @@ export function createPageStore(link: HostLink) {
      * goes as one `--why=<text>` argument, so one starting with a dash isn't read as an option. */
     keep: (id: string, why: string) => act("Keeping it…", () => host.call("keep", [id, `--why=${why}`])),
     unkeep: (id: string) => act("Taking it off the Keep list…", () => host.call("unkeep", [id])),
+    /** Asks Prompting Time to confirm cleaning `ids`, which it shows, then hands to Trubbish. A
+     * cancelled confirmation leaves everything as it was. */
+    clean: (ids: string[]) =>
+      act("Asking Prompting Time to confirm…", async () => {
+        try {
+          await host.call("clean", ids);
+        } catch (error) {
+          if (error instanceof CallError && error.failure.stage === "cancelled") return;
+          throw error;
+        }
+        readCleaning();
+      }),
+    /** Asks the clean to stop once the item it's on is done. */
+    stopClean: () => act("Stopping once this item is done…", () => host.call("clean-stop").then(readCleaning)),
+    /** Clears a finished clean's summary. */
+    dismissClean: () => act("Dismissing…", () => host.call("clean-dismiss").then(readCleaning)),
     /** Asks the running Trubbish to scan now; the new scan shows once its file is written. */
     scanNow: () => act("Asking Trubbish to scan…", () => host.call("scan-now")),
     /** Asks Prompting Time to start Trubbish, which scans as it starts. */
@@ -130,6 +185,7 @@ export function createPageStore(link: HostLink) {
     ready: () => {
       host.ready();
       read();
+      readCleaning();
     },
     dispose: () => host.close(),
   };

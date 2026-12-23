@@ -1,5 +1,6 @@
 import { Treemap, type TreemapTile } from "solid-ditto/viz";
-import type { Item, Node, Scan } from "./api.gen";
+import type { Cleaning, Item, Node, Scan } from "./api.gen";
+import { busyWords, working } from "./Cleaning";
 import { size } from "./format";
 
 /** A group smaller than this share of the map, holding nothing offered, joins Everything else. */
@@ -64,14 +65,24 @@ export function mapTiles(scan: Scan): TreemapTile[] {
   return tiles;
 }
 
+/** `tiles` with the tile of the item a clean is on striped with how far it is, such as
+ * "Cleaning 41%". */
+export function markCleaning(tiles: TreemapTile[], cleaning: Cleaning | null): TreemapTile[] {
+  const item = working(cleaning);
+  if (!item) return tiles;
+  const mark = (tile: TreemapTile): TreemapTile =>
+    tile.id === item.id ? { ...tile, busy: busyWords(item) } : tile.children ? { ...tile, children: tile.children.map(mark) } : tile;
+  return tiles.map(mark);
+}
+
 /** The disk map: area is what deleting frees, color the verdict. A tile picked calls `onSelect`
  * with its ID, an item's or a folder's path. */
-export function DiskMap(props: { scan: Scan; current: string | null; onSelect: (id: string) => void }) {
+export function DiskMap(props: { scan: Scan; current: string | null; cleaning: Cleaning | null; onSelect: (id: string) => void }) {
   return (
     <section class="t-map" aria-label="Disk map">
       <Treemap
         label="Disk map: area is what deleting frees"
-        tiles={mapTiles(props.scan)}
+        tiles={markCleaning(mapTiles(props.scan), props.cleaning)}
         format={size}
         selected={props.current ?? undefined}
         onSelect={props.onSelect}

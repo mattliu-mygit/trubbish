@@ -1,16 +1,20 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { ViewResponse } from "./api.gen";
+import type { Cleaning, CleaningItem, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime } from "./format";
 import { renderWithFakeHost } from "./test/host";
 
-/** A fake Trubbish whose `view` answers `views.current`, counting its calls and keeping each
- * keep and unkeep's arguments. */
+/** A fake Trubbish whose `view` answers `views.current` and `clean-progress` `cleaning`, counting
+ * its calls and keeping the arguments of each keep, unkeep, and clean. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][] };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null };
   const actions = {
     view: () => (fake.views++, fake.current),
+    "clean-progress": () => ({ cleaning: fake.cleaning }),
+    clean: (args: string[]) => (fake.cleaned.push(args), "Trubbish is cleaning."),
+    "clean-stop": () => (fake.stops++, "Trubbish stops cleaning once the item it's on is done."),
+    "clean-dismiss": () => (fake.dismissed++, (fake.cleaning = null), ""),
     "scan-now": () => (fake.scans++, "Trubbish is scanning now.\n"),
     keep: (args: string[]) => (fake.kept.push(args), `Trubbish keeps ${args[0]}`),
     unkeep: (args: string[]) => (fake.unkept.push(args), `Trubbish no longer keeps ${args[0]}`),
@@ -238,14 +242,80 @@ describe("the items", () => {
     await waitFor(() => expect(selection(container)).toBe("1 selected · frees 20.0 GiB"));
   });
 
-  it("keeps Clean off until cleaning arrives, and says so", async () => {
-    const { actions } = trubbish(viewOf(scanOf([home], { items })));
-    const { container } = renderWithFakeHost({ actions });
+  it("Clean asks Prompting Time to confirm the checked items, and a cancel changes nothing", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    let answer = false;
+    const asked: string[][] = [];
+    const { container } = renderWithFakeHost({ actions, confirmActions: ["clean"], confirm: (_, args) => (asked.push(args), answer) });
+    await within(container).findByRole("region", { name: "Items" });
+    check(container, "Docker volume aaaa");
+    await waitFor(() => expect(selection(container)).toBe("1 selected · frees 20.0 GiB"));
+    check(container, "/home/me/repos/app/target");
+    const clean = await within(region(container)).findByRole("button", { name: "Clean 2 items" });
+    fireEvent.click(clean);
+    await waitFor(() => expect(asked).toHaveLength(1));
+    expect(asked[0]).toEqual(["/home/me/repos/app/target", `docker:volume:${"a".repeat(64)}`]);
+    expect(fake.cleaned).toEqual([]);
+    expect(within(container).queryByRole("alert")).toBeNull();
+    answer = true;
+    await waitFor(() => expect(clean).toBeEnabled());
+    fireEvent.click(clean);
+    await waitFor(() => expect(fake.cleaned).toEqual([["/home/me/repos/app/target", `docker:volume:${"a".repeat(64)}`]]));
+  });
+
+  it("shows the clean's item, real progress, and Stop; a row leaves once its item is gone; the rest stay selected", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { host, container } = renderWithFakeHost({ actions });
     await within(container).findByRole("region", { name: "Items" });
     check(container, "/home/me/repos/app/target");
-    const clean = await within(region(container)).findByRole("button", { name: "Clean 1 item" });
-    expect(clean).toBeDisabled();
-    expect(region(container).textContent).toContain("Cleaning comes in a later version.");
+    await waitFor(() => expect(selection(container)).toBe("1 selected · frees 150 GiB"));
+    check(container, "Docker volume aaaa");
+    await waitFor(() => expect(selection(container)).toBe("2 selected · frees 170 GiB"));
+    fake.cleaning = cleaningOf([
+      cleaningItem("/home/me/repos/app/target", 150 * GIB, { state: "working", step: "Deleting", done: 61.5 * GIB, total: 150 * GIB }),
+      cleaningItem(`docker:volume:${"a".repeat(64)}`, 20 * GIB, { name: "Docker volume aaaa" }),
+    ]);
+    host.send({ type: "changed", files: ["clean/progress.json"] });
+    const progress = await within(region(container)).findByRole("progressbar");
+    expect(region(container).textContent).toContain("Cleaning 1 of 2 · 0 bytes of 170 GiB done");
+    expect(region(container).textContent).toContain("Deleting · 41%");
+    expect(progress).toHaveAttribute("aria-valuenow", String(61.5 * GIB));
+    expect(within(region(container)).getByRole("button", { name: "Cleaning…" })).toBeDisabled();
+    // The disk map's tile for it is striped with how far it is.
+    const busy = container.querySelector("[data-busy]");
+    expect(busy?.getAttribute("aria-label")).toMatch(/^app\/target, .* Cleaning 41%$/);
+
+    fireEvent.click(within(region(container)).getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(fake.stops).toBe(1));
+
+    fake.cleaning = cleaningOf(
+      [cleaningItem("/home/me/repos/app/target", 150 * GIB, { state: "deleted" }), cleaningItem(`docker:volume:${"a".repeat(64)}`, 20 * GIB, { name: "Docker volume aaaa" })],
+      { finished_at: "2026-12-23T10:05:00Z", free_before: 358 * GIB, free_after: 507 * GIB },
+    );
+    host.send({ type: "changed", files: ["clean/progress.json"] });
+    const summary = await within(region(container)).findByText("Deleted 150 GiB · Freed 149 GiB");
+    expect(summary.parentElement?.textContent).toContain("1 deleted · 1 not cleaned, still selected");
+    expect(titles(container).some((row) => row.startsWith("/home/me/repos/app/target"))).toBe(false);
+    await waitFor(() => expect(selection(container)).toBe("1 selected · frees 20.0 GiB"));
+    fireEvent.click(within(region(container)).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(fake.dismissed).toBe(1));
+  });
+
+  it("names what was skipped or failed in words, and what went to the Trash", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.cleaning = cleaningOf(
+      [
+        cleaningItem("/home/me/repos/app/target", 150 * GIB, { state: "skipped", says: "cargo (process 41) works in its project" }),
+        cleaningItem("/home/me/.codex/sessions/2025/01", 6 * GIB, { state: "trashed", to_trash: true }),
+        cleaningItem("/home/me/repos/old/target", 2 * GIB, { state: "failed", says: "permission denied on …/target/debug" }),
+      ],
+      { finished_at: "2026-12-23T10:05:00Z", free_before: 358 * GIB, free_after: 358 * GIB },
+    );
+    const { container } = renderWithFakeHost({ actions });
+    const summary = await within(container).findByText("Deleted 0 bytes · Moved to Trash 6.0 GiB · Freed 0 bytes");
+    expect(summary.parentElement?.textContent).toContain(
+      "1 moved to the Trash · skipped /home/me/repos/app/target: cargo (process 41) works in its project · failed /home/me/repos/old/target: permission denied on …/target/debug",
+    );
   });
 
   it("opens a row to its checks, and Keep sends the reason", async () => {
@@ -289,6 +359,14 @@ describe("the items", () => {
     await waitFor(() => expect(fake.unkept).toEqual([["/private/tmp/review"]]));
   });
 });
+
+function cleaningItem(id: string, bytes: number, extra: Partial<CleaningItem> = {}): CleaningItem {
+  return { id, name: id, private: bytes, to_trash: false, state: "waiting", step: null, done: null, total: null, says: null, ...extra };
+}
+
+function cleaningOf(items: CleaningItem[], extra: Partial<Cleaning> = {}): Cleaning {
+  return { started_at: "2026-12-23T10:00:00Z", finished_at: null, stopping: false, free_before: 358 * GIB, free_after: null, problem: null, items, ...extra };
+}
 
 describe("the disk map", () => {
   /** Each element scrollIntoView was called on, in order. */

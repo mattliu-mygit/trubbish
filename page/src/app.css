@@ -116,7 +116,7 @@ ul {
   gap: var(--s-space-8);
 }
 
-/* The items' header: the Show filter and, until cleaning arrives, why Clean is off. */
+/* The items' header: the Show filter and, past 64 checked, why Clean is off. */
 .t-items .pt-selectable-toolbar {
   flex-wrap: wrap;
   gap: var(--s-space-12);
@@ -127,6 +127,12 @@ ul {
   display: flex;
   align-items: center;
   gap: var(--s-space-8);
+}
+
+/* A finished clean's summary: what it removed, then what became of each item. */
+.t-clean-summary {
+  display: grid;
+  gap: var(--s-space-4);
 }
 
 .t-busy {

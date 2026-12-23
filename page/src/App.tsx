@@ -37,7 +37,7 @@ export function App(props: { store: PageStore }) {
             <Show when={view().scan}>
               {(scan) => (
                 <>
-                  <DiskMap scan={scan()} current={props.store.state.current} onSelect={find} />
+                  <DiskMap scan={scan()} current={props.store.state.current} cleaning={props.store.state.cleaning} onSelect={find} />
                   <Items store={props.store} items={scan().items} />
                   <Sizes store={props.store} roots={scan().roots} smallest={scan().smallest} />
                 </>
