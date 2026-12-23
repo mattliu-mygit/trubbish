@@ -12,8 +12,8 @@
 //!
 //! | | Claude Code | Devin | Codex CLI |
 //! | --- | --- | --- | --- |
-//! | AI, model, effort | the chat's choice from its header (`chat-choose`, applied with `eevee_chat::choice::apply`); a new chat starts with the last ([`next_choice`]) | the same, the effort in the model's id | the same |
-//! | level | `chat_level`: auto (default: Claude Code's auto mode) or ask | the same (smart mode at auto) | the same (its sandbox at auto) |
+//! | AI, model, effort, context budget | the chat's choice from its composer's picker (`chat-choose`, applied with `eevee_chat::choice::apply`); a new chat starts with the last ([`next_choice`]); without a budget, a model whose window is 1M tokens or more compacts at 500k (the host's `choice::default_budget`, from the lists `Plan::choices` names) | the same, the effort in the model's id | the same |
+//! | level | `chat_level`: auto (default: Claude Code's auto mode) or ask, which the composer's chip switches (`chat-level`, confirmed going to auto); a session keeps the level it opened with | the same (smart mode at auto) | the same (its sandbox at auto) |
 //! | Matt's settings | none at ask: no MCP server but Trubbish's; his at auto, which eevee requires | his (eevee runs Devin at ask only with them) | none |
 //! | network | on | on (Devin can't turn it off) | off: at auto its sandbox is what holds the deny list |
 //! | deny list | eevee-chat's, with Trubbish's state folder, none of it writable, and the shell's deletes ([`deletes`]: `rm`, `find * -delete*`, `git clean`, `cargo clean`, `docker * prune*`, ...) | the same, as reject rules, which match only a command's first words, so `find` and `mv` are refused whole | none by name: Codex asks at ask, and at auto its sandbox keeps its writes in the chat's folder |
@@ -181,6 +181,7 @@ fn chat_choice(settings: &serde_json::Value) -> Result<Choice> {
             ai,
             model: None,
             effort: None,
+            context_budget: None,
         });
     }
     Choice::of(settings)?
@@ -202,6 +203,8 @@ struct Picked {
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_budget: Option<u32>,
 }
 
 /// The AI a new chat runs before anything was chosen.
@@ -226,20 +229,22 @@ pub fn next_choice(state: &Path) -> Result<Choice> {
         ai,
         model: picked.model,
         effort: picked.effort,
+        context_budget: picked.context_budget,
     })
 }
 
 /// Records `choice` as the one a new chat starts with. A choice naming only an AI, as switching
-/// the AI does, keeps the model and effort last chosen for that AI.
+/// the AI does, keeps the model, effort, and context budget last chosen for that AI.
 fn remember(state: &Path, choice: &Choice) -> Result<()> {
     let mut chosen = chosen_file(state)?;
     chosen.ai = Some(choice.ai);
-    if choice.model.is_some() || choice.effort.is_some() {
+    if choice.model.is_some() || choice.effort.is_some() || choice.context_budget.is_some() {
         chosen.models.insert(
             choice.ai.name().into(),
             Picked {
                 model: choice.model.clone(),
                 effort: choice.effort.clone(),
+                context_budget: choice.context_budget,
             },
         );
     }
@@ -671,7 +676,9 @@ pub fn read(id: Option<&str>) -> Result<ChatResponse> {
                     ai: None,
                     model: None,
                     effort: None,
+                    context_budget: None,
                     next: next_choice(&state)?.into(),
+                    level: level(&state),
                     chat: None,
                 });
             }
@@ -716,17 +723,38 @@ fn response(state: &Path, store: &FileStore, chat: &ChatId) -> Result<ChatRespon
         chat_id: Some(chat.to_string()),
         ai: choice.as_ref().map(|choice| choice.ai.name().to_owned()),
         model: choice.as_ref().and_then(|choice| choice.model.clone()),
-        effort: choice.and_then(|choice| choice.effort),
+        effort: choice.as_ref().and_then(|choice| choice.effort.clone()),
+        context_budget: choice.and_then(|choice| choice.context_budget),
         next: next_choice(state)?.into(),
+        level: level(state),
         chat: Some(read),
     })
 }
 
-/// `chat-send [--item <id>] [--new [--ai <ai> [--model <model>] [--effort <effort>]]] <text>`:
-/// sends Matt's message to the chat, by default the current one; with `--new`, or before the
-/// first chat, to a new chat, which becomes the current one, running `new`'s AI, model, and
-/// effort, which a later new chat then starts with too, or without one the last chosen
-/// ([`next_choice`]). The running Trubbish starts the agent; while the agent answers, the message
+/// The `chat_level` setting, `ask` or `auto`; None while settings.toml can't be read, which
+/// the chat's agent then can't start with either.
+fn level(state: &Path) -> Option<String> {
+    let values = settings::read(state).ok()?;
+    values["chat_level"].as_str().map(str::to_owned)
+}
+
+/// Why a new chat can't start with `choice`, or a chat's next turn run it, before eevee-chat's
+/// own refusal at the agent's first turn: an effort on Devin, whose model names it, or a context
+/// budget the AI doesn't take.
+fn unrunnable(choice: &Choice) -> Option<String> {
+    if choice.ai == Ai::Devin && choice.effort.is_some() {
+        return Some("Devin takes no effort of its own; its model names it".into());
+    }
+    choice
+        .context_budget
+        .and_then(|tokens| choice::check_budget(choice.ai, tokens))
+}
+
+/// `chat-send [--item <id>] [--new [--ai <ai> [--model <model>] [--effort <effort>]
+/// [--context-budget <tokens>]]] <text>`: sends Matt's message to the chat, by default the
+/// current one; with `--new`, or before the first chat, to a new chat, which becomes the current
+/// one, running `new`'s AI, model, effort, and context budget, which a later new chat then starts
+/// with too, or without one the last chosen ([`next_choice`]). The running Trubbish starts the agent; while the agent answers, the message
 /// waits in the queue.
 pub fn send(id: Option<&str>, new: bool, with: Option<Choice>, text: &str) -> Result<ChatResponse> {
     let state = state::dir()?;
@@ -741,8 +769,8 @@ pub fn send(id: Option<&str>, new: bool, with: Option<Choice>, text: &str) -> Re
             let choice = match with {
                 Some(choice) => {
                     // Refused here, not at the agent's first turn, as `chat-choose` refuses it.
-                    if choice.ai == Ai::Devin && choice.effort.is_some() {
-                        return Err("Devin takes no effort of its own; its model names it".into());
+                    if let Some(why) = unrunnable(&choice) {
+                        return Err(why);
                     }
                     remember(&state, &choice)?;
                     choice
@@ -772,19 +800,22 @@ pub fn choices(ai: &str, refresh: bool) -> Result<Choices> {
 }
 
 /// `chat-choose [--item <id>] <choice>`, the choice as JSON such as
-/// `{"ai": "devin", "model": "claude-opus-5-5-medium-fast"}`: with `--item`, the chat's model
-/// and effort, which its next message runs with; either way the choice a new chat starts with
-/// ([`next_choice`]). Refused for another AI than the chat's, which takes a new chat, and for a
-/// model or effort the AI's kept list doesn't offer.
+/// `{"ai": "devin", "model": "claude-opus-5-5-medium-fast", "context_budget": 500000}`: with
+/// `--item`, the chat's model, effort, and context budget (the size at which its agent compacts
+/// the conversation), which its next message runs with; either way the choice a new chat starts
+/// with ([`next_choice`]). Refused for another AI than the chat's, which takes a new chat, for a
+/// model or effort the AI's kept list doesn't offer, and for a budget the AI doesn't take
+/// (`eevee_chat::choice::check_budget`).
 pub fn choose(id: Option<&str>, choice: &str) -> Result<ChatResponse> {
-    let choice: Choice = serde_json::from_str(choice)
-        .map_err(|error| format!("{choice} isn't a choice of AI, model, and effort: {error}"))?;
+    let choice: Choice = serde_json::from_str(choice).map_err(|error| {
+        format!("{choice} isn't a choice of AI, model, effort, and context budget: {error}")
+    })?;
     let state = state::dir()?;
     let store = store(&state)?;
     let home = crate::run::home()?;
     let Some(id) = id else {
-        if choice.ai == Ai::Devin && choice.effort.is_some() {
-            return Err("Devin takes no effort of its own; its model names it".into());
+        if let Some(why) = unrunnable(&choice) {
+            return Err(format!("nothing chosen: {why}"));
         }
         let list = eevee_chat::choices::cached(choice.ai, &lists(&home));
         if let Some(why) = list.and_then(|list| choice.unoffered(&list)) {
@@ -849,6 +880,77 @@ pub fn queue_remove(id: Option<&str>, queued: &str) -> Result<ChatResponse> {
 /// `chat-queue-resume`: lets a queue Stop held go again.
 pub fn queue_resume(id: Option<&str>) -> Result<ChatResponse> {
     change(id, |store, chat| actions::queue_resume(store, chat))
+}
+
+/// Where `chat-level --print` saves the request Prompting Time shows.
+const LEVEL_SHOWN: &str = "requests/chat-level.txt";
+
+/// When a chat's agent takes a new level: its session keeps the level it opened with, and opens
+/// again only for a new chat, a new choice of model, effort, or context size
+/// (`eevee_chat::Closed::Rechosen`), or a new `trubbish run`.
+const LEVEL_APPLIES: &str = "a chat's agent takes it when it next starts: in a new chat, after \
+                             you choose another model, effort, or context size, or once Trubbish \
+                             restarts";
+
+/// `chat-level <ask|auto> (--print | --expect <fingerprint>)`, which Prompting Time confirms, as
+/// the composer's chip switches it: sets `chat_level` in settings.toml, keeping its comments
+/// (`settings::save`). Going to auto lets the AI's own judgment run commands without asking, so
+/// only Matt confirms it: refused when the chat's agent started it.
+pub fn set_level(level: &str, mode: &Mode) -> std::result::Result<(), crate::clean::Error> {
+    use crate::clean::Error;
+    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
+        return Err(Error::Refused(
+            "a chat's agent started this; only you change how it runs, on Trubbish's page".into(),
+        ));
+    }
+    let text = match level {
+        "auto" => format!(
+            "Let Trubbish's chat agent run at auto\n  \
+             the AI's own judgment runs what it judges safe without asking: Claude Code's auto \
+             mode, Devin's smart mode, or Codex's sandbox, which keeps its writes in the chat's \
+             folder and its commands off the network\n  \
+             Claude Code and Devin are still refused every shell command that deletes, such as rm, \
+             find -delete, git clean, cargo clean, and docker prune; the agent's clean tool still \
+             removes only build output and caches Trubbish rates Can be deleted\n  \
+             {LEVEL_APPLIES}\n"
+        ),
+        "ask" => format!(
+            "Make Trubbish's chat agent ask\n  \
+             the agent runs Trubbish's tools and read-only commands such as du, ls, stat, df, and \
+             git status on its own, and asks you in the chat before anything else\n  \
+             {LEVEL_APPLIES}\n"
+        ),
+        other => {
+            return Err(Error::Refused(format!(
+                "{other} isn't a level: ask or auto"
+            )));
+        }
+    };
+    let state = state::dir()?;
+    let file = state.join(LEVEL_SHOWN);
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)
+            .map_err(|error| format!("can't make {}: {error}", folder.display()))?;
+    }
+    match confirm::confirm(&file, &text, mode, &mut std::io::stdout()) {
+        Ok(Outcome::Printed) => Ok(()),
+        Ok(Outcome::Confirmed) => {
+            settings::save(
+                &state,
+                &serde_json::json!({ "chat_level": level }).to_string(),
+            )?;
+            println!("The chat's agent runs at {level}; {LEVEL_APPLIES}.");
+            Ok(())
+        }
+        Err(Refusal::Changed) => Err(Error::Changed),
+        Err(Refusal::TooLarge { bytes }) => Err(Error::Refused(format!(
+            "the request is {bytes} bytes, more than the 1 MiB Prompting Time shows"
+        ))),
+        Err(Refusal::Io(error)) => Err(Error::Refused(format!(
+            "can't save {}: {error}",
+            file.display()
+        ))),
+    }
 }
 
 /// Why `chat-answer` answered nothing.
@@ -936,6 +1038,7 @@ mod tests {
             ai,
             model: None,
             effort: None,
+            context_budget: None,
         };
         checked_choice(&choice, level)
     }
@@ -1221,6 +1324,22 @@ mod tests {
         assert_eq!(model.as_deref(), Some("opus"));
         // Trubbish's own options stay.
         assert!(options.disable_auto_memory);
+        assert_eq!(options.context_budget, None);
+        // A context budget is the AI's own option; one the AI doesn't take is refused.
+        let budget = Choice {
+            context_budget: Some(300_000),
+            ..choice.clone()
+        };
+        let spec = checked_choice(&budget, Level::Ask).unwrap();
+        let Agent::Claude { options, .. } = &spec.agent else {
+            panic!("not Claude");
+        };
+        assert_eq!(options.context_budget, Some(300_000));
+        let refused = Choice {
+            context_budget: Some(250_000),
+            ..choice.clone()
+        };
+        assert!(checked_choice(&refused, Level::Ask).is_err());
         assert_eq!(spec.profile.effort, Some(eevee::spec::Effort::High));
 
         let choice = chat_choice(
@@ -1258,6 +1377,7 @@ mod tests {
             ai: Ai::Devin,
             model: Some("claude-opus-5-5-medium-fast".into()),
             effort: None,
+            context_budget: None,
         };
         remember(state, &devin).unwrap();
         assert_eq!(next_choice(state).unwrap(), devin);
@@ -1266,6 +1386,7 @@ mod tests {
             ai: Ai::Claude,
             model: None,
             effort: None,
+            context_budget: None,
         };
         remember(state, &claude).unwrap();
         assert_eq!(next_choice(state).unwrap(), claude);
@@ -1293,6 +1414,7 @@ mod tests {
             ai: Ai::Claude,
             model: None,
             effort: None,
+            context_budget: None,
         };
         let plan = plan(
             &choice,

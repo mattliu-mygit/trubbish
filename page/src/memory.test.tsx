@@ -170,7 +170,9 @@ describe("the Memory tab", () => {
       ai: "devin",
       model: null,
       effort: null,
+      context_budget: null,
       next: { ai: "devin" },
+      level: "auto",
       chat: {
         format: 1,
         id: "0123456789abcdef0123456789abcdef",
@@ -178,6 +180,7 @@ describe("the Memory tab", () => {
         items: [{ kind: "proposal", id: "p1", title: "Free 7.2 GiB of memory", body: "Leftovers.", target: `memory:${JSON.stringify([vite.id, cargo.id, kernel.id, "build:1:1"])}` }],
         queue: [],
         queue_held: false,
+        context: null,
       },
     };
     const { container } = renderWithFakeHost({ actions });

@@ -657,7 +657,8 @@ fn devin_listing(trubbish: &Trubbish) -> String {
     let listed = json!({"families": [{"slug": "claude-opus-5.5", "family_label": "Claude Opus 5.5",
     "aliases": [], "variants": [
         {"model_uid": "claude-opus-5-5-medium", "label": "Claude Opus 5.5 Medium"},
-        {"model_uid": "claude-opus-5-5-medium-fast", "label": "Claude Opus 5.5 Medium Fast"},
+        {"model_uid": "claude-opus-5-5-medium-fast", "label": "Claude Opus 5.5 Medium Fast",
+         "max_context_tokens": 1_000_000},
     ]}]});
     std::fs::write(trubbish.root.join("models.json"), listed.to_string()).unwrap();
     let script = format!(
@@ -697,7 +698,7 @@ fn the_models_come_from_the_cli_and_a_choice_is_the_chats_and_the_next_chats() {
     assert_eq!(
         options[1],
         json!({"model": "claude-opus-5-5-medium-fast", "effort": "medium", "fast": true,
-               "label": "Claude Opus 5.5 Medium Fast"})
+               "label": "Claude Opus 5.5 Medium Fast", "window": 1_000_000})
     );
     // Kept in Trubbish's cache, and read again with --refresh.
     assert!(
@@ -744,6 +745,22 @@ fn the_models_come_from_the_cli_and_a_choice_is_the_chats_and_the_next_chats() {
     let chosen = json(&["chat-choose", "--item", &id, &medium]);
     assert_eq!(chosen["model"], "claude-opus-5-5-medium");
     assert_eq!(chosen["next"]["model"], "claude-opus-5-5-medium");
+    // A context budget is the chat's and the next chat's; one the AI doesn't take is refused.
+    let budget =
+        json!({"ai": "devin", "model": "claude-opus-5-5-medium", "context_budget": 300_000});
+    let chosen = json(&["chat-choose", "--item", &id, &budget.to_string()]);
+    assert_eq!(chosen["context_budget"], 300_000);
+    assert_eq!(chosen["next"], budget);
+    let tiny = json!({"ai": "devin", "context_budget": 1_000}).to_string();
+    for args in [
+        vec!["chat-choose", "--item", &id, &tiny],
+        vec!["chat-choose", &tiny],
+    ] {
+        assert!(
+            trubbish.refused(&args).contains("context_budget"),
+            "{args:?}"
+        );
+    }
     // Another AI is a new chat's.
     let claude = json!({"ai": "claude", "model": "opus"}).to_string();
     assert!(
@@ -783,6 +800,80 @@ fn the_models_come_from_the_cli_and_a_choice_is_the_chats_and_the_next_chats() {
         "Hi",
     ];
     assert!(trubbish.refused(&devin_effort).contains("effort"));
+    let codex_budget = [
+        "chat-send",
+        "--new",
+        "--ai",
+        "codex",
+        "--context-budget",
+        "250000",
+        "Hi",
+    ];
+    assert!(trubbish.refused(&codex_budget).contains("context_budget"));
+}
+
+/// The composer's chip switches `chat_level` through `chat-level`, which Prompting Time confirms:
+/// `--print` changes nothing, `--expect` saves it keeping settings.toml's comments, and a
+/// process the chat's agent started is refused, so the agent can't loosen how it runs.
+#[test]
+fn chat_level_is_confirmed_and_refused_to_the_agent() {
+    let trubbish = Trubbish::new();
+    let settings = trubbish.state.join("settings.toml");
+    std::fs::create_dir_all(&trubbish.state).unwrap();
+    std::fs::write(&settings, "# mine\nchat_level = \"auto\" # kept\n").unwrap();
+    assert_eq!(trubbish.json(&["chat-read"])["level"], "auto");
+
+    let fingerprint = |out: &str| {
+        out.lines()
+            .last()
+            .unwrap()
+            .strip_prefix("fingerprint: ")
+            .unwrap()
+            .to_owned()
+    };
+    let printed = trubbish.ok(&["chat-level", "ask", "--print"]);
+    let shown = std::fs::read_to_string(printed.lines().next().unwrap()).unwrap();
+    assert!(
+        shown.starts_with("Make Trubbish's chat agent ask"),
+        "{shown}"
+    );
+    assert_eq!(trubbish.json(&["chat-read"])["level"], "auto");
+    trubbish.ok(&["chat-level", "ask", "--expect", &fingerprint(&printed)]);
+    assert_eq!(trubbish.json(&["chat-read"])["level"], "ask");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(
+        text.starts_with("# mine\n") && text.contains("chat_level = \"ask\" # kept"),
+        "{text}"
+    );
+
+    // Going to auto: the request says what auto lets the agent do; the agent can't confirm it.
+    let printed = trubbish.ok(&["chat-level", "auto", "--print"]);
+    let shown = std::fs::read_to_string(printed.lines().next().unwrap()).unwrap();
+    assert!(shown.contains("without asking"), "{shown}");
+    let refused = trubbish
+        .command(&["chat-level", "auto", "--expect", &fingerprint(&printed)])
+        .env("EEVEE_CHAT_AGENT", "0123456789abcdef0123456789abcdef")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("agent started this"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    // Nor can it save chat_level through save-settings.
+    let saved = trubbish
+        .command(&["save-settings", r#"{"chat_level": "auto"}"#])
+        .env("EEVEE_CHAT_AGENT", "0123456789abcdef0123456789abcdef")
+        .output()
+        .unwrap();
+    assert!(!saved.status.success());
+    assert_eq!(trubbish.json(&["chat-read"])["level"], "ask");
+    // A fingerprint of another request is a change, which Prompting Time asks about again.
+    let changed = trubbish.run(&["chat-level", "auto", "--expect", "0"]);
+    assert_eq!(changed.status.code(), Some(13));
+    trubbish.ok(&["chat-level", "auto", "--expect", &fingerprint(&printed)]);
+    assert_eq!(trubbish.json(&["chat-read"])["level"], "auto");
 }
 
 /// The agent cleans only the old files of a folder a recent write holds back: `item_tree` and

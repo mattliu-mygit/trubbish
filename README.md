@@ -134,11 +134,15 @@ list once its item is gone.
 
 ## The chat
 
-Beside the page is a chat with Trubbish's agent: Claude Code, Devin, or Codex CLI, with the model
-and effort chosen in the chat's header, from the lists each CLI gives (`chat-choices`, kept an hour
-in `~/.cache/trubbish/choices`). A new model or effort applies from the chat's next message; another
-AI starts a new chat. A new chat starts with the last choice, Devin at its default model at first
-(`chat-choice.json` in the state folder). Drag the chat's border to widen it.
+Beside the page is a chat with Trubbish's agent: Claude Code, Devin, or Codex CLI, with the model,
+effort, and the size at which the agent compacts the conversation chosen in the picker by Send,
+from the lists each CLI gives (`chat-choices`, kept an hour in `~/.cache/trubbish/choices`). A new
+model, effort, or size applies from the chat's next message; another AI starts a new chat. Without
+a size, a model whose context window is 1M tokens or more compacts at 500k. A ring beside the picker
+fills as the agent's context nears that size. A new chat starts with the last choice, Devin at its
+default model at first (`chat-choice.json` in the state folder). The header's clock lists past chats
+(`chat-list`), searches their titles, and opens one (`chat-open`); its plus starts a new chat. Drag
+the chat's border to widen it.
 
 An empty chat offers **Clean up with the agent**, and questions such as **What can I delete?** and
 **Free 100 GiB**. A cleanup goes in two steps:
@@ -177,7 +181,10 @@ level: `rm`, `rmdir`, `unlink`, `trash`, `git clean`, `git worktree remove`, `gi
 … -exec rm`, `xargs rm`, and `mv` to the Trash; Devin, whose rules match only a command's first
 words, is refused `find` and `mv` whole. Codex has no rules by name: at auto its sandbox lets it
 write only in the chat's folder. At `chat_level = "ask"` anything else waits in the chat for your
-answer, which Prompting Time confirms (`chat-answer`).
+answer, which Prompting Time confirms (`chat-answer`). The chip left of the composer's row shows
+the level, **Auto** or **Ask**, and switches it: to Ask at once, to Auto through Prompting Time's
+confirmation (`chat-level`), which a chat's agent can't give. A chat's agent takes a new level when
+it next starts: in a new chat, after a new model, effort, or size, or once Trubbish restarts.
 
 The agent cleans what Trubbish rates **Can be deleted** itself, with its `clean` tool (see
 Cleaning): whole items, or a folder inside one that goes on its own, such as an old
@@ -191,7 +198,7 @@ file names or contents, and that In use and Kept items, which have no checkbox, 
 The agent is refused writes to Trubbish's state folder, where its approvals' answers wait, and the
 commands and folders of eevee-chat's deny list (`sudo`, `git push`, `~/.ssh`, ...); it works in
 `~/.cache/trubbish/chats/<id>` (`$XDG_CACHE_HOME`). Each chat keeps its session while Trubbish
-runs; **New chat** starts another.
+runs.
 
 ## Cleaning
 

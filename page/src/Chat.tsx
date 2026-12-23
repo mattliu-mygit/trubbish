@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { Button, Markdown } from "solid-ditto";
-import { AgentChat, AgentPicker, EmptyState, Suggestions, type AgentChoice, type AgentChoices, type ChatProposal, type ChatState } from "solid-ditto/chat";
-import type { ChatAi, ChatChoice, Item } from "./api.gen";
+import { Button, Markdown, ShieldIcon } from "solid-ditto";
+import { AgentChat, AgentPicker, ChatHistory, ComposerChip, CONTEXT_BUDGETS, EmptyState, NewChatButton, Suggestions, type Ai, type AgentChoice, type AgentChoices, type ChatProposal, type ChatState, type ChatSummary } from "solid-ditto/chat";
+import type { ChatChoice, Item } from "./api.gen";
 import { size } from "./format";
 import { offered } from "./Items";
 import { fromHome, middleTruncate } from "./paths";
@@ -9,12 +9,12 @@ import type { MemoryGroup } from "./memoryTypes";
 import { MAX_CLEAN, proposedGroups, proposedIds, stoppedIds, stopRuns, type PageStore } from "./store";
 
 /** The chat before the first message: empty, its composer starting one. */
-const NONE: ChatState = { format: 1, id: "", status: "idle", items: [], queue: [], queue_held: false };
+const NONE: ChatState = { format: 1, id: "", status: "idle", items: [], queue: [], queue_held: false, context: null };
 
 /** How many suggested items a card names before it gives the rest as a count. */
 const NAMED = 3;
 
-/** The AIs the chat's header offers, as eevee-chat names them. */
+/** The AIs the composer's picker offers, as eevee-chat names them. */
 const AIS = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
@@ -31,7 +31,17 @@ export const SUGGESTED = ["What can I delete?", "Free 100 GiB", "What's using me
 /** What a fresh install's first chat runs. */
 const FIRST: ChatChoice = { ai: "devin" };
 
-const isAi = (ai: string): ai is ChatAi => AIS.some((known) => known.id === ai);
+/** The composer's chip for each `chat_level`: its word, and what the level lets the agent do. */
+const LEVELS = {
+  auto: {
+    word: "Auto",
+    says: "Auto: the AI's own judgment runs what it judges safe without asking; Claude Code and Devin are still refused every shell command that deletes. Click to have it ask first. A chat's agent takes a change when it next starts.",
+  },
+  ask: {
+    word: "Ask",
+    says: "Ask: the agent runs Trubbish's tools and read-only commands on its own and asks you before anything else. Click to let it run on its own, which Prompting Time asks you to confirm. A chat's agent takes a change when it next starts.",
+  },
+} as const;
 
 /**
  * `text` with each line break kept: Markdown joins a paragraph's lines, so each line but the
@@ -56,22 +66,27 @@ const said = (text: () => string) => <Markdown content={keepBreaks(text())} />;
 /**
  * The chat with Trubbish's agent, beside the page: solid-ditto's AgentChat over eevee-chat's
  * format, the agent's words drawn as Markdown, since they come from what it read on the disk.
- * The header chooses the AI, model, and effort (Ditto's AgentPicker): a model or effort applies
- * from the chat's next message, another AI starts a new chat. The agent's suggestions are cards
- * whose Clean these runs the `clean` action for exactly the card's items, which Prompting Time
- * confirms and the agent can't press, and whose Add to selection checks them on the page. The
- * agent cleans Can be deleted build output and caches itself, with its `clean` tool. An empty chat
- * offers Clean up with the agent, which starts the cleanup: one plan, then one go-ahead.
+ * Its header holds the title, the past chats (Ditto's ChatHistory, from `chat-list`, each opened
+ * with `chat-open`), and New chat. The composer's chip says how the agent runs, Auto or Ask
+ * (`chat_level`), and switches it: to Ask at once, to Auto through Prompting Time's confirmation.
+ * The picker by Send chooses the AI, model, effort, and the size the agent compacts at (Ditto's
+ * compact AgentPicker): a model, effort, or size applies from the chat's next message, another AI
+ * starts a new chat; Ditto draws how full the agent's context is beside it. The agent's
+ * suggestions are cards whose Clean these runs the `clean` action for exactly the card's items,
+ * which Prompting Time confirms and the agent can't press, and whose Add to selection checks them
+ * on the page. The agent cleans Can be deleted build output and caches itself, with its `clean`
+ * tool. An empty chat offers Clean up with the agent, which starts the cleanup: one plan, then one
+ * go-ahead.
  */
 export function Chat(props: { store: PageStore }) {
   const chat = () => props.store.state.chat;
   // After New chat, or another AI, the panel is empty until the next message starts the new chat.
   const [fresh, setFresh] = createSignal(false);
   const shown = () => (chat()?.chat_id && !fresh() ? chat() : null);
-  /** What the header shows: the shown chat's choice, else what a new chat starts with. */
+  /** What the picker shows: the shown chat's choice, else what a new chat starts with. */
   const choice = (): ChatChoice => {
     const now = shown();
-    if (now?.ai) return { ai: now.ai, ...(now.model ? { model: now.model } : {}), ...(now.effort ? { effort: now.effort } : {}) };
+    if (now?.ai) return { ai: now.ai, ...(now.model ? { model: now.model } : {}), ...(now.effort ? { effort: now.effort } : {}), ...(now.context_budget ? { context_budget: now.context_budget } : {}) };
     return chat()?.next ?? FIRST;
   };
   const [choices, setChoices] = createSignal<AgentChoices | undefined>(undefined);
@@ -79,7 +94,7 @@ export function Chat(props: { store: PageStore }) {
   const [listError, setListError] = createSignal<string | null>(null);
   // Each AI's list is refreshed at most once a visit when it comes back stale.
   const refreshed = new Set<string>();
-  const list = async (ai: ChatAi, refresh: boolean) => {
+  const list = async (ai: Ai, refresh: boolean) => {
     if (refresh) setLoading(true);
     try {
       const listed = await props.store.chat.choices(ai, refresh);
@@ -95,8 +110,8 @@ export function Chat(props: { store: PageStore }) {
       if (refresh) setLoading(false);
     }
   };
-  // The header's AI's list, read when the AI changes.
-  let asked: ChatAi | undefined;
+  // The picker's AI's list, read when the AI changes.
+  let asked: Ai | undefined;
   createEffect(
     () => choice().ai,
     (ai) => {
@@ -105,6 +120,37 @@ export function Chat(props: { store: PageStore }) {
       void list(ai, false);
     },
   );
+
+  // The past chats: the first page for the search, read again when the shown chat or its status
+  // changes, so the list's times and running dots keep up; Load more appends older pages.
+  const [chats, setChats] = createSignal<readonly ChatSummary[]>([]);
+  const [older, setOlder] = createSignal<string | null>(null);
+  const [listing, setListing] = createSignal(false);
+  const [historyError, setHistoryError] = createSignal<string | null>(null);
+  let query = "";
+  let listings = 0;
+  const listChats = async (more: boolean) => {
+    const number = ++listings;
+    setListing(true);
+    try {
+      const page = await props.store.chat.list(query, more ? older() : null);
+      if (number !== listings) return;
+      setChats(more ? [...chats(), ...page.chats] : page.chats);
+      setOlder(page.next);
+      setHistoryError(null);
+    } catch (error) {
+      if (number === listings) setHistoryError(`Can't list the chats: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (number === listings) setListing(false);
+    }
+  };
+  createEffect(
+    () => `${chat()?.chat_id ?? ""} ${chat()?.chat?.status ?? ""}`,
+    () => void listChats(false),
+  );
+  const openChat = async (id: string) => {
+    if (await props.store.chat.open(id)) setFresh(false);
+  };
 
   /** Sends a message, starting the new chat after New chat or another AI. Resolves to false when
    * it didn't send, and AgentChat puts the message back in the composer. */
@@ -117,37 +163,19 @@ export function Chat(props: { store: PageStore }) {
     if ("text" in message && fresh()) return send(message.text);
     return props.store.chat.steer(message);
   };
-  const choose = (picked: AgentChoice) => {
-    if (isAi(picked.ai)) void props.store.chat.choose({ ...picked, ai: picked.ai }, shown() !== null);
-  };
-  const newChat = async (ai: string) => {
-    if (!isAi(ai)) return;
+  const choose = (picked: AgentChoice) => void props.store.chat.choose(picked, shown() !== null);
+  const newChat = async (ai: Ai) => {
     if (await props.store.chat.choose({ ai }, false)) setFresh(true);
   };
   const running = () => props.store.state.view?.running ?? true;
   return (
     <aside class="t-chat" aria-labelledby="chat-heading">
-      <div class="t-chat-header">
-        <h2 id="chat-heading">Ask Trubbish</h2>
-        <AgentPicker
-          ais={AIS}
-          choice={choice()}
-          choices={choices()}
-          loading={loading()}
-          onChoose={choose}
-          onNewChat={(ai) => void newChat(ai)}
-          onRefresh={() => void list(choice().ai, true)}
-        />
-        <Show when={shown()}>
-          <Button onClick={() => setFresh(true)}>New chat</Button>
-        </Show>
-      </div>
       <Show when={!running()}>
-        <p class="t-quiet">Trubbish isn't running, so a message waits until it starts.</p>
+        <p class="t-quiet t-chat-note">Trubbish isn't running, so a message waits until it starts.</p>
       </Show>
-      <Show when={props.store.state.chatError ?? listError()}>
+      <Show when={props.store.state.chatError ?? listError() ?? historyError()}>
         {(error) => (
-          <p class="t-error" role="status">
+          <p class="t-error t-chat-note" role="status">
             {error()}
           </p>
         )}
@@ -155,6 +183,47 @@ export function Chat(props: { store: PageStore }) {
       <AgentChat
         state={shown()?.chat ?? NONE}
         label="Message Trubbish"
+        placeholder="Ask about your disk or memory…"
+        header={
+          <>
+            <h2 id="chat-heading">Ask Trubbish</h2>
+            <ChatHistory
+              chats={chats()}
+              current={shown()?.chat_id ?? undefined}
+              ais={AIS}
+              loading={listing()}
+              onOpen={(id) => void openChat(id)}
+              onSearch={(text) => {
+                query = text;
+                void listChats(false);
+              }}
+              onMore={older() ? () => void listChats(true) : undefined}
+            />
+            <NewChatButton onClick={() => setFresh(true)} />
+          </>
+        }
+        composerToolbar={
+          <Show when={chat()?.level}>
+            {(level) => (
+              <ComposerChip icon={<ShieldIcon />} label={`Permissions: ${LEVELS[level()].word}`} title={LEVELS[level()].says} onClick={() => void props.store.chat.level(level() === "auto" ? "ask" : "auto")}>
+                {LEVELS[level()].word}
+              </ComposerChip>
+            )}
+          </Show>
+        }
+        composerToolbarEnd={
+          <AgentPicker
+            variant="compact"
+            ais={AIS}
+            choice={choice()}
+            choices={choices()}
+            budgets={CONTEXT_BUDGETS[choice().ai]}
+            loading={loading()}
+            onChoose={choose}
+            onNewChat={(ai) => void newChat(ai)}
+            onRefresh={() => void list(choice().ai, true)}
+          />
+        }
         empty={
           <EmptyState
             title="Free up space with the agent"

@@ -161,6 +161,9 @@ enum Command {
         /// The new chat's effort, such as high, on claude and codex.
         #[arg(long, requires = "ai")]
         effort: Option<String>,
+        /// The tokens at which the new chat's agent compacts the conversation, such as 500000.
+        #[arg(long, requires = "ai")]
+        context_budget: Option<u32>,
         #[arg(allow_hyphen_values = true)]
         text: String,
     },
@@ -171,8 +174,8 @@ enum Command {
         refresh: bool,
         ai: String,
     },
-    /// Chooses the chat's model and effort (with --item) for its next message, and what a new
-    /// chat starts with, given as JSON such as {"ai": "devin", "model": "..."}.
+    /// Chooses the chat's model, effort, and context budget (with --item) for its next message,
+    /// and what a new chat starts with, given as JSON such as {"ai": "devin", "model": "..."}.
     ChatChoose {
         #[arg(long)]
         item: Option<String>,
@@ -222,6 +225,13 @@ enum Command {
         #[command(flatten)]
         confirm: ConfirmFlags,
     },
+    /// Sets the chat_level setting, ask or auto, after Prompting Time's confirmation.
+    ChatLevel {
+        #[arg(value_parser = ["ask", "auto"])]
+        level: String,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
     /// Answers the agent's approval (--option, with --guide or without) or question (--answer
     /// for each), after Prompting Time's confirmation.
     ChatAnswer {
@@ -260,6 +270,13 @@ fn main() -> ExitCode {
         Command::ScanNow => run::scan_now().map(|said| println!("{said}")),
         Command::View => view(),
         Command::GetSettings => state::dir().and_then(|state| print_json(&settings::read(&state)?)),
+        // chat_level can let the agent run commands without asking: only Matt changes it, through
+        // the Settings tab or the chat's chip (`chat-level`), never the agent's shell.
+        Command::SaveSettings { settings } if settings.contains("chat_level")
+            && eevee_os::agent::started_by_agent() =>
+        {
+            Err("a chat's agent started this; only you change chat_level, in Settings or on the chat's chip".into())
+        }
         Command::SaveSettings { settings } => {
             state::dir().and_then(|state| print_json(&settings::save(&state, &settings)?))
         }
@@ -355,12 +372,18 @@ fn main() -> ExitCode {
             ai,
             model,
             effort,
+            context_budget,
             text,
         } => (ai.as_deref().map(str::parse::<eevee_chat::choices::Ai>))
             .transpose()
             .map_err(|error| error.to_string())
             .and_then(|ai| {
-                let with = ai.map(|ai| eevee_chat::choice::Choice { ai, model, effort });
+                let with = ai.map(|ai| eevee_chat::choice::Choice {
+                    ai,
+                    model,
+                    effort,
+                    context_budget,
+                });
                 print_chat(chat::send(item.as_deref(), new, with, &text))
             }),
         Command::ChatChoices { refresh, ai } => chat::choices(&ai, refresh).map(|choices| {
@@ -383,6 +406,22 @@ fn main() -> ExitCode {
             print_chat(chat::queue_remove(item.as_deref(), &queue))
         }
         Command::ChatQueueResume { item } => print_chat(chat::queue_resume(item.as_deref())),
+        Command::ChatLevel { level, confirm } => {
+            let mode = match confirm.expect {
+                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
+                None => prompting_time_plugin::confirm::Mode::Print,
+            };
+            match chat::set_level(&level, &mode) {
+                Ok(()) => Ok(()),
+                Err(clean::Error::Refused(reason)) => Err(reason),
+                Err(clean::Error::Changed) => {
+                    eprintln!(
+                        "trubbish: the request changed after you confirmed; the level stays as it was."
+                    );
+                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
+                }
+            }
+        }
         Command::ChatAnswer {
             item,
             request,

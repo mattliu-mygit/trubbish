@@ -57,9 +57,20 @@ model: string | null,
  */
 effort: string | null, 
 /**
- * What a new chat starts with: the last AI, model, and effort chosen, else Devin.
+ * The tokens at which its agent compacts the conversation, as chosen; None is the default
+ * (500k on a model whose window is 1M or more, else the CLI's own).
+ */
+context_budget: number | null, 
+/**
+ * What a new chat starts with: the last AI, model, effort, and context budget chosen, else
+ * Devin.
  */
 next: ChatChoice, 
+/**
+ * The `chat_level` setting, which the composer's chip shows; None while settings.toml can't
+ * be read.
+ */
+level: "ask" | "auto" | null, 
 /**
  * The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
  * from what it read on the disk, so the page draws them with solid-ditto's Markdown, which
@@ -67,7 +78,7 @@ next: ChatChoice,
  */
 chat: ChatState | null, };
 
-export type ChatChoice = { ai: ChatAi, model?: string, effort?: string, };
+export type ChatChoice = { ai: ChatAi, model?: string, effort?: string, context_budget?: number, };
 
 export type Scan = { format: 1, 
 /**

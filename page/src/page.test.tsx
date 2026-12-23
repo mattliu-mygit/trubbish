@@ -1,6 +1,7 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
+import type { ChatSummary } from "solid-ditto/chat";
 import type { ChatResponse, Cleaning, CleaningItem, Held, Item, ItemTreeResponse, Node, ScanProgress, ScanTile, TreeNode, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, node, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime, shortTime } from "./format";
@@ -16,7 +17,7 @@ import appCss from "./app.css?raw";
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
  * `held`, counting its calls and keeping the arguments of each keep, unkeep, clean, and put-back. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, model: null, effort: null, next: { ai: "devin", model: "claude-opus-5-5-medium-fast" }, chat: null } as ChatResponse, sent: [] as string[][], chosen: [] as string[][], listed: [] as string[][], sendRefuses: null as string | null, held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null, trees: {} as Record<string, ItemTreeResponse> };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, model: null, effort: null, context_budget: null, next: { ai: "devin", model: "claude-opus-5-5-medium-fast" }, level: "auto", chat: null } as ChatResponse, sent: [] as string[][], chosen: [] as string[][], listed: [] as string[][], sendRefuses: null as string | null, held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null, trees: {} as Record<string, ItemTreeResponse>, chats: [] as ChatSummary[], chatLists: [] as string[][], opened: [] as string[][], opens: {} as Record<string, ChatResponse>, levels: [] as string[][], saved: [] as string[][] };
   const actions = {
     view: () => (fake.views++, fake.current),
     "chat-read": () => fake.chat,
@@ -26,6 +27,20 @@ function trubbish(view: ViewResponse) {
       return fake.chat;
     },
     "chat-choose": (args: string[]) => (fake.chosen.push(args), fake.chat),
+    // The chats whose title holds --query; a first page says older ones remain.
+    "chat-list": (args: string[]) => {
+      fake.chatLists.push(args);
+      const query = args.includes("--query") ? args[args.indexOf("--query") + 1].toLowerCase() : "";
+      const matching = fake.chats.filter((chat) => (chat.title ?? "").toLowerCase().includes(query));
+      return args.includes("--before") ? { chats: matching.slice(1), next: null } : { chats: matching.slice(0, 1), next: matching.length > 1 ? "c1" : null };
+    },
+    "chat-open": (args: string[]) => (fake.opened.push(args), (fake.chat = fake.opens[args[0]])),
+    "chat-level": (args: string[]) => (fake.levels.push(args), (fake.chat = { ...fake.chat, level: args[0] as "ask" | "auto" }), "The chat's agent runs at auto."),
+    "save-settings": (args: string[]) => {
+      fake.saved.push(args);
+      fake.chat = { ...fake.chat, level: JSON.parse(args[0]).chat_level };
+      return {};
+    },
     // Devin's models, the first answer stale, as a list kept over an hour comes back.
     "chat-choices": (args: string[]) => (
       fake.listed.push(args),
@@ -1215,7 +1230,9 @@ describe("the chat", () => {
     ai: "devin",
     model: "claude-opus-5-5-medium",
     effort: null,
+    context_budget: null,
     next: { ai: "devin", model: "claude-opus-5-5-medium" },
+    level: "auto",
     chat: {
       format: 1,
       id: "0123456789abcdef0123456789abcdef",
@@ -1226,6 +1243,7 @@ describe("the chat", () => {
       ],
       queue: [],
       queue_held: false,
+      context: { used: 312_000, window: 1_000_000, compacts_at: 500_000 },
     },
   });
   const region = (container: HTMLElement) => within(container).getByRole("region", { name: "Items" });
@@ -1260,37 +1278,117 @@ describe("the chat", () => {
     await waitFor(() => expect(composer.value).toBe("What can go?"));
   });
 
-  it("the header chooses the model, refreshes a stale list once, and another AI starts a new chat", async () => {
+  it("the picker by Send chooses the model and the size the agent compacts at, refreshes a stale list once, and another AI starts a new chat", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     fake.chat = proposing([]);
     const { container } = renderWithFakeHost({ actions });
-    const picker = await within(container).findByRole("group", { name: "Agent" });
-    const select = (name: string) => within(picker).getByRole<HTMLSelectElement>("combobox", { name });
-    expect(select("AI").value).toBe("devin");
+    const chat = container.querySelector(".t-chat") as HTMLElement;
+    const picker = await within(chat).findByRole("button", { name: /^Agent: / });
+    // It sits in the composer's row, by Send, not in the header.
+    expect(picker.closest(".sc-composer")).not.toBeNull();
+    expect(within(chat).queryByRole("group", { name: "Agent" })).toBeNull();
     // The list came back stale, so it is read again from the CLI, once.
     await waitFor(() => expect(fake.listed).toEqual([["devin"], ["--refresh", "devin"]]));
-    await waitFor(() => expect(select("Model").value).toBe("claude-opus-5.5"));
-    expect([...select("Effort").options].map((option) => option.value)).toEqual(["medium"]);
+    await waitFor(() => expect(picker).toHaveAccessibleName("Agent: Claude Opus 5.5 Medium"));
+    fireEvent.click(picker);
+    const menu = await within(document.body).findByRole("menu");
+    const group = (name: string) => within(within(menu).getByRole("group", { name: new RegExp(`^${name}`) }));
+    expect(group("Effort").getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Medium"]);
     // Fast picks the chat's fast variant, from the chat's next message.
-    fireEvent.click(within(picker).getByRole("checkbox", { name: "Fast" }));
-    await waitFor(() => expect(fake.chosen).toEqual([["--item", "0123456789abcdef0123456789abcdef", JSON.stringify({ ai: "devin", model: "claude-opus-5-5-medium-fast" })]]));
+    fireEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "Fast" }));
+    const id = "0123456789abcdef0123456789abcdef";
+    await waitFor(() => expect(fake.chosen).toEqual([["--item", id, JSON.stringify({ ai: "devin", model: "claude-opus-5-5-medium-fast" })]]));
+    // Devin's sizes, Default first (500k on a 1M model); one is the chat's from its next message.
+    expect(group("Compacts at").getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["Default", "200k", "300k", "500k", "750k", "1M"]);
+    fireEvent.click(group("Compacts at").getByRole("menuitemradio", { name: "1M" }));
+    await waitFor(() => expect(fake.chosen[1]).toEqual(["--item", id, JSON.stringify({ ai: "devin", model: "claude-opus-5-5-medium", context_budget: 1_000_000 })]));
     // Refresh asks the CLI again.
-    fireEvent.click(within(picker).getByRole("button", { name: "Refresh models" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Refresh models" }));
     await waitFor(() => expect(fake.listed).toHaveLength(3));
     expect(fake.listed[2]).toEqual(["--refresh", "devin"]);
 
     // Another AI is what a new chat starts with, and the panel empties for it.
     fake.chat = { ...fake.chat, next: { ai: "claude" } };
-    fireEvent.change(select("AI"), { target: { value: "claude" } });
-    await waitFor(() => expect(fake.chosen[1]).toEqual([JSON.stringify({ ai: "claude" })]));
+    fireEvent.click(group("AI").getByRole("menuitemradio", { name: "Claude Code" }));
+    await waitFor(() => expect(fake.chosen[2]).toEqual([JSON.stringify({ ai: "claude" })]));
     await waitFor(() => expect(within(container).queryByRole("region", { name: "Free 153 GiB" })).toBeNull());
-    await waitFor(() => expect(select("AI").value).toBe("claude"));
+    await waitFor(() => expect(picker).toHaveAccessibleName(/^Agent: /));
     const composer = container.querySelector(".t-chat textarea") as HTMLTextAreaElement;
     fireEvent.input(composer, { target: { value: "Hello" } });
     const send = container.querySelector(".t-chat button[type=submit]") as HTMLButtonElement;
     await waitFor(() => expect(send).not.toBeDisabled());
     fireEvent.click(send);
     await waitFor(() => expect(fake.sent).toEqual([["--new", "--ai=claude", "Hello"]]));
+  });
+
+  it("the header's history lists past chats, searches and loads more through chat-list, and opens one", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const current = proposing([]);
+    const older = "fedcba9876543210fedcba9876543210";
+    fake.chat = current;
+    fake.chats = [
+      { id: current.chat_id!, title: "I need 100 GiB", started_at: 1, last_at: Date.now() - 60_000, ai: "devin", model: "claude-opus-5-5-medium", status: "idle", messages: 1 },
+      { id: older, title: "What's using memory?", started_at: 1, last_at: Date.now() - 86_400_000, ai: "claude", model: null, status: "idle", messages: 2 },
+    ];
+    fake.opens[older] = { ...current, chat_id: older, ai: "claude", model: null, context_budget: null, chat: { ...current.chat!, id: older, items: [{ kind: "user", id: "u9", text: "Which app uses the most memory?", at: 1 }], context: null } };
+    const { container } = renderWithFakeHost({ actions });
+    const chat = container.querySelector(".t-chat") as HTMLElement;
+    await within(chat).findByRole("region", { name: "Free 153 GiB" });
+    // The title, the history, and New chat share the header.
+    const heading = within(chat).getByRole("heading", { name: "Ask Trubbish" });
+    const header = heading.parentElement as HTMLElement;
+    expect(within(header).getByRole("button", { name: "Chat history" })).toBeInTheDocument();
+    expect(within(header).getByRole("button", { name: "New chat" })).toBeInTheDocument();
+    await waitFor(() => expect(fake.chatLists[0]).toEqual([]));
+
+    fireEvent.click(within(header).getByRole("button", { name: "Chat history" }));
+    const history = await within(document.body).findByRole("dialog", { name: "Chat history" });
+    await waitFor(() => expect(within(history).getAllByRole("option").map((option) => option.querySelector(".sc-history-name")?.textContent)).toEqual(["I need 100 GiB"]));
+    // Load more reads the page after the cursor.
+    fireEvent.click(within(history).getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(fake.chatLists.at(-1)).toEqual(["--before", "c1"]));
+    await waitFor(() => expect(within(history).getAllByRole("option")).toHaveLength(2));
+    // A search asks chat-list for the chats whose title holds it.
+    fireEvent.input(within(history).getByRole("combobox", { name: "Search chats" }), { target: { value: "memory" } });
+    await waitFor(() => expect(fake.chatLists.at(-1)).toEqual(["--query", "memory"]));
+    await waitFor(() => expect(within(history).getAllByRole("option").map((option) => option.querySelector(".sc-history-name")?.textContent)).toEqual(["What's using memory?"]));
+    // Opening one shows it, and the next message goes to it.
+    fireEvent.click(within(history).getByRole("option"));
+    await waitFor(() => expect(fake.opened).toEqual([[older]]));
+    await within(chat).findByText("Which app uses the most memory?");
+    expect(within(chat).queryByRole("region", { name: "Free 153 GiB" })).toBeNull();
+    const composer = chat.querySelector("textarea") as HTMLTextAreaElement;
+    fireEvent.input(composer, { target: { value: "And now?" } });
+    const send = chat.querySelector("button[type=submit]") as HTMLButtonElement;
+    await waitFor(() => expect(send).not.toBeDisabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(fake.sent).toEqual([["--item", older, "And now?"]]));
+  });
+
+  it("the composer's chip shows how the agent runs and switches it: Ask at once, Auto through Prompting Time's confirmation", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.chat = proposing([]);
+    const { container } = renderWithFakeHost({ actions });
+    const chat = container.querySelector(".t-chat") as HTMLElement;
+    const chip = await within(chat).findByRole("button", { name: "Permissions: Auto" });
+    expect(chip.closest(".sc-composer")).not.toBeNull();
+    expect(chip).toHaveAttribute("title", expect.stringContaining("without asking"));
+    fireEvent.click(chip);
+    await waitFor(() => expect(fake.saved).toEqual([[JSON.stringify({ chat_level: "ask" })]]));
+    const ask = await within(chat).findByRole("button", { name: "Permissions: Ask" });
+    fireEvent.click(ask);
+    // Auto goes through chat-level, a confirmed action.
+    await waitFor(() => expect(fake.levels).toEqual([["auto"]]));
+    await within(chat).findByRole("button", { name: "Permissions: Auto" });
+  });
+
+  it("draws how full the agent's context is, from the chat's context", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.chat = proposing([]);
+    const { container } = renderWithFakeHost({ actions });
+    const chat = container.querySelector(".t-chat") as HTMLElement;
+    const ring = await within(chat).findByRole("img", { name: "312k of 500k tokens before it compacts" });
+    expect(ring.closest(".sc-composer")).not.toBeNull();
   });
 
   it("opens the chat, the main view, at 60% of the page, leaving the page beside it at least 360 pixels", async () => {

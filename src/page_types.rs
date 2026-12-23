@@ -92,8 +92,16 @@ pub struct ChatResponse {
     pub model: Option<String>,
     /// Its effort, such as `high`, on Claude Code and Codex; None is the CLI's default.
     pub effort: Option<String>,
-    /// What a new chat starts with: the last AI, model, and effort chosen, else Devin.
+    /// The tokens at which its agent compacts the conversation, as chosen; None is the default
+    /// (500k on a model whose window is 1M or more, else the CLI's own).
+    pub context_budget: Option<u32>,
+    /// What a new chat starts with: the last AI, model, effort, and context budget chosen, else
+    /// Devin.
     pub next: ChatChoice,
+    /// The `chat_level` setting, which the composer's chip shows; None while settings.toml can't
+    /// be read.
+    #[ts(type = "\"ask\" | \"auto\" | null")]
+    pub level: Option<String>,
     /// The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
     /// from what it read on the disk, so the page draws them with solid-ditto's Markdown, which
     /// renders no HTML, no images, and only http(s) links.
@@ -101,7 +109,7 @@ pub struct ChatResponse {
     pub chat: Option<eevee_chat::format::Chat>,
 }
 
-/// An AI, model, and effort for a chat (`chat.rs`), as `chat-choose` takes it.
+/// An AI, model, effort, and context budget for a chat (`chat.rs`), as `chat-choose` takes it.
 #[derive(Serialize, TS)]
 pub struct ChatChoice {
     #[ts(type = "ChatAi")]
@@ -112,6 +120,9 @@ pub struct ChatChoice {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context_budget: Option<u32>,
 }
 
 impl From<eevee_chat::choice::Choice> for ChatChoice {
@@ -120,6 +131,7 @@ impl From<eevee_chat::choice::Choice> for ChatChoice {
             ai: choice.ai.name().to_owned(),
             model: choice.model,
             effort: choice.effort,
+            context_budget: choice.context_budget,
         }
     }
 }

@@ -26,7 +26,7 @@ fn the_manifest_fits_prompting_times_schema() {
 }
 
 #[test]
-fn each_action_declares_a_time_limit_and_only_clean_memory_stop_put_back_and_chat_answer_ask_to_confirm()
+fn each_action_declares_a_time_limit_and_only_clean_memory_stop_put_back_chat_level_and_chat_answer_ask_to_confirm()
  {
     for action in actions() {
         assert!(
@@ -35,12 +35,19 @@ fn each_action_declares_a_time_limit_and_only_clean_memory_stop_put_back_and_cha
             action["name"]
         );
         // Clean is the one action that deletes, memory-stop the one that signals a process,
-        // put-back moves a held item back over the path it was at, and chat-answer lets the agent
-        // run what it asked to, so they are the ones Prompting Time confirms.
+        // put-back moves a held item back over the path it was at, chat-level can let the agent
+        // run commands without asking, and chat-answer lets the agent run what it asked to, so
+        // they are the ones Prompting Time confirms.
         assert_eq!(
             action["confirm"],
-            ["clean", "memory-stop", "put-back", "chat-answer"]
-                .contains(&action["name"].as_str().unwrap()),
+            [
+                "clean",
+                "memory-stop",
+                "put-back",
+                "chat-level",
+                "chat-answer"
+            ]
+            .contains(&action["name"].as_str().unwrap()),
             "{}",
             action["name"]
         );

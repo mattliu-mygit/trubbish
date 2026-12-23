@@ -39,14 +39,18 @@ ol {
   min-block-size: 100%;
 }
 
-/* The header, the picker, any notes, then the conversation, which takes the rest of the height. */
+/* Any notes, then Ditto's chat (its header, the conversation, and the composer), which takes the
+   rest of the height and pads itself. */
 .t-chat {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: var(--s-space-8);
   block-size: 100%;
-  padding: var(--s-space-12) var(--s-space-16);
+}
+
+.t-chat-note {
+  margin: 0;
+  padding: var(--s-space-8) var(--s-space-12);
 }
 
 .t-chat > :last-child {
@@ -56,18 +60,6 @@ ol {
 
 .sc-split[data-stacked] .t-chat {
   block-size: 36rem;
-}
-
-.t-chat-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-space-8);
-}
-
-/* The heading, then the AI, model, and effort, and New chat, wrapping in a narrow pane. */
-.t-chat-header h2 {
-  flex: 1 0 100%;
 }
 
 /* Ditto's Jump to latest sits at the conversation's end edge rather than its middle, so it doesn't
