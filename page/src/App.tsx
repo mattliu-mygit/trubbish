@@ -1,5 +1,6 @@
 import { flush, Show } from "solid-js";
 import { Button } from "solid-ditto";
+import { SplitPane } from "solid-ditto/chat";
 import { Chat } from "./Chat";
 import { DiskMap } from "./DiskMap";
 import { Held } from "./Held";
@@ -27,7 +28,9 @@ export function App(props: { store: PageStore }) {
   };
 
   return (
-    <div class="t-layout">
+    // The chat beside the page, in view while the page scrolls; Matt drags its border to widen
+    // it, and the width stays for the next visit.
+    <SplitPane class="t-layout" side="end" pane={<Chat store={props.store} />} storageKey="trubbish.chat.width" defaultSize={384} minSize={288} maxSize={720} mainMinSize={480} label="Resize the chat">
       <main class="t-page" ref={(element: HTMLElement) => (page = element)}>
         <Show when={props.store.state.loadError}>
           {(error) => (
@@ -64,7 +67,6 @@ export function App(props: { store: PageStore }) {
           )}
         </Show>
       </main>
-      <Chat store={props.store} />
-    </div>
+    </SplitPane>
   );
 }

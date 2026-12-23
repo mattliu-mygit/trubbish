@@ -33,39 +33,52 @@ ol {
   list-style: none;
 }
 
-/* The page's content, with the chat beside it on a wide pane and under it on a narrow one. */
+/* The page's content, with the chat beside it in Ditto's SplitPane, which keeps the chat in view
+   while the page scrolls and stacks it under the page in a narrow pane. */
 .t-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
-  align-content: start;
-  block-size: 100%;
+  min-block-size: 100%;
 }
 
-@media (max-width: 56rem) {
-  .t-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
+/* The header, the picker, any notes, then the conversation, which takes the rest of the height. */
 .t-chat {
   box-sizing: border-box;
-  display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: var(--s-space-8);
-  position: sticky;
-  inset-block-start: 0;
-  block-size: 100vh;
+  block-size: 100%;
   padding: var(--s-space-12) var(--s-space-16);
-  border-inline-start: 1px solid var(--s-border);
 }
 
-@media (max-width: 56rem) {
-  .t-chat {
-    position: static;
-    block-size: 36rem;
-    border-inline-start: none;
-    border-block-start: 1px solid var(--s-border);
-  }
+.t-chat > :last-child {
+  flex: 1 1 0;
+  min-block-size: 0;
+}
+
+.sc-split[data-stacked] .t-chat {
+  block-size: 36rem;
+}
+
+.t-chat-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-space-8);
+}
+
+/* The heading, then the AI, model, and effort, and New chat, wrapping in a narrow pane. */
+.t-chat-header h2 {
+  flex: 1 0 100%;
+}
+
+/* Ditto's Jump to latest sits at the conversation's end edge rather than its middle, so it doesn't
+   cover a proposal's Add to selection, and the conversation's end scrolls clear of it. */
+.t-chat .sc-thread-jump {
+  inset-inline: auto var(--s-space-12);
+  translate: none;
+}
+
+.t-chat .sc-thread-content {
+  padding-block-end: var(--s-space-24);
 }
 
 /* The agent's suggestion card: the items it names and Add to selection, no Clean of its own. */
@@ -97,6 +110,9 @@ ol {
   box-sizing: border-box;
   inline-size: 100%;
   display: grid;
+  /* One column no wider than its track, so a long path wraps or ends in an ellipsis rather than
+     pushing the page over the chat. */
+  grid-template-columns: minmax(0, 1fr);
   /* Rows take their content's height from the top, rather than stretching over a tall pane when
      there is little to show, as before the first scan. */
   align-content: start;
