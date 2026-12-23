@@ -6,8 +6,10 @@
 //!
 //! The tool runs in `trubbish mcp`, which the agent's CLI starts, so it removes nothing itself:
 //! it writes `clean/agent.json` naming the items and waits. `trubbish run` takes it (`take`) and,
-//! on its clean thread (`work`), takes each item the newest scan offers (`clean::offered`), plans
-//! it as the page's Clean would (`clean::plan`), keeps those the agent may clean, saves them as the
+//! on its clean thread (`work`), takes each item the newest scan offers (`clean::offered`), or a
+//! folder in one that goes on its own (`Kind::parts`, which the agent finds with `item_tree`),
+//! plans it as the page's Clean would (`clean::plan`), keeps those the agent may clean, of a folder
+//! and one in it only the outer, saves them as the
 //! request the remover runs (`clean::save_for_agent`), and runs that as it runs a confirmed one
 //! (`clean::work_with`): through the same sandboxed remover, which checks each item again just
 //! before it goes and skips one in use by then. The clean's progress says the agent asked for it
@@ -167,6 +169,8 @@ fn said(cleaning: &Cleaning) -> Value {
     });
     if let (Some(before), Some(after)) = (cleaning.free_before, cleaning.free_after) {
         answer["free_space_gained"] = status::gib(after.saturating_sub(before)).into();
+        answer["free_space_before"] = status::gib(before).into();
+        answer["free_space_after"] = status::gib(after).into();
     }
     if cleaning.finished_at.is_none() {
         answer["still_cleaning"] =
@@ -231,6 +235,15 @@ pub fn work(state: &Path, home: &Path, ids: Vec<String>) {
         }
         Ok(())
     });
+    // Of a folder and one in it, the outer goes, which takes the inner with it.
+    let ids_allowed: Vec<String> = allowed.iter().map(|planned| planned.id.clone()).collect();
+    allowed.retain(|planned| {
+        !(ids_allowed.iter()).any(|outer| {
+            outer != &planned.id
+                && outer.starts_with('/')
+                && Path::new(&planned.id).starts_with(outer)
+        })
+    });
     let problem = match (planned, date) {
         (Err(problem), _) => Some(problem),
         (Ok(()), None) => None,
@@ -283,15 +296,19 @@ fn one(state: &Path, home: &Path, disk: &dyn Disk, scan: &Scan, id: &str) -> Res
                 .into(),
         );
     }
-    let (item, _) = clean::offered(scan, id)?;
-    let regenerable =
-        kinds::by_id(&item.kind).is_some_and(|kind| kind.if_unused == Verdict::CanBeDeleted);
-    if item.verdict != Verdict::CanBeDeleted || !regenerable {
-        return Err(format!(
-            "{} is Check first: it holds work no command makes again, so only a clean the user \
-             confirms removes it; propose it",
-            clean::shown(id)
-        ));
+    // A folder in an item (`item_tree`) goes on its own only by `plan`'s rule for parts, and then
+    // only when `may` allows what it planned.
+    if scan.items.iter().any(|item| item.id == id) {
+        let (item, _) = clean::offered(scan, id)?;
+        let regenerable =
+            kinds::by_id(&item.kind).is_some_and(|kind| kind.if_unused == Verdict::CanBeDeleted);
+        if item.verdict != Verdict::CanBeDeleted || !regenerable {
+            return Err(format!(
+                "{} is Check first: it holds work no command makes again, so only a clean the \
+                 user confirms removes it; propose it",
+                clean::shown(id)
+            ));
+        }
     }
     let request = clean::plan(state, home, disk, &[id.to_owned()])?;
     for planned in &request.items {
@@ -303,10 +320,17 @@ fn one(state: &Path, home: &Path, disk: &dyn Disk, scan: &Scan, id: &str) -> Res
 /// `id` as a skipped item of the clean's progress, named and sized as the scan has it.
 fn skip(scan: &Scan, id: &str, why: String) -> CleaningItem {
     let item = scan.items.iter().find(|item| item.id == id);
+    // A folder in an item, as `item_tree` sizes it.
+    let node = || {
+        id.starts_with('/')
+            .then(|| scan::node_at(&scan.roots, Path::new(id)))
+            .flatten()
+            .map_or(0, |node| node.private)
+    };
     CleaningItem {
         id: id.to_owned(),
         name: item.map_or_else(|| id.to_owned(), |item| item.name.clone()),
-        private: item.map_or(0, |item| item.private),
+        private: item.map_or_else(node, |item| item.private),
         to_trash: false,
         to_hold: false,
         state: CleaningState::Skipped,

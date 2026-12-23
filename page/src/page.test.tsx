@@ -7,6 +7,7 @@ import { localTime, shortTime } from "./format";
 import { mapTiles } from "./DiskMap";
 import { historyView } from "./History";
 import { renderWithFakeHost } from "./test/host";
+import { STARTER } from "./Chat";
 import appCss from "./app.css?raw";
 
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
@@ -544,6 +545,10 @@ describe("the items", () => {
     host.send({ type: "changed", files: ["clean/progress.json"] });
     const summary = await within(top).findByText("Deleted 150 GiB · Freed 149 GiB");
     expect(summary.parentElement?.textContent).toContain("1 deleted · 1 not cleaned, still selected");
+    // Free space before and after, and each item that went with its size.
+    expect(summary.parentElement?.textContent).toContain("Free space 358 GiB → 507 GiB");
+    const went = within(summary.parentElement!).getByRole("list", { name: "What went" });
+    expect(within(went).getAllByRole("listitem").map((line) => line.textContent)).toEqual(["~/repos/app/target — deleted, 150 GiB"]);
     // Trubbish took what went out of the last scan rather than scanning again.
     expect(summary.parentElement?.textContent).toContain("What went has left the lists; other sizes are from the last scan, until Scan now.");
     expect(titles(container).some((row) => row.startsWith("~/repos/app/target"))).toBe(false);
@@ -570,7 +575,7 @@ describe("the items", () => {
     const summary = await within(container).findByText("Deleted 0 bytes · Moved to Trash 6.0 GiB · Freed 0 bytes");
     const words = summary.parentElement!;
     expect(words.textContent).toContain("1 moved to the Trash · 2 failed · 1 skipped");
-    const lines = within(within(words).getByRole("list", { name: "Not cleaned" })).getAllByRole("listitem");
+    const lines = within(within(words).getByRole("list", { name: "Kept and why" })).getAllByRole("listitem");
     expect(lines.map((line) => line.firstChild?.textContent + (line.childNodes[1]?.textContent ?? "") + (line.childNodes[2]?.textContent ?? ""))).toEqual([
       "~/repos/app/target — skipped: cargo (process 41) works in its project",
       "~/repos/old/target — failed: permission denied on …/target/debug",
@@ -1155,6 +1160,37 @@ describe("the chat", () => {
     await waitFor(() => expect(fake.cleaned).toEqual([[target, merged]]));
     // Nothing was checked in the list: the card cleans its own items.
     expect(selection(container)).toBe("0 selected");
+  });
+
+  it("an empty chat starts the cleanup with one button, or a suggested question", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    const chat = container.querySelector(".t-chat") as HTMLElement;
+    const start = await within(chat).findByRole("button", { name: "Clean up with the agent" });
+    expect(chat.textContent).toContain("Nothing goes until you say so.");
+    fireEvent.click(start);
+    await waitFor(() => expect(fake.sent).toEqual([["--new", "--ai=devin", "--model=claude-opus-5-5-medium-fast", STARTER]]));
+    fireEvent.click(within(chat).getByRole("button", { name: "Free 100 GiB" }));
+    await waitFor(() => expect(fake.sent).toHaveLength(2));
+    expect(fake.sent[1].at(-1)).toBe("Free 100 GiB");
+    expect(within(chat).getByRole("button", { name: "What can I delete?" })).toBeEnabled();
+  });
+
+  it("the card for the group that needs Matt's decision cleans the whole group in one confirmation, the items it doesn't name too", async () => {
+    const worktrees = ["/home/me/repos/a", "/home/me/repos/b", "/home/me/repos/c", "/home/me/repos/d"].map((id, n) =>
+      item(id, { kind: "git-worktree", label: "Git worktree", private: (n + 1) * GIB, temporary: false, verdict: { is: "check_first" } }),
+    );
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items: [...items, ...worktrees] })));
+    const group = [merged, ...worktrees.map((worktree) => worktree.id)];
+    fake.chat = proposing(group);
+    const { container } = renderWithFakeHost({ actions });
+    const card = await within(container).findByRole("region", { name: "Free 153 GiB" });
+    // Three named, the rest as a count.
+    expect(card.querySelectorAll(".t-proposal-items li")).toHaveLength(3);
+    expect(card.textContent).toContain("and 2 more");
+    fireEvent.click(within(card).getByRole("button", { name: "Clean these" }));
+    await waitFor(() => expect(fake.cleaned).toEqual([group]));
   });
 
   it("a clean the agent ran says so", async () => {

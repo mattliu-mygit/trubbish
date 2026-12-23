@@ -65,8 +65,10 @@ rewrites it, and `cargo test` fails while it is stale.
 - `src/chat.rs`: the chat on eevee-chat: the `Product` whose plan each chat's session opens with
   (the chat's chosen AI, model, and effort at `chat_level`, Trubbish's tools, the read-only commands, eevee-chat's deny
   list over the whole state folder), the host `trubbish run` runs on a thread, and the chat
-  actions, `chat-choices` and `chat-choose` among them. `src/tools.rs`: the agent's tools, served by `trubbish mcp`; `clean` is the one that deletes
-  (`src/agent_clean.rs`).
+  actions, `chat-choices` and `chat-choose` among them; its instructions hold the cleanup flow
+  (one plan in two groups and one card, then one go-ahead). `src/tools.rs`: the agent's tools,
+  served by `trubbish mcp`, which gets the variables choosing its disk on its command line
+  (`tools::FORWARDED`); `clean` is the one that deletes (`src/agent_clean.rs`).
 - `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
   default), and `scan-now`; `src/status.rs`: status format 2
   with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
@@ -93,7 +95,8 @@ rewrites it, and `cargo test` fails while it is stale.
     that fingerprint; every confirmed action refuses `--expect` from a process the agent started
     (`eevee_chat::started_by_agent`);
   - the agent's `clean` tool (`src/agent_clean.rs`), which `trubbish run` carries out: only items
-    the newest scan offers (`clean::offered`) whose verdict is Can be deleted, of a kind a command
+    the newest scan offers (`clean::offered`), or folders in one that go on their own
+    (`clean::plan`'s parts), whose verdict is Can be deleted, of a kind a command
     makes again, going by their tool's command or file by file (`agent_clean::may`, which the
     remover reads again for the agent's request). Never Check first, In use, Kept, protected,
     Docker's, or anything on the cloud instance. The progress records it as the agent's.

@@ -81,6 +81,13 @@ ol {
   padding-block-end: var(--s-space-24);
 }
 
+/* The empty chat's starter, then the suggested questions. */
+.t-chat-starter {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-space-8);
+}
+
 /* The agent's suggestion card: the items it names and Add to selection, no Clean of its own. */
 .t-proposal {
   display: grid;
@@ -396,6 +403,20 @@ ol {
 .t-clean-summary {
   display: grid;
   gap: var(--s-space-4);
+}
+
+.t-clean-kept {
+  margin: 0;
+  font-weight: 600;
+}
+
+.t-clean-removed li {
+  overflow-wrap: anywhere;
+}
+
+.t-clean-removed summary {
+  cursor: pointer;
+  color: var(--s-text-secondary);
 }
 
 .t-clean-problems li {

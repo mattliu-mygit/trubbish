@@ -37,6 +37,19 @@ export function removedWords(cleaning: Cleaning): string {
   return words.join(" · ");
 }
 
+/** Free space before the clean and after it, such as "Free space 54 GiB → 352 GiB"; null when
+ * Trubbish couldn't read it, or nothing was removed. */
+export function freeWords(cleaning: Cleaning): string | null {
+  if (cleaning.free_before === null || cleaning.free_after === null) return null;
+  return `Free space ${size(cleaning.free_before)} → ${size(cleaning.free_after)}`;
+}
+
+/** What a finished clean removed, each item with its size, largest first: deleted, moved to the
+ * Trash, or held by Prompting Time. */
+export function removedItems(cleaning: Cleaning): CleaningItem[] {
+  return cleaning.items.filter((item) => item.state === "deleted" || item.state === "trashed" || item.state === "held").sort((a, b) => b.private - a.private);
+}
+
 /** A failure's or a skip's reason in a few words, its command's path cut to its name, such as
  * "cargo failed (exit 101)" for "/opt/rustup/bin/cargo failed (exit status: 101): error: …"; the
  * first line, at most 120 characters, of anything else. */
@@ -75,7 +88,8 @@ export function outcome(cleaning: Cleaning): { counts: string; problems: { id: s
 }
 
 /** The clean under way, saying so when the chat's agent ran it: the item it's on, from the home folder `home`, with its real progress and
- * Stop, then the summary, which stays until dismissed. */
+ * Stop, then the summary, which stays until dismissed: what went by how, free space before → after,
+ * the counts, each item that went with its size, and what was kept and why. */
 export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?: string }) {
   const shown = (name: string) => middleTruncate(fromHome(name, props.home), 50);
   const current = () => working(props.cleaning);
@@ -100,12 +114,28 @@ export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?
             <Show when={props.cleaning.by_agent}>
               <span>Cleaned by the agent</span>
             </Show>
+            <Show when={freeWords(props.cleaning)}>{(words) => <span>{words()}</span>}</Show>
             <span>{outcome(props.cleaning).counts}</span>
+            <Show when={removedItems(props.cleaning).length > 0}>
+              <details class="t-clean-removed">
+                <summary>What went</summary>
+                <ul aria-label="What went">
+                  <For each={removedItems(props.cleaning)}>
+                    {(item) => (
+                      <li title={item.name}>
+                        {shown(item.name)} — {item.state === "trashed" ? "moved to the Trash" : item.state === "held" ? "held" : inDocker(item) ? "removed from Docker" : "deleted"}, {size(item.private)}
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </details>
+            </Show>
             <Show when={props.cleaning.items.some((item) => item.state === "deleted" || item.state === "trashed" || item.state === "held")}>
               <span class="t-quiet">What went has left the lists; other sizes are from the last scan, until Scan now.</span>
             </Show>
             <Show when={outcome(props.cleaning).problems.length > 0}>
-              <ul class="t-clean-problems" aria-label="Not cleaned">
+              <p class="t-clean-kept">Kept and why</p>
+              <ul class="t-clean-problems" aria-label="Kept and why">
                 <For each={outcome(props.cleaning).problems}>
                   {(problem) => (
                     <li title={problem.name}>

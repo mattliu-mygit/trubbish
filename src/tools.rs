@@ -1,7 +1,8 @@
 //! Trubbish's actions as the chat agent's tools, which `trubbish mcp` serves over MCP to the
 //! agent's CLI (eevee-chat's `tools::serve`, with its built-in `propose`), and which every CLI
-//! runs without asking. Most read the newest scan and the history, or ask for what the page's own
-//! buttons do: Scan now, a view of the list, and Keep, which only keeps an item from being offered.
+//! runs without asking. Most read: the newest scan and the history, the folders inside one item
+//! (`item_tree`), the free space, and how far a scan is; or ask for what the page's own buttons do:
+//! Scan now, a view of the list, and Keep, which only keeps an item from being offered.
 //! `clean`, which Matt decided on 2026-12-23 the agent may run by itself, cleans only build output
 //! and caches whose verdict is Can be deleted, through the running Trubbish's sandboxed remover
 //! (`agent_clean.rs`). Everything else the agent suggests with `propose`, target
@@ -12,15 +13,20 @@
 //! the folders `trubbish run` uses (`chat::server`), which `mcp` sets as its own environment
 //! before serving, so the tools find them as the actions do.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use eevee_chat::store::FileStore;
 use eevee_chat::tools::{self, Tool};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
-use crate::page_types::{AgentView, Item, ItemView, Verdict};
-use crate::{Result, agent_clean, history, keep, run, scan, state, status};
+use prompting_time_plugin::run_lock;
+
+use crate::page_types::{AgentView, Item, ItemView, NodeKind, TreeNode, Verdict};
+use crate::{
+    Result, agent_clean, disk, history, keep, kinds, run, scan, scan_progress, state, status,
+};
 
 /// The tool server's name, which names its tools to the agent, such as Claude's
 /// `mcp__trubbish__explain`.
@@ -28,17 +34,48 @@ pub const SERVER: &str = "trubbish";
 
 /// The most items `list_items` returns when the agent doesn't say.
 const LIST_DEFAULT: u64 = 50;
+/// How deep `item_tree` goes below the item when the agent doesn't say.
+const TREE_DEPTH: u64 = 3;
+/// The most folders and files `item_tree` lists, largest first within each folder.
+const TREE_MOST: usize = 200;
+/// How long `scan_progress` waits for a running scan to end before saying how far it is, within
+/// the 60 s Codex gives a tool call by default.
+const SCAN_WAIT: Duration = Duration::from_secs(30);
 
-/// `trubbish mcp --state-home <folder> --home <folder> --config-home <folder>`: serves the tools to
-/// the CLI on stdin and stdout, for the chat its environment names (`EEVEE_CHAT_ID`), until stdin
-/// ends.
-pub fn serve(state_home: PathBuf, home: PathBuf, config_home: PathBuf) -> Result<()> {
+/// The variables `trubbish run` passes on to `trubbish mcp` by its command line, `--env
+/// NAME=VALUE`, when set, so the tools read the disk as `trubbish run` does: the storage helper's
+/// socket, and in tests the fake disk, which only a debug build reads.
+pub const FORWARDED: [&str; 3] = [
+    "PROMPTING_TIME_STORAGE_HELPER",
+    "TRUBBISH_TEST_DISK",
+    "TRUBBISH_TEST_HELPER_ROOTS",
+];
+
+/// `trubbish mcp --state-home <folder> --home <folder> --config-home <folder> [--env NAME=VALUE]…`:
+/// serves the tools to the CLI on stdin and stdout, for the chat its environment names
+/// (`EEVEE_CHAT_ID`), until stdin ends.
+pub fn serve(
+    state_home: PathBuf,
+    home: PathBuf,
+    config_home: PathBuf,
+    env: &[String],
+) -> Result<()> {
+    let mut forwarded = Vec::new();
+    for pair in env {
+        match pair.split_once('=') {
+            Some((name, value)) if FORWARDED.contains(&name) => forwarded.push((name, value)),
+            _ => return Err(format!("--env {pair} isn't one of {FORWARDED:?}")),
+        }
+    }
     // SAFETY: `mcp` sets these before it starts any thread, and nothing else reads the
     // environment meanwhile.
     unsafe {
         std::env::set_var("XDG_STATE_HOME", state_home);
         std::env::set_var("HOME", home);
         std::env::set_var("XDG_CONFIG_HOME", config_home);
+        for (name, value) in forwarded {
+            std::env::set_var(name, value);
+        }
     }
     let state = state::dir()?;
     let store = FileStore::new(&state).map_err(|error| error.to_string())?;
@@ -59,7 +96,11 @@ fn parse_view(input: &Value) -> std::result::Result<ItemView, String> {
 
 /// The verdict in words, such as `In use: cargo (process 41) works in it`.
 fn verdict_words(item: &Item) -> String {
-    match &item.verdict {
+    words(&item.verdict)
+}
+
+fn words(verdict: &Verdict) -> String {
+    match verdict {
         Verdict::CanBeDeleted => "Can be deleted".into(),
         Verdict::CheckFirst => "Check first".into(),
         Verdict::InUse { reasons } => format!("In use: {}", reasons.join("; ")),
@@ -77,8 +118,75 @@ fn newest() -> std::result::Result<crate::page_types::Scan, String> {
 fn scan_now(_: &Value) -> std::result::Result<Value, String> {
     let said = run::scan_now()?;
     Ok(json!(format!(
-        "{said} A scan takes a minute or more; list_items reads it once it ends."
+        "{said} A scan takes a minute or more; scan_progress waits for it and says how far it is."
     )))
+}
+
+/// Hours since `at` (RFC 3339), to a tenth.
+fn hours_ago(at: &str) -> Option<f64> {
+    let at = at.parse::<Timestamp>().ok()?;
+    let seconds = Timestamp::now().as_second() - at.as_second();
+    Some((seconds.max(0) as f64 / 360.0).round() / 10.0)
+}
+
+/// Whether the running Trubbish scans now, or is about to, having taken a Scan now.
+fn scanning(state: &Path) -> bool {
+    run_lock::holder(state, state::NAME).is_some()
+        && (state.join(state::SCANNING).exists() || state.join(state::SCAN_NOW).exists())
+}
+
+/// Waits up to `SCAN_WAIT` for a running scan to end, and says when the newest scan ended, or how
+/// far the running one is.
+fn scan_progress(_: &Value) -> std::result::Result<Value, String> {
+    let state = state::dir()?;
+    let started = Instant::now();
+    // The scan's thread says it scans a moment after `trubbish run` takes Scan now.
+    let mut quiet_since: Option<Instant> = None;
+    loop {
+        if scanning(&state) {
+            quiet_since = None;
+            if started.elapsed() >= SCAN_WAIT {
+                let progress = scan_progress::read(&state)?;
+                return Ok(match progress {
+                    Some(progress) => json!({
+                        "scanning": true,
+                        "step": progress.step,
+                        "walking": progress.root,
+                        "files": progress.files,
+                        "counted": status::gib(progress.bytes),
+                        "seconds": progress.elapsed_seconds,
+                        "then": "call scan_progress again; it waits for the scan",
+                    }),
+                    None => json!({"scanning": true, "then": "call scan_progress again"}),
+                });
+            }
+        } else if quiet_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2) {
+            let home = run::home()?;
+            return Ok(match scan::newest_judged(&state, &home)? {
+                Some(scan) => json!({
+                    "scanning": false,
+                    "newest_scan": status::local(&scan.finished_at),
+                    "hours_ago": hours_ago(&scan.finished_at),
+                    "free": status::gib(scan.space.free),
+                }),
+                None => json!({"scanning": false, "newest_scan": null,
+                               "then": "Trubbish hasn't scanned; call scan_now"}),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// The volume's free space now, as Trubbish reads it for a clean's before and after.
+fn free_space(_: &Value) -> std::result::Result<Value, String> {
+    let home = run::home()?;
+    let space = disk::choose(&home)?.free_space()?;
+    Ok(json!({
+        "free": status::gib(space.free),
+        "free_bytes": space.free,
+        "total": status::gib(space.total),
+        "used": status::gib(space.total.saturating_sub(space.free)),
+    }))
 }
 
 fn list_items(input: &Value) -> std::result::Result<Value, String> {
@@ -99,6 +207,7 @@ fn list_items(input: &Value) -> std::result::Result<Value, String> {
                 "frees": status::gib(item.private),
                 "frees_bytes": item.private,
                 "verdict": verdict_words(item),
+                "may": may_clean(&item.id, &item.verdict, Some(&item.kind)),
                 "temporary": item.temporary,
                 "why": item.why,
                 "size_a_day_before": item.change.as_ref().and_then(|change| change.was).map(status::gib),
@@ -107,13 +216,121 @@ fn list_items(input: &Value) -> std::result::Result<Value, String> {
         .collect();
     let totals = history::totals(&scan.items);
     Ok(json!({
+        "may_means": MAY_MEANS,
         "scanned": status::local(&scan.finished_at),
+        "scanned_hours_ago": hours_ago(&scan.finished_at),
         "free": status::gib(scan.space.free),
         "can_be_deleted": status::gib(totals.can_be_deleted),
         "check_first": status::gib(totals.check_first),
         "items": items,
         "not_listed": shown.len().saturating_sub(limit),
     }))
+}
+
+/// What `may` says in `list_items` and `item_tree`.
+const MAY_MEANS: &str = "clean: your clean tool takes it; propose: only the user's confirmed \
+    clean takes it, so put it on a card; null: nothing cleans it now (in use or kept, or a file \
+    or folder that goes only with its whole item)";
+
+/// What a clean may do with the item or folder `id` of `kind` whose verdict is `verdict`: `clean` (the agent's
+/// own tool takes it), `propose` (the user confirms it on a card), or nothing.
+/// Mirrors `agent_clean`'s rule, which decides again when the agent cleans: never Docker's items
+/// or anything on Prompting Time's cloud instance.
+fn may_clean(id: &str, verdict: &Verdict, kind: Option<&str>) -> Option<&'static str> {
+    let regenerable = kind
+        .and_then(kinds::by_id)
+        .is_some_and(|kind| kind.if_unused == Verdict::CanBeDeleted)
+        && id.starts_with('/')
+        && !disk::on_helper();
+    match verdict {
+        Verdict::CanBeDeleted if regenerable => Some("clean"),
+        Verdict::CanBeDeleted | Verdict::CheckFirst => Some("propose"),
+        Verdict::InUse { .. } | Verdict::Kept { .. } => None,
+    }
+}
+
+/// The folders and files in one item, at any depth, each folder judged alone with its verdict
+/// and what a clean may do with it, as the page's `item-tree` shows them when a row opens.
+fn item_tree(input: &Value) -> std::result::Result<Value, String> {
+    let scan = newest()?;
+    let id = input["item"].as_str().unwrap_or_default();
+    let item = (scan.items.iter())
+        .find(|item| item.id == id)
+        .ok_or_else(|| {
+            format!("{id} isn't an item in Trubbish's newest scan; list_items names them")
+        })?;
+    let depth = input["depth"].as_u64().unwrap_or(TREE_DEPTH) as usize;
+    let tree = scan::item_tree(&scan, id)?;
+    let mut nodes = Vec::new();
+    let mut not_listed = 0;
+    if let Some(root) = &tree.tree {
+        for child in &root.children {
+            listed(
+                child,
+                1,
+                depth,
+                item,
+                &scan.items,
+                &mut nodes,
+                &mut not_listed,
+            );
+        }
+    }
+    Ok(json!({
+        "item": item.id,
+        "label": item.label,
+        "frees": status::gib(item.private),
+        "verdict": verdict_words(item),
+        "may": may_clean(&item.id, &item.verdict, Some(&item.kind)),
+        "whole_only": tree.whole_only,
+        "inside": nodes,
+        "not_listed": not_listed,
+        "may_means": MAY_MEANS,
+    }))
+}
+
+/// `node` at `depth` below the item, then what's in it down to `most` deep, into `out`; what
+/// doesn't fit counts in `not_listed`.
+fn listed(
+    node: &TreeNode,
+    depth: usize,
+    most: usize,
+    item: &Item,
+    items: &[Item],
+    out: &mut Vec<Value>,
+    not_listed: &mut usize,
+) {
+    if out.len() >= TREE_MOST {
+        *not_listed += 1;
+        return;
+    }
+    let kind = if scan::part_of(item, &node.path).is_some() {
+        Some(item.kind.as_str())
+    } else {
+        (items.iter())
+            .find(|inner| inner.id == node.path)
+            .map(|inner| inner.kind.as_str())
+    };
+    let mut entry = json!({
+        "path": node.path,
+        "depth": depth,
+        "kind": if node.kind == NodeKind::Folder { "folder" } else { "file" },
+        "frees": status::gib(node.private),
+        "files": node.files,
+        "last_written": status::local_seconds(node.modified),
+    });
+    if let Some(verdict) = &node.verdict {
+        entry["verdict"] = words(verdict).into();
+        entry["may"] = json!(may_clean(&node.path, verdict, kind));
+    }
+    out.push(entry);
+    if depth >= most {
+        *not_listed += node.children.len();
+        return;
+    }
+    for child in &node.children {
+        listed(child, depth + 1, most, item, items, out, not_listed);
+    }
 }
 
 fn explain(input: &Value) -> std::result::Result<Value, String> {
@@ -208,18 +425,49 @@ pub fn served() -> Vec<Tool> {
             run: scan_now,
         },
         Tool {
+            name: "scan_progress",
+            description: "Waits up to 30 s for a running scan to end. Says when the newest scan \
+                ended and how many hours ago, or how far the running scan is (call it again to \
+                keep waiting). Deletes nothing.",
+            input_schema: json!({"type": "object", "additionalProperties": false}),
+            run: scan_progress,
+        },
+        Tool {
+            name: "free_space",
+            description: "The disk's free, used, and total space now. Read it before a cleanup \
+                and after, to say free space before and after. Deletes nothing.",
+            input_schema: json!({"type": "object", "additionalProperties": false}),
+            run: free_space,
+        },
+        Tool {
             name: "list_items",
             description: "Lists what the newest scan recognized, largest first: each item's ID \
                 (its path, or a Docker ID such as docker:volume:app_db), kind, what deleting it \
                 frees, verdict (Can be deleted, Check first, In use with why, Kept with why), \
-                whether a command makes it again, and its size a day before; with the free \
-                space and the totals that can be deleted and to check first. view filters as \
+                may (clean: your clean tool takes it; propose: the user confirms it on a card), \
+                whether a command makes it again, and its size a day before; with when it \
+                scanned and how many hours ago, the free space then, and the totals that can be deleted and to check first. view filters as \
                 the page's list does; limit caps the items (50 by default).",
             input_schema: json!({"type": "object",
                 "properties": {"view": view_schema(),
                                "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
                 "additionalProperties": false}),
             run: list_items,
+        },
+        Tool {
+            name: "item_tree",
+            description: "The folders and files inside one item of the newest scan, given its ID \
+                as list_items gives it, largest first, down to depth levels (3 by default): each \
+                one's path, size, last write, and for a folder judged on its own its verdict and \
+                may: clean (your clean tool takes that folder by its path), propose (the user \
+                confirms it on a card), or null. Use it to clean the unused parts of an item \
+                that is in use as a whole, such as an old target/release while target/debug \
+                is being built. Deletes nothing.",
+            input_schema: json!({"type": "object",
+                "properties": {"item": {"type": "string", "minLength": 1},
+                               "depth": {"type": "integer", "minimum": 1, "maximum": 20}},
+                "required": ["item"], "additionalProperties": false}),
+            run: item_tree,
         },
         Tool {
             name: "explain",
@@ -264,15 +512,17 @@ pub fn served() -> Vec<Tool> {
         },
         Tool {
             name: "clean",
-            description: "Cleans items yourself, given their IDs as list_items gives them: only \
-                build output and caches whose verdict is Can be deleted, which a command makes \
-                again, such as a target/ or a node_modules. Trubbish checks each again just \
+            description: "Cleans items yourself, given their IDs as list_items gives them, or \
+                folders inside an item by their paths as item_tree gives them (its may: clean): \
+                only build output and caches whose verdict is Can be deleted, which a command \
+                makes again, such as a target/ or a node_modules. Trubbish checks each again just \
                 before it goes, through the same sandboxed remover as the page's Clean, and \
                 skips one something uses by then. It skips, saying why, anything Check first, In \
                 use, or Kept, Docker's items, and anything the newest scan doesn't offer: propose \
                 Check first items instead, for the user to confirm. Returns once the clean ends, or \
                 after 45 s with what it has done so far: what was removed, what was skipped and \
-                why, and what it freed. The page shows the clean as the agent's.",
+                why, what it freed, and free space before and after. The page shows the clean \
+                as the agent's.",
             input_schema: json!({"type": "object",
                 "properties": {"items": {"type": "array", "minItems": 1,
                                          "maxItems": agent_clean::MOST,
@@ -301,7 +551,10 @@ mod tests {
             names,
             [
                 "scan_now",
+                "scan_progress",
+                "free_space",
                 "list_items",
+                "item_tree",
                 "explain",
                 "filter_view",
                 "history",

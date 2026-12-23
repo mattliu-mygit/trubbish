@@ -137,7 +137,10 @@ fn the_agent_calls_explain_without_asking() {
         called["tools"],
         json!([
             "scan_now",
+            "scan_progress",
+            "free_space",
             "list_items",
+            "item_tree",
             "explain",
             "filter_view",
             "history",
@@ -462,6 +465,193 @@ fn the_agent_s_clean_skips_an_item_in_use_since_the_scan() {
     let cleaning = &trubbish.json(&["clean-progress"])["cleaning"];
     assert_eq!(cleaning["by_agent"], true);
     assert_eq!(states(cleaning), [(busy.clone(), "skipped".into())]);
+}
+
+/// What the chat's agent's `n`th tool call answered, as JSON.
+fn answered(trubbish: &Trubbish, chat: &str, n: usize) -> Value {
+    let called = (agent_log(trubbish, chat).into_iter())
+        .filter(|entry| entry["event"] == "mcp")
+        .nth(n)
+        .unwrap_or_else(|| panic!("no tool call {n}"));
+    let text = called["called"]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{called:#}"));
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("{text}"))
+}
+
+/// Has the chat's agent call `tool` with `input` as the chat's next message, and returns what the
+/// tool answered.
+fn agent_calls(trubbish: &Trubbish, chat: &str, turn: usize, tool: &str, input: Value) -> Value {
+    trubbish.json(&["chat-send", &format!("mcp trubbish {tool} {input}")]);
+    let done = ended(trubbish, turn + 1);
+    assert_eq!(kinds(&done, "approval"), Vec::<Value>::new(), "{done:#}");
+    answered(trubbish, chat, turn)
+}
+
+/// The cleanup's reads and acts, as a chat of tool calls: the agent finds the scan fresh, reads
+/// the free space, opens a Rust `target/` in use as a whole because `debug/` was written an hour
+/// ago, and cleans the 60-day-old `release/` inside it by its path, with `release/deps` too, of
+/// which only the outer goes. Its answer gives free space before and after.
+#[test]
+fn the_agent_reads_free_space_and_an_items_folders_and_cleans_an_old_folder_in_it() {
+    let trubbish = Trubbish::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let old = now - 60 * 86_400;
+    let app = trubbish.home.join("app");
+    std::fs::create_dir_all(app.join("target/debug")).unwrap();
+    std::fs::create_dir_all(app.join("target/release/deps")).unwrap();
+    std::fs::write(app.join("Cargo.toml"), "[package]\n").unwrap();
+    std::fs::write(app.join("target/debug/app"), "x").unwrap();
+    std::fs::write(app.join("target/release/deps/libapp.rlib"), "x").unwrap();
+    let file = |path: &str, bytes: u64, mtime: i64| json!({"path": path, "kind": "file", "private": bytes, "blocks": bytes, "mtime": mtime});
+    let folder = |path: &str| json!({"path": path, "kind": "folder"});
+    trubbish.disk(
+        54 * GIB,
+        json!([
+            folder("~/app"),
+            file("~/app/Cargo.toml", 1, old),
+            folder("~/app/target"),
+            folder("~/app/target/debug"),
+            file("~/app/target/debug/app", 2 * GIB, now - 3600),
+            folder("~/app/target/release"),
+            folder("~/app/target/release/deps"),
+            file("~/app/target/release/deps/libapp.rlib", 3 * GIB, old),
+        ]),
+    );
+    let _running = start_scanned(&trubbish);
+    let (target, debug, release) = (
+        trubbish.path("~/app/target"),
+        trubbish.path("~/app/target/debug"),
+        trubbish.path("~/app/target/release"),
+    );
+    let deps = format!("{release}/deps");
+
+    let sent = trubbish.json(&[
+        "chat-send",
+        "--new",
+        "--ai",
+        "claude",
+        "mcp trubbish scan_progress {}",
+    ]);
+    let chat = sent["chat_id"].as_str().unwrap().to_owned();
+    ended(&trubbish, 1);
+    let scan = answered(&trubbish, &chat, 0);
+    assert_eq!(scan["scanning"], false, "{scan:#}");
+    assert!(scan["hours_ago"].as_f64().unwrap() < 1.0, "{scan:#}");
+
+    let free = agent_calls(&trubbish, &chat, 1, "free_space", json!({}));
+    assert_eq!(free["free"], "54 GiB", "{free:#}");
+    assert_eq!(free["free_bytes"], 54 * GIB);
+
+    let listed = agent_calls(&trubbish, &chat, 2, "list_items", json!({}));
+    let item = (listed["items"].as_array().unwrap().iter())
+        .find(|item| item["id"] == target.as_str())
+        .unwrap_or_else(|| panic!("{listed:#}"));
+    assert!(
+        item["verdict"].as_str().unwrap().starts_with("In use"),
+        "{item:#}"
+    );
+    assert_eq!(item["may"], Value::Null);
+    assert!(listed["scanned_hours_ago"].as_f64().unwrap() < 1.0);
+
+    let tree = agent_calls(&trubbish, &chat, 3, "item_tree", json!({"item": target}));
+    assert_eq!(tree["item"], target.as_str(), "{tree:#}");
+    assert_eq!(tree["whole_only"], Value::Null);
+    let at = |path: &str| -> Value {
+        (tree["inside"].as_array().unwrap().iter())
+            .find(|node| node["path"] == path)
+            .cloned()
+            .unwrap_or_else(|| panic!("{path} not listed: {tree:#}"))
+    };
+    let (in_debug, in_release, in_deps) = (at(&debug), at(&release), at(&deps));
+    assert!(
+        in_debug["verdict"]
+            .as_str()
+            .unwrap()
+            .starts_with("In use: written"),
+        "{in_debug:#}"
+    );
+    assert_eq!(in_debug["may"], Value::Null);
+    assert_eq!(
+        (
+            &in_release["verdict"],
+            &in_release["may"],
+            &in_release["frees"],
+            &in_release["depth"]
+        ),
+        (
+            &json!("Can be deleted"),
+            &json!("clean"),
+            &json!("3.0 GiB"),
+            &json!(1)
+        ),
+        "{in_release:#}"
+    );
+    assert_eq!(
+        (&in_deps["may"], &in_deps["depth"]),
+        (&json!("clean"), &json!(2))
+    );
+    let file = at(&format!("{deps}/libapp.rlib"));
+    assert_eq!((&file["kind"], file.get("may")), (&json!("file"), None));
+    // Depth 1 lists only the item's own folders.
+    let shallow = agent_calls(
+        &trubbish,
+        &chat,
+        4,
+        "item_tree",
+        json!({"item": target, "depth": 1}),
+    );
+    assert_eq!(
+        shallow["inside"].as_array().unwrap().len(),
+        2,
+        "{shallow:#}"
+    );
+    assert!(shallow["not_listed"].as_u64().unwrap() >= 2);
+
+    let cleaned = agent_calls(
+        &trubbish,
+        &chat,
+        5,
+        "clean",
+        json!({"items": [deps, release, debug]}),
+    );
+    assert_eq!(
+        cleaned["removed"],
+        json!([{"id": release, "frees": "3.0 GiB"}]),
+        "{cleaned:#}"
+    );
+    let skipped = cleaned["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{cleaned:#}");
+    assert_eq!(skipped[0]["id"], debug.as_str());
+    assert!(
+        skipped[0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("written recently"),
+        "{cleaned:#}"
+    );
+    // The fake disk's free space stays, so before and after are the same.
+    assert_eq!(
+        (&cleaned["free_space_before"], &cleaned["free_space_after"]),
+        (&json!("54 GiB"), &json!("54 GiB"))
+    );
+    assert!(!Path::new(&release).exists());
+    assert!(trubbish.home.join("app/target/debug/app").exists());
+    assert!(trubbish.home.join("app/Cargo.toml").exists());
+    let cleaning = &trubbish.json(&["clean-progress"])["cleaning"];
+    assert_eq!(cleaning["by_agent"], true);
+    assert_eq!(
+        states(cleaning),
+        [
+            (release.clone(), "deleted".into()),
+            (debug.clone(), "skipped".into())
+        ]
+    );
+    // The skipped folder is sized as the scan's tree has it.
+    assert_eq!(cleaning["items"][1]["private"], 2 * GIB);
 }
 
 /// Puts a stand-in `devin` in `<root>/bin` that answers `--version` as Devin does and lists one

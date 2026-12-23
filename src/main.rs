@@ -109,6 +109,9 @@ enum Command {
         home: PathBuf,
         #[arg(long)]
         config_home: PathBuf,
+        /// `NAME=VALUE`, for each variable of `tools::FORWARDED` that `trubbish run` has.
+        #[arg(long)]
+        env: Vec<String>,
     },
     /// Prints the chat, by default the one the page shows, in eevee-chat's format.
     ChatRead {
@@ -288,7 +291,8 @@ fn main() -> ExitCode {
             state_home,
             home,
             config_home,
-        } => tools::serve(state_home, home, config_home),
+            env,
+        } => tools::serve(state_home, home, config_home, &env),
         Command::ChatRead { item } => print_chat(chat::read(item.as_deref())),
         Command::ChatSend {
             item,

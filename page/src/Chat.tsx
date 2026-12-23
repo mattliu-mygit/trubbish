@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { Button, Markdown } from "solid-ditto";
-import { AgentChat, AgentPicker, type AgentChoice, type AgentChoices, type ChatProposal, type ChatState } from "solid-ditto/chat";
+import { AgentChat, AgentPicker, EmptyState, Suggestions, type AgentChoice, type AgentChoices, type ChatProposal, type ChatState } from "solid-ditto/chat";
 import type { ChatAi, ChatChoice, Item } from "./api.gen";
 import { size } from "./format";
 import { offered } from "./Items";
@@ -19,6 +19,13 @@ const AIS = [
   { id: "codex", label: "Codex" },
   { id: "devin", label: "Devin" },
 ] as const;
+
+/** What the empty chat's starter sends: the agent looks over the disk and answers with one plan,
+ * then cleans on Matt's go-ahead. */
+export const STARTER = "Let's do a disk audit and cleanup.";
+
+/** The questions the empty chat suggests, each sent as it reads. */
+export const SUGGESTED = ["What can I delete?", "Free 100 GiB"] as const;
 
 /** What a fresh install's first chat runs. */
 const FIRST: ChatChoice = { ai: "devin" };
@@ -52,7 +59,8 @@ const said = (text: () => string) => <Markdown content={keepBreaks(text())} />;
  * from the chat's next message, another AI starts a new chat. The agent's suggestions are cards
  * whose Clean these runs the `clean` action for exactly the card's items, which Prompting Time
  * confirms and the agent can't press, and whose Add to selection checks them on the page. The
- * agent cleans Can be deleted build output and caches itself, with its `clean` tool.
+ * agent cleans Can be deleted build output and caches itself, with its `clean` tool. An empty chat
+ * offers Clean up with the agent, which starts the cleanup: one plan, then one go-ahead.
  */
 export function Chat(props: { store: PageStore }) {
   const chat = () => props.store.state.chat;
@@ -146,7 +154,21 @@ export function Chat(props: { store: PageStore }) {
       <AgentChat
         state={shown()?.chat ?? NONE}
         label="Message Trubbish"
-        empty={<p class="t-quiet">Ask about the disk, such as "I need 100 GiB: what can go?" The agent reads Trubbish's scans, cleans build output and caches nothing uses, and suggests the rest for you to confirm.</p>}
+        empty={
+          <EmptyState
+            title="Free up space with the agent"
+            actions={
+              <div class="t-chat-starter">
+                <Button variant="primary" onClick={() => void send(STARTER)}>
+                  Clean up with the agent
+                </Button>
+                <Suggestions label="Or ask" items={SUGGESTED} onPick={(text) => void send(text)} />
+              </div>
+            }
+          >
+            The agent looks over the disk and answers with a plan: what's safe to delete because it's rebuilt automatically, and what needs your decision. Nothing goes until you say so.
+          </EmptyState>
+        }
         renderText={(text) => said(text)}
         renderProposal={(proposal) => <Proposal store={props.store} proposal={proposal()} />}
         actions={{
