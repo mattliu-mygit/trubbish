@@ -760,8 +760,13 @@ fn rm(at: usize, parent: &Fd, name: &CStr, found: &libc::stat, path: &Path) -> R
         done: None,
         total: None,
     });
-    let dev = found.st_dev;
-    let total = measure(&folder, dev, path)?;
+    let mut total = 0;
+    walk(&folder, found, path, &mut |entry| {
+        if let Entry::File { found, .. } = entry {
+            total += found.st_blocks as u64 * 512;
+        }
+        Ok(())
+    })?;
     let mut done = 0;
     let mut reported = Instant::now();
     let mut report = |done: u64, last: bool| {
@@ -776,72 +781,146 @@ fn rm(at: usize, parent: &Fd, name: &CStr, found: &libc::stat, path: &Path) -> R
         }
     };
     report(0, true);
-    delete(&folder, dev, path, &mut done, &mut report)?;
+    walk(&folder, found, path, &mut |entry| {
+        let (folder, name, found, path, dir) = match entry {
+            Entry::File {
+                folder,
+                name,
+                found,
+                path,
+            } => (folder, name, found, path, false),
+            Entry::Emptied {
+                folder,
+                name,
+                found,
+                path,
+            } => (folder, name, found, path, true),
+        };
+        unlink_checked(folder, name, found, dir)
+            .map_err(|error| format!("can't delete {}: {error}", path.display()))?;
+        if !dir {
+            done += found.st_blocks as u64 * 512;
+            report(done, false);
+        }
+        Ok(())
+    })?;
     report(done, true);
     drop(folder);
     unlink_checked(parent, name, found, true)
         .map_err(|error| format!("can't delete {}: {error}", path.display()))
 }
 
-/// The bytes of the files beneath `folder`, failing on a folder of another volume.
-fn measure(folder: &Fd, dev: libc::dev_t, path: &Path) -> Result<u64> {
-    let mut bytes = 0;
-    for name in names(folder).map_err(|error| format!("can't list {}: {error}", path.display()))? {
-        let inner = path.join(OsStr::from_bytes(name.to_bytes()));
-        let found = stat_at(folder, &name)
-            .map_err(|error| format!("can't read {}: {error}", inner.display()))?;
-        if is_dir(&found) {
-            if found.st_dev != dev {
-                return Err(format!(
-                    "{} is another volume, which Trubbish never crosses into",
-                    inner.display()
-                ));
-            }
-            let opened = open_dir_at(folder, &name)
-                .map_err(|error| format!("can't open {}: {error}", inner.display()))?;
-            bytes += measure(&opened, dev, &inner)?;
-        } else {
-            bytes += found.st_blocks as u64 * 512;
-        }
-    }
-    Ok(bytes)
+/// What `walk` meets: a file, link, or other entry that isn't a folder, in the open `folder`; or a
+/// folder it has walked all of, in the open folder holding it.
+enum Entry<'a> {
+    File {
+        folder: &'a Fd,
+        name: &'a CStr,
+        found: &'a libc::stat,
+        path: &'a Path,
+    },
+    Emptied {
+        folder: &'a Fd,
+        name: &'a CStr,
+        found: &'a libc::stat,
+        path: &'a Path,
+    },
 }
 
-/// Deletes everything in `folder`, a folder at a time, each entry's device and inode read again
-/// just before it is unlinked; a link is unlinked, never followed.
-fn delete(
+/// A folder `walk` is in: its name in the folder above, its stat, and the names in it it hasn't
+/// taken yet.
+struct Level {
+    name: CString,
+    found: libc::stat,
+    left: Vec<CString>,
+}
+
+/// Calls `visit` with everything beneath `folder` (at `path`, with stat `top`): each entry that
+/// isn't a folder, then each folder once everything in it was visited, so `visit` may delete them
+/// in turn. It never follows a link and refuses a folder of another volume. It keeps a stack of
+/// names rather than calling itself, and only the folder it is in open: it goes back up through
+/// `..`, which must have the device and inode of the folder it came down from, so neither a tree
+/// thousands of folders deep nor the open-files limit stops it.
+fn walk(
     folder: &Fd,
-    dev: libc::dev_t,
+    top: &libc::stat,
     path: &Path,
-    done: &mut u64,
-    report: &mut dyn FnMut(u64, bool),
+    visit: &mut dyn FnMut(Entry) -> Result<()>,
 ) -> Result<()> {
-    for name in names(folder).map_err(|error| format!("can't list {}: {error}", path.display()))? {
-        let inner = path.join(OsStr::from_bytes(name.to_bytes()));
-        let found = stat_at(folder, &name)
-            .map_err(|error| format!("can't read {}: {error}", inner.display()))?;
-        if is_dir(&found) {
-            if found.st_dev != dev {
+    let list = |folder: &Fd, path: &Path| {
+        names(folder).map_err(|error| format!("can't list {}: {error}", path.display()))
+    };
+    let mut here =
+        dup(folder).map_err(|error| format!("can't open {}: {error}", path.display()))?;
+    let mut at = path.to_owned();
+    let mut levels = vec![Level {
+        name: CString::default(),
+        found: *top,
+        left: list(&here, &at)?,
+    }];
+    loop {
+        let level = levels.last_mut().expect("the walk is in a folder");
+        if let Some(name) = level.left.pop() {
+            let inner = at.join(OsStr::from_bytes(name.to_bytes()));
+            let found = stat_at(&here, &name)
+                .map_err(|error| format!("can't read {}: {error}", inner.display()))?;
+            if !is_dir(&found) {
+                visit(Entry::File {
+                    folder: &here,
+                    name: &name,
+                    found: &found,
+                    path: &inner,
+                })?;
+                continue;
+            }
+            if found.st_dev != top.st_dev {
                 return Err(format!(
                     "{} is another volume, which Trubbish never crosses into",
                     inner.display()
                 ));
             }
-            let opened = open_dir_at(folder, &name)
+            let opened = open_dir_at(&here, &name)
                 .map_err(|error| format!("can't open {}: {error}", inner.display()))?;
             if identity(&fstat(&opened).map_err(|error| error.to_string())?) != identity(&found) {
                 return Err(format!("{} changed as Trubbish opened it", inner.display()));
             }
-            delete(&opened, dev, &inner, done, report)?;
+            let left = list(&opened, &inner)?;
+            levels.push(Level { name, found, left });
+            here = opened;
+            at = inner;
+            continue;
         }
-        unlink_checked(folder, &name, &found, is_dir(&found))
-            .map_err(|error| format!("can't delete {}: {error}", inner.display()))?;
-        if !is_dir(&found) {
-            *done += found.st_blocks as u64 * 512;
-            report(*done, false);
+        let done = levels.pop().expect("the walk is in a folder");
+        let Some(above) = levels.last() else {
+            return Ok(());
+        };
+        let up = open_dir_at(&here, c"..")
+            .map_err(|error| format!("can't go back up from {}: {error}", at.display()))?;
+        if identity(&fstat(&up).map_err(|error| error.to_string())?) != identity(&above.found) {
+            return Err(format!(
+                "{} moved while Trubbish was in it, so Trubbish leaves the rest",
+                at.display()
+            ));
         }
+        here = up;
+        let emptied = at.clone();
+        at.pop();
+        visit(Entry::Emptied {
+            folder: &here,
+            name: &done.name,
+            found: &done.found,
+            path: &emptied,
+        })?;
     }
-    Ok(())
+}
+
+fn dup(fd: &Fd) -> io::Result<Fd> {
+    // SAFETY: duplicates a descriptor this process holds.
+    let copy = unsafe { libc::fcntl(fd.0, libc::F_DUPFD_CLOEXEC, 0) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Fd(copy))
 }
 
 /// Unlinks `name` in `folder` if it still has `found`'s device and inode.
@@ -1178,6 +1257,79 @@ mod tests {
             project_of(&home.join("wt/web/node_modules"), &home),
             home.join("wt")
         );
+    }
+
+    /// A folder `node_modules` in a temporary folder holding `a/a/a/…`, `depth` folders deep.
+    fn nest(depth: usize) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let item = fs::canonicalize(folder.path())
+            .unwrap()
+            .join("node_modules");
+        fs::create_dir(&item).unwrap();
+        let mut fd = open_dir(&item).unwrap();
+        for _ in 0..depth {
+            // SAFETY: a NUL-terminated name in an open folder.
+            assert_eq!(unsafe { libc::mkdirat(fd.0, c"a".as_ptr(), 0o755) }, 0);
+            fd = open_dir_at(&fd, c"a").unwrap();
+        }
+        fs::write(item.join("a/a/file"), "x").unwrap();
+        (folder, item)
+    }
+
+    fn rm_item(item: &Path) -> Result<()> {
+        let (parent, name) = open_parent(item).unwrap();
+        let found = stat_at(&parent, &name).unwrap();
+        rm(0, &parent, &name, &found, item)
+    }
+
+    /// 800 folders deep, on a thread with a 256 KiB stack, which overflowed when `rm` called itself
+    /// per level; a release build's 8 MiB main thread overflowed between 10,000 and 30,000.
+    #[test]
+    fn rm_deletes_a_deep_folder_with_little_stack() {
+        let (_folder, item) = nest(800);
+        let removing = item.clone();
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || rm_item(&removing))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(!item.exists());
+    }
+
+    /// With 64 open files allowed, a tree 300 folders deep, which took one open folder per level.
+    /// The limit is the process's, so the test runs itself again in a process of its own.
+    #[test]
+    fn rm_keeps_few_folders_open() {
+        const NAME: &str = "disk::remove::tests::rm_keeps_few_folders_open";
+        if std::env::var_os("TRUBBISH_TEST_FEW_FILES").is_none() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--nocapture"])
+                .env("TRUBBISH_TEST_FEW_FILES", "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && text.contains("1 passed"),
+                "{text}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let (_folder, item) = nest(300);
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: reads, then lowers, this process's own limit.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+            limit.rlim_cur = 64;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+        rm_item(&item).unwrap();
+        assert!(!item.exists());
     }
 
     #[test]
