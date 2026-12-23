@@ -66,8 +66,8 @@ fn count(folder: &Path, args: &[&str]) -> Result<u32> {
 }
 
 /// The files git ignores in the checkout at `folder`, such as `.env`, which deleting it loses with
-/// no copy anywhere, less those in the build output folders the kinds table names (`target/`,
-/// `node_modules/`), which a build makes again; each once, as git names it, relative to `folder`
+/// no copy anywhere, less those in folders a tool makes again (`kinds::build_folders`: `target/`,
+/// `node_modules/`, `.venv/`, `__pycache__/`, …); each once, as git names it, relative to `folder`
 /// and not necessarily UTF-8. Git first names each ignored folder once without looking inside it,
 /// so a large `target/` costs nothing; any other ignored folder is listed file by file, leaving out
 /// build output inside it. Each folder goes back to git as a literal path (`:(literal)`), so a

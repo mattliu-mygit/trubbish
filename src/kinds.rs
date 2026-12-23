@@ -374,8 +374,51 @@ pub const KINDS: &[Kind] = &[
     },
 ];
 
-/// The names of the build output folders the kinds recognize, such as `target` and
-/// `node_modules`: what a build makes again.
+/// Folders a tool makes again inside a checkout, which a worktree's clean deletes without saving
+/// when git ignores them, as it does the kinds' build output (`build_folders`). Each with why it is
+/// safe to drop. Anything else git ignores, such as `.env`, is saved first.
+pub const REMADE: &[(&str, &str)] = &[
+    (
+        ".venv",
+        "uv sync, or python -m venv and pip install, makes it again",
+    ),
+    ("__pycache__", "Python compiles it again on the next import"),
+    (
+        ".pytest_cache",
+        "pytest's cache of the last run, written again on the next",
+    ),
+    (
+        ".mypy_cache",
+        "mypy's cache, written again on the next check",
+    ),
+    (
+        ".ruff_cache",
+        "ruff's cache, written again on the next check",
+    ),
+    (".tox", "tox makes its environments again"),
+    (".nox", "nox makes its sessions again"),
+    ("dist", "the package build writes it again"),
+    ("build", "the build writes it again"),
+    (".next", "Next.js builds it again"),
+    (".nuxt", "Nuxt builds it again"),
+    (".svelte-kit", "SvelteKit builds it again"),
+    (".turbo", "Turborepo's cache, filled again on the next run"),
+    (
+        ".parcel-cache",
+        "Parcel's cache, filled again on the next build",
+    ),
+    (
+        ".gradle",
+        "Gradle's caches for the project, made again on the next build",
+    ),
+    (
+        ".cache",
+        "tools' caches inside the project, filled again as they run",
+    ),
+];
+
+/// The names of the folders a tool makes again: the build output the kinds recognize, such as
+/// `target` and `node_modules`, then `REMADE`.
 pub fn build_folders() -> Vec<&'static str> {
     KINDS
         .iter()
@@ -383,6 +426,7 @@ pub fn build_folders() -> Vec<&'static str> {
             Match::Dir { name, .. } => Some(name),
             _ => None,
         })
+        .chain(REMADE.iter().map(|(name, _)| *name))
         .collect()
 }
 
@@ -716,6 +760,22 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Each name goes into a glob pathspec (`disk::git::ignored`), so it holds no pattern or path
+    /// characters, and each says why it is safe to drop.
+    #[test]
+    fn the_folders_a_tool_makes_again_are_plain_names_with_a_reason() {
+        let names = build_folders();
+        for (at, name) in names.iter().enumerate() {
+            assert!(!names[..at].contains(name), "{name} twice");
+            assert!(
+                !name.contains(['/', '*', '?', '[', ']', ':', '\\']),
+                "{name}"
+            );
+        }
+        assert!(names.starts_with(&["target", "node_modules"]));
+        assert!(REMADE.iter().all(|(_, why)| !why.is_empty()));
     }
 
     #[test]

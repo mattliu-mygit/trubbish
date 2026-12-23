@@ -104,7 +104,7 @@ pub enum How {
         uncommitted: u32,
         /// Commits no branch holds, saved as a git bundle.
         unheld: u32,
-        /// The files git ignores, less build output (`disk::git::ignored`), saved as a tarball:
+        /// The files git ignores, less what a tool makes again (`disk::git::ignored`), saved as a tarball:
         /// how many, and the first few.
         ignored: u32,
         ignored_examples: Vec<String>,

@@ -163,7 +163,8 @@ items first, through a remover that can write only in them:
 - **Worktrees.** Before `git worktree remove`, Trubbish saves into
   `~/archive/trubbish/<day>/<worktree>/` its `.agents/artifacts`, a patch of its uncommitted
   changes and a tarball of its untracked files, a tarball of the files git ignores (such as
-  `.env`, often the only copy) but build output (`target/`, `node_modules/`), a git bundle of the
+  `.env`, often the only copy) but folders a tool makes again (`target/`, `node_modules/`, `.venv/`,
+  `__pycache__/`, `dist/`, and the others `kinds::REMADE` lists), a git bundle of the
   commits no branch holds, and a `README.txt` saying how to bring them back. The confirmation says
   how many ignored files it saves, naming the first few.
 - **Stop** ends the clean once the item it's on is done; the rest stay checked. The summary stays

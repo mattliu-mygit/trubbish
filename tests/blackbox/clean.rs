@@ -932,3 +932,65 @@ fn ignored_folders_named_like_pathspecs_are_saved_once() {
     listed.sort();
     assert_eq!(listed, [".env", ":(glob)keys/id.pem", ":secrets/key.pem"]);
 }
+
+/// A folder a tool makes again, such as a uv worktree's ignored `.venv` of 500 files, isn't saved
+/// or counted; the ignored `.env` beside it is.
+#[test]
+fn a_worktree_s_ignored_venv_is_not_saved_but_its_env_is() {
+    let trubbish = Trubbish::new();
+    let home = &trubbish.home;
+    let main = home.join("repos/main");
+    fs::create_dir_all(&main).unwrap();
+    git(home, &main, &["init", "-q", "-b", "main"]);
+    fs::write(main.join(".gitignore"), ".env\n.venv/\n").unwrap();
+    git(home, &main, &["add", ".gitignore"]);
+    git(home, &main, &["commit", "-q", "-m", "one"]);
+    let wt = home.join("repos/wt");
+    git(
+        home,
+        &main,
+        &["worktree", "add", "-q", "--detach", wt.to_str().unwrap()],
+    );
+    fs::write(wt.join(".env"), "TOKEN=only-copy\n").unwrap();
+    let site = wt.join(".venv/lib/python3.12/site-packages");
+    fs::create_dir_all(&site).unwrap();
+    for n in 0..500 {
+        fs::write(site.join(format!("module_{n}.py")), "x = 1\n").unwrap();
+    }
+    trubbish.machine(
+        400 * GIB,
+        json!([
+            {"path": "~/repos", "kind": "folder"},
+            {"path": "~/repos/wt", "kind": "folder"},
+            {"path": "~/repos/wt/.git", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/repos/wt/data", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
+        ]),
+        json!({"git": {"~/repos/wt": {}}}),
+    );
+    let _running = scanned(&trubbish, false);
+    let id = wt.display().to_string();
+    let text = confirm(&trubbish, &[&id]);
+    assert!(
+        text.contains("a tarball of 1 ignored file, such as .env\n"),
+        "{text}"
+    );
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    let day = fs::read_dir(home.join("archive/trubbish"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let listed = Command::new("tar")
+        .arg("-tzf")
+        .arg(day.join("wt/ignored.tar.gz"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), ".env");
+    assert!(!wt.exists());
+}
