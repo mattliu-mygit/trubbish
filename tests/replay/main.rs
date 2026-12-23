@@ -41,6 +41,8 @@ enum Want {
     CheckFirst(&'static str),
     /// In use, a reason holding this.
     InUse(&'static str),
+    /// In use only by a recent write, a reason holding this.
+    WrittenRecently(&'static str),
     /// Kept by the Keep list, its reason holding this.
     Kept(&'static str),
     /// No item: Trubbish doesn't recognize it, so it never offers it.
@@ -210,6 +212,12 @@ fn replay(trubbish: &Trubbish, scan: &Value, cases: &[Case]) {
             }
             (InUse(reason), Some(item)) => {
                 item["verdict"]["is"] == "in_use"
+                    && item["written_recently"].is_null()
+                    && reasons.iter().any(|said| said.contains(reason))
+            }
+            (WrittenRecently(reason), Some(item)) => {
+                item["verdict"]["is"] == "in_use"
+                    && item["written_recently"].is_object()
                     && reasons.iter().any(|said| said.contains(reason))
             }
             (Kept(why), Some(item)) => {
@@ -243,6 +251,7 @@ fn describe(want: &Want) -> String {
         CanBeDeleted => "Can be deleted".into(),
         CheckFirst(why) => format!("Check first, why holding {why:?}"),
         InUse(reason) => format!("In use, a reason holding {reason:?}"),
+        WrittenRecently(reason) => format!("Written recently, a reason holding {reason:?}"),
         Kept(why) => format!("Kept, why holding {why:?}"),
         NotAnItem => "no item".into(),
     }
@@ -320,12 +329,18 @@ fn session_one(helper: bool) {
         &scan,
         &[
             kept("~/.cache/uv", InUse("holds uv's lock")),
-            kept("~/repos/app-feedback", InUse("within the last 7 days")),
-            kept("~/repos/app", InUse("within the last 7 days")),
-            kept("~/proj/viz/target", InUse("within the last 7 days")),
+            kept(
+                "~/repos/app-feedback",
+                WrittenRecently("wait until it's 7 days old"),
+            ),
+            kept("~/repos/app", InUse("wait until it's 7 days old")),
+            kept(
+                "~/proj/viz/target",
+                WrittenRecently("wait until it's 7 days old"),
+            ),
             kept(
                 "~/repos/tool-ui/target",
-                InUse("written 5 days ago, within the last 7 days"),
+                WrittenRecently("written 5 days ago; wait until it's 7 days old"),
             ),
             kept("~/repos/app-unpushed", InUse("4 commits on no remote")),
             kept("~/repos/app-dirty", InUse("6 uncommitted files")),
@@ -424,11 +439,14 @@ fn session_two(helper: bool) {
         &scan,
         &[
             kept("~/.cache/uv", InUse("holds uv's lock")),
-            kept("~/repos/app-trajectories", InUse("written 6 days ago")),
+            kept(
+                "~/repos/app-trajectories",
+                WrittenRecently("written 6 days ago"),
+            ),
             kept("~/other-lib", InUse("28 commits on no remote")),
             kept("~/repos/app-stack", InUse("17 commits on no remote")),
             kept("~/repos/service-poc", InUse("1745 uncommitted files")),
-            kept("~/repos/app-feature-x", InUse("written 2 h ago")),
+            kept("~/repos/app-feature-x", WrittenRecently("written 2 h ago")),
             kept("~/.cache/whooper/checkouts", InUse("Whooper is running")),
             kept(
                 "docker:volume:service_mysql-data",
@@ -562,7 +580,7 @@ fn session_three(helper: bool) {
             ),
             kept(
                 "/tmp/wt-recent",
-                InUse("written 5 h ago, within the last 24 h"),
+                WrittenRecently("written 5 h ago; wait until it's 24 h old"),
             ),
             kept("/tmp/wt-busy", InUse("bun (process 305) works in")),
             kept("/tmp/wt-kept", Kept("another session's PR worktree")),

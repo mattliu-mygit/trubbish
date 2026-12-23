@@ -142,6 +142,7 @@ pub fn scan(
         finished_at: Timestamp::now().to_string(),
         space,
         smallest: settings.smallest,
+        recent_hours: settings.recent_hours,
         roots: trees,
         items,
         problems,
@@ -251,7 +252,7 @@ fn check(
             });
         }
     }
-    Item {
+    let mut item = Item {
         id: candidate.id.clone(),
         name: candidate.name.clone(),
         kind: kind.id.into(),
@@ -261,10 +262,14 @@ fn check(
         modified: candidate.modified,
         temporary: kind.if_unused == crate::page_types::Verdict::CanBeDeleted,
         why: kind.why.into(),
-        verdict: checks::judge(&kind.if_unused, &checks, keep.why(&candidate.id)),
+        verdict: crate::page_types::Verdict::CanBeDeleted,
+        written_recently: None,
         checks,
         change: None,
-    }
+    };
+    let kept = keep.why(&candidate.id);
+    checks::judge_item(&mut item, &kind.if_unused, kept, machine.recent_hours);
+    item
 }
 
 fn docker_candidates(docker: &crate::disk::Docker) -> Vec<Candidate> {
@@ -647,7 +652,8 @@ pub fn newest_judged(state: &Path, home: &Path) -> Result<Option<Scan>> {
     let keep = crate::keep::load(state, home, &crate::keep::shared_file(home))?;
     for item in &mut scan.items {
         if let Some(kind) = kinds::by_id(&item.kind) {
-            item.verdict = checks::judge(&kind.if_unused, &item.checks, keep.why(&item.id));
+            let kept = keep.why(&item.id);
+            checks::judge_item(item, &kind.if_unused, kept, scan.recent_hours);
         }
     }
     checks::judge_nested(&mut scan.items);

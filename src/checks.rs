@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::disk::{Disk, Docker, Holder, Holders, How};
 use crate::kinds::{Kind, Tool};
-use crate::page_types::{CheckResult, Item, Verdict};
+use crate::page_types::{CheckResult, Item, Verdict, WrittenRecently};
 
 #[derive(Clone, Copy)]
 pub enum Check {
@@ -31,6 +31,9 @@ pub enum Check {
     /// build uses the build cache.
     ContainerUses,
 }
+
+/// The recent-write check's name in `CheckResult::check`.
+pub const RECENT_WRITES: &str = "recent_writes";
 
 /// What the checks read from the machine, once per scan.
 pub struct Machine<'a> {
@@ -88,8 +91,25 @@ pub fn judge(if_unused: &Verdict, checks: &[CheckResult], kept: Option<&str>) ->
     }
 }
 
-/// Makes each item no safer than anything inside it, once `judge` has judged each alone. An item
-/// holding one In use is In use too, and one holding a Kept item is Kept, each with a reason
+/// Judges `item` alone, as `judge` does, from its checks and the Keep list's reason, and marks it
+/// written recently when the recent-write check, with a window of `recent_hours`, is the only check
+/// that found it in use.
+pub fn judge_item(item: &mut Item, if_unused: &Verdict, kept: Option<&str>, recent_hours: u32) {
+    item.verdict = judge(if_unused, &item.checks, kept);
+    let only_recent = item
+        .checks
+        .iter()
+        .filter(|check| check.in_use)
+        .all(|check| check.check == RECENT_WRITES);
+    item.written_recently =
+        (matches!(item.verdict, Verdict::InUse { .. }) && only_recent).then(|| WrittenRecently {
+            offered_from: item.modified + i64::from(recent_hours) * 3600,
+            hours: recent_hours,
+        });
+}
+
+/// Makes each item no safer than anything inside it, once `judge_item` has judged each alone. An
+/// item holding one In use is In use too, and written recently only when both are, and one holding a Kept item is Kept, each with a reason
 /// naming the item inside, such as `holds .worktrees/b, which is in use: holds 2 commits on no
 /// remote`; one that would be Can be deleted holding one to Check first is Check first, but for a
 /// checkout in a kind that owns its checkouts (`Kind::owns_checkouts`), such as Whooper's clones in
@@ -132,17 +152,33 @@ pub fn judge_nested(items: &mut [Item]) {
             Verdict::CheckFirst => Some(Verdict::CheckFirst),
             Verdict::CanBeDeleted => None,
         };
-        match (&mut items[*outer].verdict, held) {
+        let inner_recent = items[inner].written_recently.clone();
+        let outer = &mut items[*outer];
+        match (&mut outer.verdict, held) {
             (Verdict::InUse { reasons }, Some(Verdict::InUse { reasons: more })) => {
                 reasons.extend(more);
+                outer.written_recently = match (outer.written_recently.take(), inner_recent) {
+                    (Some(own), Some(inside)) => Some(WrittenRecently {
+                        offered_from: own.offered_from.max(inside.offered_from),
+                        ..own
+                    }),
+                    _ => None,
+                };
             }
-            (Verdict::InUse { reasons }, Some(Verdict::Kept { why })) => reasons.push(why),
+            (Verdict::InUse { reasons }, Some(Verdict::Kept { why })) => {
+                reasons.push(why);
+                outer.written_recently = None;
+            }
             (
-                outer @ (Verdict::CanBeDeleted | Verdict::CheckFirst),
+                verdict @ (Verdict::CanBeDeleted | Verdict::CheckFirst),
                 Some(held @ (Verdict::InUse { .. } | Verdict::Kept { .. })),
-            ) => *outer = held,
-            (outer @ Verdict::CanBeDeleted, Some(Verdict::CheckFirst)) => {
-                *outer = Verdict::CheckFirst;
+            ) => {
+                outer.written_recently =
+                    inner_recent.filter(|_| matches!(held, Verdict::InUse { .. }));
+                *verdict = held;
+            }
+            (verdict @ Verdict::CanBeDeleted, Some(Verdict::CheckFirst)) => {
+                *verdict = Verdict::CheckFirst;
             }
             _ => {}
         }
@@ -229,22 +265,22 @@ fn one(check: Check, target: &Target, modified: i64, machine: &Machine) -> Check
             let age = machine.now - modified;
             if modified > 0 && age < window {
                 result(
-                    "recent_writes",
+                    RECENT_WRITES,
                     true,
                     format!(
-                        "written {} ago, within the last {}",
+                        "written {} ago; wait until it's {} old, or lower the Written recently setting",
                         ago(age),
                         hours(machine.recent_hours)
                     ),
                 )
             } else if modified > 0 {
                 result(
-                    "recent_writes",
+                    RECENT_WRITES,
                     false,
                     format!("last written {} ago", ago(age)),
                 )
             } else {
-                result("recent_writes", false, "no write time recorded".into())
+                result(RECENT_WRITES, false, "no write time recorded".into())
             }
         }
         Check::OlderThan(days) => {
@@ -620,7 +656,11 @@ mod tests {
         let disk = fake(json!([]), json!({}), json!(null));
         assert_eq!(
             check(Check::RecentWrites, &path("/a"), NOW - 3 * 3600, &disk),
-            (true, "written 3 h ago, within the last 24 h".into())
+            (
+                true,
+                "written 3 h ago; wait until it's 24 h old, or lower the Written recently setting"
+                    .into()
+            )
         );
         assert_eq!(
             check(Check::RecentWrites, &path("/a"), NOW - 5 * 86_400, &disk),
@@ -792,6 +832,7 @@ mod tests {
             temporary: false,
             why: String::new(),
             verdict,
+            written_recently: None,
             checks: Vec::new(),
             change: None,
         }
@@ -919,5 +960,47 @@ mod tests {
                 why: "another agent reviews here".into()
             }
         );
+    }
+
+    /// Written recently only when a recent write is all that keeps it, and the one inside it, from
+    /// being offered: offered once the later of the two is old enough.
+    #[test]
+    fn written_recently_is_only_a_recent_write_and_passes_up_with_its_latest_time() {
+        let recent = |hours: i64| {
+            result(
+                RECENT_WRITES,
+                true,
+                format!("written {hours} h ago; wait until it's 24 h old"),
+            )
+        };
+        let busy = result("processes", true, "cargo (process 7) works in it".into());
+        let judged = |id: &str, modified: i64, checks: Vec<CheckResult>| {
+            let mut item = item(id, Verdict::CheckFirst);
+            item.modified = modified;
+            item.checks = checks;
+            judge_item(&mut item, &Verdict::CheckFirst, None, 24);
+            item
+        };
+        let mut items = vec![
+            judged("/r/wt", NOW - 10 * 3600, vec![recent(10)]),
+            judged("/r/wt/target", NOW - 2 * 3600, vec![recent(2)]),
+            judged("/r/busy", NOW - 10 * 3600, vec![recent(10), busy.clone()]),
+            judged("/r/held", NOW - 30 * 3600, vec![]),
+            judged("/r/held/target", NOW - 30 * 3600, vec![busy]),
+        ];
+        assert_eq!(items[2].written_recently, None);
+        assert_eq!(items[3].written_recently, None);
+        judge_nested(&mut items);
+        let offered = |at: usize| {
+            items[at]
+                .written_recently
+                .as_ref()
+                .map(|recent| (recent.offered_from, recent.hours))
+        };
+        assert_eq!(offered(0), Some((NOW + 22 * 3600, 24)));
+        assert_eq!(offered(1), Some((NOW + 22 * 3600, 24)));
+        assert_eq!(offered(2), None);
+        assert!(matches!(items[3].verdict, Verdict::InUse { .. }));
+        assert_eq!(offered(3), None);
     }
 }

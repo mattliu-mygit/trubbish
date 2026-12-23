@@ -962,6 +962,7 @@ mod tests {
             temporary: true,
             why: String::new(),
             verdict,
+            written_recently: None,
             checks,
             change: None,
         }

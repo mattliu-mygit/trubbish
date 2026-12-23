@@ -43,7 +43,11 @@ pub enum ItemView {
     Unused,
     /// A command makes it again, used or not.
     Temporary,
-    /// In use or on the Keep list.
+    /// Nothing uses it, but something in it was written within the Written recently setting's
+    /// window (`Item::written_recently`).
+    WrittenRecently,
+    /// In use, such as by a process, a lock, a container, or work git holds nowhere else, or on
+    /// the Keep list.
     InUse,
 }
 
@@ -55,7 +59,11 @@ impl ItemView {
             ItemView::CheckFirst => item.verdict == Verdict::CheckFirst,
             ItemView::Unused => matches!(item.verdict, Verdict::CanBeDeleted | Verdict::CheckFirst),
             ItemView::Temporary => item.temporary,
-            ItemView::InUse => matches!(item.verdict, Verdict::InUse { .. } | Verdict::Kept { .. }),
+            ItemView::WrittenRecently => item.written_recently.is_some(),
+            ItemView::InUse => {
+                matches!(item.verdict, Verdict::InUse { .. } | Verdict::Kept { .. })
+                    && item.written_recently.is_none()
+            }
         }
     }
 }
@@ -97,6 +105,12 @@ pub struct Scan {
     /// counted in their folder and not listed.
     #[ts(type = "number")]
     pub smallest: u64,
+    /// The Written recently setting the scan's checks used, in hours, which judging the scan again
+    /// with the Keep list as it is now needs (`scan::newest_judged`); the page reads
+    /// `Item::written_recently` instead.
+    #[serde(default = "default_recent_hours")]
+    #[ts(skip)]
+    pub recent_hours: u32,
     /// Each folder scanned, such as the home folder and the temporary folder.
     pub roots: Vec<Node>,
     /// The items Trubbish recognized, each with its verdict and why, largest first. The page's
@@ -134,12 +148,33 @@ pub struct Item {
     /// Why it is or isn't temporary, such as `cargo build makes it again`.
     pub why: String,
     pub verdict: Verdict,
+    /// Set when only a recent write keeps it from being offered: In use, and each check that found
+    /// it in use, its own or one of an item inside it, is the recent-write check. None otherwise.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub written_recently: Option<WrittenRecently>,
     /// Each in-use check and what it found, in the kind's order.
     pub checks: Vec<CheckResult>,
     /// Its size in the scan nearest 24 hours before this one; None when no scan 12 to 36 hours
     /// before this one is kept.
     #[serde(default)]
     pub change: Option<Change>,
+}
+
+/// When an item that only a recent write keeps from being offered will be offered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WrittenRecently {
+    /// When nothing in it is newer than the window, seconds since 1970: its last write, or the
+    /// last of the items inside it that are written recently, plus the window. A scan after this
+    /// offers it, unless it is written again.
+    #[ts(type = "number")]
+    pub offered_from: i64,
+    /// The window, in hours: the Written recently setting (`recent_hours`) the scan used.
+    pub hours: u32,
+}
+
+fn default_recent_hours() -> u32 {
+    crate::settings::Settings::default().recent_hours
 }
 
 /// An item's size in an earlier scan (`history.rs`).
@@ -461,6 +496,7 @@ fn render() -> String {
         NodeKind::decl(&config),
         Item::decl(&config),
         Verdict::decl(&config),
+        WrittenRecently::decl(&config),
         CheckResult::decl(&config),
         Change::decl(&config),
         Totals::decl(&config),

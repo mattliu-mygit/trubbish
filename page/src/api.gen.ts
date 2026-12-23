@@ -31,7 +31,7 @@ scanning_since: string | null,
  */
 agent_view: AgentView | null, };
 
-export type ItemView = "can_be_deleted" | "check_first" | "unused" | "temporary" | "in_use";
+export type ItemView = "can_be_deleted" | "check_first" | "unused" | "temporary" | "written_recently" | "in_use";
 
 export type AgentView = { view: ItemView, at: string, };
 
@@ -156,6 +156,11 @@ temporary: boolean,
  */
 why: string, verdict: Verdict, 
 /**
+ * Set when only a recent write keeps it from being offered: In use, and each check that found
+ * it in use, its own or one of an item inside it, is the recent-write check. None otherwise.
+ */
+written_recently?: WrittenRecently | null, 
+/**
  * Each in-use check and what it found, in the kind's order.
  */
 checks: Array<CheckResult>, 
@@ -166,6 +171,18 @@ checks: Array<CheckResult>,
 change: Change | null, };
 
 export type Verdict = { "is": "can_be_deleted" } | { "is": "check_first" } | { "is": "in_use", reasons: Array<string>, } | { "is": "kept", why: string, };
+
+export type WrittenRecently = { 
+/**
+ * When nothing in it is newer than the window, seconds since 1970: its last write, or the
+ * last of the items inside it that are written recently, plus the window. A scan after this
+ * offers it, unless it is written again.
+ */
+offered_from: number, 
+/**
+ * The window, in hours: the Written recently setting (`recent_hours`) the scan used.
+ */
+hours: number, };
 
 export type CheckResult = { 
 /**

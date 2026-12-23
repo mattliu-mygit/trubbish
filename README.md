@@ -40,10 +40,12 @@ Each item is checked against the machine, not any app's records:
 
 What a command makes again and nothing uses is **Can be deleted**; what holds your work and nothing
 uses, such as a clean worktree or old transcripts, is **Check first**; anything a check finds in
-use is **In use**, with the reason. A check that can't read what it needs counts the item as in
-use. An item is no safer than anything inside it: a repository holding a worktree with unpushed
-commits is In use too, its reason naming the worktree. `explain <path>` prints all of it for one
-item, and how a clean would remove it.
+use is **In use**, with the reason. An item only a recent write holds back is **Written recently**,
+with when it will be old enough: a scan after that offers it, as does lowering `recent_hours` and
+scanning again. A check that can't read what it needs counts the item as in use. An item is no
+safer than anything inside it: a repository holding a worktree with unpushed commits is In use
+too, its reason naming the worktree. `explain <path>` prints all of it for one item, and how a
+clean would remove it.
 
 ## The Keep list
 

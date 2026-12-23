@@ -2,20 +2,23 @@ import { createSignal, For, Show } from "solid-js";
 import { Button, ListRow, Select, SelectableList, TextField } from "solid-ditto";
 import type { Item, Verdict } from "./api.gen";
 import { CleaningRow } from "./Cleaning";
-import { signedSize, size } from "./format";
+import { shortTime, signedSize, size } from "./format";
 import { gone, MAX_CLEAN, type PageStore, type View } from "./store";
 
-/** The views: filters over the one list of items, so an item can be in several. In use or kept
- * shows what the other views leave out, such as a worktree with unpushed commits, with why. */
+/** The views: filters over the one list of items, so an item can be in several. Written recently
+ * and In use or kept show what the other views leave out, such as a worktree with unpushed
+ * commits, with why. */
 export const VIEWS: { value: View; label: string; shows: (item: Item) => boolean }[] = [
   { value: "can_be_deleted", label: "Can be deleted", shows: (item) => item.verdict.is === "can_be_deleted" },
   { value: "check_first", label: "Check first", shows: (item) => item.verdict.is === "check_first" },
   { value: "unused", label: "Unused", shows: (item) => item.verdict.is === "can_be_deleted" || item.verdict.is === "check_first" },
   { value: "temporary", label: "Temporary", shows: (item) => item.temporary },
-  { value: "in_use", label: "In use or kept", shows: (item) => item.verdict.is === "in_use" || item.verdict.is === "kept" },
+  { value: "written_recently", label: "Written recently", shows: (item) => !!item.written_recently },
+  { value: "in_use", label: "In use or kept", shows: (item) => (item.verdict.is === "in_use" || item.verdict.is === "kept") && !item.written_recently },
 ];
 
-/** The verdict in words, with why: such as "In use: cargo (process 41) works in it". */
+/** The verdict in words, with why: such as "In use: cargo (process 41) works in it", or for an item
+ * only a recent write holds back, "Written recently, offered after 8:30 PM: written 10 h ago; …". */
 export function verdictWords(item: Item): string {
   const verdict: Verdict = item.verdict;
   switch (verdict.is) {
@@ -24,6 +27,10 @@ export function verdictWords(item: Item): string {
     case "check_first":
       return `Check first: nothing uses it; ${item.why}`;
     case "in_use":
+      if (item.written_recently) {
+        const after = shortTime(new Date(item.written_recently.offered_from * 1000).toISOString());
+        return `Written recently, offered after ${after}: ${verdict.reasons.join("; ")}`;
+      }
       return `In use: ${verdict.reasons.join("; ")}`;
     case "kept":
       return `Kept: ${verdict.why}`;

@@ -311,7 +311,7 @@ describe("the items", () => {
     const list = await within(container).findByRole("region", { name: "Items" });
     const views = within(list).getByLabelText("Show") as HTMLSelectElement;
     expect(views.value).toBe("can_be_deleted");
-    expect([...views.options].map((option) => option.text)).toEqual(["Can be deleted · 2", "Check first · 1", "Unused · 3", "Temporary · 3", "In use or kept · 2"]);
+    expect([...views.options].map((option) => option.text)).toEqual(["Can be deleted · 2", "Check first · 1", "Unused · 3", "Temporary · 3", "Written recently · 0", "In use or kept · 2"]);
     expect(list.textContent).toContain("2 items · frees 170 GiB");
     const rows = titles(container);
     expect(rows).toHaveLength(2);
@@ -521,6 +521,21 @@ describe("the items", () => {
     fireEvent.click(within(region(container)).getByRole("button", { name: /^\/private\/tmp\/review/ }));
     fireEvent.click(await within(region(container)).findByRole("button", { name: "Stop keeping" }));
     await waitFor(() => expect(fake.unkept).toEqual([["/private/tmp/review"]]));
+  });
+
+  it("shows an item only a recent write holds back under Written recently, with when it's offered, and not under In use", async () => {
+    const offered_from = Date.parse("2026-12-23T20:30:00Z") / 1000;
+    const reason = "written 10 h ago; wait until it's 24 h old, or lower the Written recently setting";
+    const recent = [...items, item("/home/me/repos/hosted/target", { verdict: { is: "in_use", reasons: [reason] }, written_recently: { offered_from, hours: 24 } })];
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(scanOf([home], { items: recent }))).actions });
+    await within(container).findByRole("region", { name: "Items" });
+    show(container, "written_recently");
+    await waitFor(() => expect(titles(container)).toHaveLength(1));
+    const after = shortTime(new Date(offered_from * 1000).toISOString());
+    expect(titles(container)[0]).toContain(`Written recently, offered after ${after}: ${reason}`);
+    show(container, "in_use");
+    await waitFor(() => expect(titles(container)).toHaveLength(2));
+    expect(titles(container).some((row) => row.startsWith("/home/me/repos/hosted"))).toBe(false);
   });
 });
 

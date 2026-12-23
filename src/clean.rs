@@ -314,6 +314,9 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
         let verdict = match &item.verdict {
             Verdict::CanBeDeleted => "Can be deleted",
             Verdict::CheckFirst => "Check first",
+            Verdict::InUse { reasons } if item.written_recently.is_some() => {
+                return Err(format!("{id} was written recently: {}", reasons.join("; ")));
+            }
             Verdict::InUse { reasons } => {
                 return Err(format!("{id} is in use: {}", reasons.join("; ")));
             }
