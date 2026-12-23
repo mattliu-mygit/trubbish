@@ -111,25 +111,30 @@ in `~/.cache/trubbish/choices`). A new model or effort applies from the chat's n
 AI starts a new chat. A new chat starts with the last choice, Devin at its default model at first
 (`chat-choice.json` in the state folder). Drag the chat's border to widen it. Ask it such as **I need 100 GiB: what can go?** It answers from Trubbish's scans with
 its own tools, which it runs without asking: `list_items`, `explain`, `history` (30 days of the disk
-or one item), `scan_now`, `filter_view`, which switches the page's list to a view, and `keep`, which
-puts something on the Keep list. Read-only commands such as `du`, `ls`, and `lsof` run without
+or one item), `scan_now`, `filter_view`, which switches the page's list to a view, `keep`, which
+puts something on the Keep list, and `clean`, which cleans build output and caches (see Cleaning),
+with `clean_progress` to read how a long one went. Read-only commands such as `du`, `ls`, and `lsof` run without
 asking too; anything else waits in the chat for your answer, which Prompting Time confirms
 (`chat-answer`). At `chat_level = "auto"` the AI's own judgment runs more without asking: Claude
 Code's auto mode, Devin's smart mode, or Codex's sandbox, which keeps its writes in the chat's
 folder and its commands off the network.
 
-The agent has no tool that deletes, and its instructions say not to delete with its shell. It
-suggests items in a card naming them, such as **Suggested: …/app/target 150 GiB · .cache/uv 20 GiB**,
-whose **Add to selection** checks them in the list, highlights them, and switches to a view that
-shows them all; you then clean with **Clean**, which Prompting Time confirms (see Cleaning for
-what keeps the agent from confirming a clean itself). The agent is refused writes to Trubbish's state folder, where its
+The agent cleans what Trubbish rates **Can be deleted** itself, with its `clean` tool (see
+Cleaning), and says what went, what it skipped and why, and what it freed. Everything else it
+suggests in a card naming the items, such as **Suggested: …/.codex/sessions/2025/01 6.0 GiB**:
+**Clean these** asks Prompting Time to confirm cleaning exactly those items, and **Add to
+selection** checks them in the list, highlights them, and switches to a view that shows them all.
+Its instructions say not to delete with its shell, and that In use and Kept items, which have no
+checkbox, can't be selected. The agent is refused writes to Trubbish's state folder, where its
 approvals' answers wait, and the commands and folders of eevee-chat's deny list (`sudo`, `git
 push`, `~/.ssh`, ...); it works in `~/.cache/trubbish/chats/<id>` (`$XDG_CACHE_HOME`). Each chat
 keeps its session while Trubbish runs; **New chat** starts another.
 
 ## Cleaning
 
-Trubbish deletes only what you check and confirm. **Clean** runs the `clean` action, which
+Trubbish deletes only what you confirm, and the build output and caches the chat's agent cleans
+itself (see The agent's clean, below). **Clean**, or **Clean these** on the agent's card, runs the
+`clean` action, which
 Prompting Time confirms: it shows the request, first the items and their total, then how each goes
 and the folder's device and inode, and runs it only if the request built again is the one you saw.
 `clean --expect` also refuses a run the chat's agent started, which it knows by eevee-chat's
@@ -187,8 +192,20 @@ items first, through a remover that can write only in them:
   held it, so the lists and totals drop by what went. Nothing else is measured or checked again, as
   the summary says; **Scan now** measures everything again.
 
-A clean's files are in the state folder's `clean/`: the request being worked through and its
-progress.
+**The agent's clean.** Matt decided on 2026-12-23 that the chat's agent may clean by itself. Its
+`clean` tool takes item IDs and removes only those the newest scan offers whose
+verdict is Can be deleted, of a kind a command makes again (a `target/`, a `node_modules`, a
+tool's cache), going by the tool's own command or file by file. It skips, saying why, anything
+Check first, In use, or Kept, anything Trubbish never deletes, Docker's items, and everything on
+Prompting Time's cloud instance. The tool, in `trubbish mcp`, removes nothing itself: it hands
+the IDs to the running Trubbish, which plans each as Clean would, saves the request marked as the
+agent's, and runs it through the same sandboxed remover, which reads the request again, refuses
+it if any item is one the agent may not clean, and checks each item again just before it goes.
+The clean's row and summary say **Cleaned by the agent** and list what it skipped. The agent has
+no other way to delete.
+
+A clean's files are in the state folder's `clean/`: the request being worked through, the agent's
+request until Trubbish takes it (`agent.json`), and its progress.
 
 ## On Prompting Time's cloud instance
 

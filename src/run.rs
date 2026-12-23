@@ -8,8 +8,9 @@
 //! scan's time scans within a minute of waking.
 //! A scan runs on a thread of its own, so SIGTERM ends `run` within a tick even mid-scan; the scan
 //! file is written whole or not at all, then its line in the history (`history.rs`). It also
-//! works through a clean `clean --expect` confirmed, on a thread of its own (`clean.rs`), which
-//! then drops what it removed from the newest scan rather than scanning again.
+//! works through a clean `clean --expect` confirmed, or the chat's agent asked for with its `clean`
+//! tool (`agent_clean.rs`), one at a time on a thread of its own (`clean.rs`), which then drops what
+//! it removed from the newest scan rather than scanning again.
 
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -20,7 +21,8 @@ use jiff::Timestamp;
 use prompting_time_plugin::{progress, run_lock};
 
 use crate::{
-    Result, chat, clean, disk, history, keep, scan, scan_progress, settings, signals, state,
+    Result, agent_clean, chat, clean, disk, history, keep, scan, scan_progress, settings, signals,
+    state,
 };
 
 /// How often the loop looks at the stop flag, `scan-now`, and the running scan.
@@ -57,6 +59,7 @@ pub fn run() -> Result<()> {
     let _ = fs::remove_file(state.join(state::SCANNING));
     let _ = fs::remove_file(state.join(state::SCAN_PROGRESS));
     clean::recover(&state);
+    agent_clean::recover(&state);
     let mut cleaning: Option<JoinHandle<()>> = None;
     let chats = {
         let (state, home) = (state.clone(), home.clone());
@@ -99,6 +102,16 @@ pub fn run() -> Result<()> {
                 thread::Builder::new()
                     .name("clean".into())
                     .spawn(move || clean::work(&state, &home))
+                    .map_err(|error| format!("can't start the clean's thread: {error}"))?,
+            );
+        } else if cleaning.is_none()
+            && let Some(ids) = agent_clean::take(&state)
+        {
+            let (state, home) = (state.clone(), home.clone());
+            cleaning = Some(
+                thread::Builder::new()
+                    .name("clean".into())
+                    .spawn(move || agent_clean::work(&state, &home, ids))
                     .map_err(|error| format!("can't start the clean's thread: {error}"))?,
             );
         }

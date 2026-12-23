@@ -5,7 +5,7 @@ import type { ChatAi, ChatChoice, Item } from "./api.gen";
 import { size } from "./format";
 import { offered } from "./Items";
 import { fromHome, middleTruncate } from "./paths";
-import { proposedIds, type PageStore } from "./store";
+import { MAX_CLEAN, proposedIds, type PageStore } from "./store";
 
 /** The chat before the first message: empty, its composer starting one. */
 const NONE: ChatState = { format: 1, id: "", status: "idle", items: [], queue: [], queue_held: false };
@@ -50,8 +50,9 @@ const said = (text: () => string) => <Markdown content={keepBreaks(text())} />;
  * format, the agent's words drawn as Markdown, since they come from what it read on the disk.
  * The header chooses the AI, model, and effort (Ditto's AgentPicker): a model or effort applies
  * from the chat's next message, another AI starts a new chat. The agent's suggestions are cards
- * whose Add to selection checks the items on the page; the card has no Clean button, so the
- * page's one Clean, which Prompting Time confirms, still deletes.
+ * whose Clean these runs the `clean` action for exactly the card's items, which Prompting Time
+ * confirms and the agent can't press, and whose Add to selection checks them on the page. The
+ * agent cleans Can be deleted build output and caches itself, with its `clean` tool.
  */
 export function Chat(props: { store: PageStore }) {
   const chat = () => props.store.state.chat;
@@ -145,7 +146,7 @@ export function Chat(props: { store: PageStore }) {
       <AgentChat
         state={shown()?.chat ?? NONE}
         label="Message Trubbish"
-        empty={<p class="t-quiet">Ask about the disk, such as "I need 100 GiB: what can go?" The agent reads Trubbish's scans and suggests items; only Clean on the page deletes.</p>}
+        empty={<p class="t-quiet">Ask about the disk, such as "I need 100 GiB: what can go?" The agent reads Trubbish's scans, cleans build output and caches nothing uses, and suggests the rest for you to confirm.</p>}
         renderText={(text) => said(text)}
         renderProposal={(proposal) => <Proposal store={props.store} proposal={proposal()} />}
         actions={{
@@ -163,7 +164,8 @@ export function Chat(props: { store: PageStore }) {
 }
 
 /** The agent's suggestion: the items it names, each on its line from `~` with its size, up to
- * three and then a count, and Add to selection. An item the newest scan doesn't offer, gone or in use since, is said so and left
+ * three and then a count; Clean these, which asks Prompting Time to confirm cleaning exactly those
+ * items; and Add to selection. An item the newest scan doesn't offer, gone or in use since, is said so and left
  * out. */
 function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
   const [added, setAdded] = createSignal<number | null>(null);
@@ -174,6 +176,8 @@ function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
   };
   const missing = () => (ids()?.length ?? 0) - found().length;
   const home = () => props.store.state.view?.scan?.roots[0]?.name;
+  /** A clean is under way, so another waits. */
+  const cleaning = () => props.store.state.cleaning !== null && props.store.state.cleaning.finished_at === null;
   return (
     <section class="t-proposal" aria-label={props.proposal.title}>
       <h4>{props.proposal.title}</h4>
@@ -194,7 +198,10 @@ function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
           <p class="t-quiet">{[found().length > NAMED ? `and ${found().length - NAMED} more` : "", missing() > 0 ? `${missing()} not offered by the newest scan` : ""].filter(Boolean).join(" · ")}</p>
         </Show>
         <div class="t-proposal-actions">
-          <Button variant="primary" disabled={found().length === 0} onClick={() => setAdded(props.store.addToSelection(found().map((item) => item.id)))}>
+          <Button variant="primary" disabled={found().length === 0 || found().length > MAX_CLEAN || cleaning()} onClick={() => void props.store.clean(found().map((item) => item.id))}>
+            Clean these
+          </Button>
+          <Button disabled={found().length === 0} onClick={() => setAdded(props.store.addToSelection(found().map((item) => item.id)))}>
             Add to selection
           </Button>
           <Show when={added() !== null}>

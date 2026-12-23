@@ -437,8 +437,13 @@ pub struct Cleaning {
     pub free_after: Option<u64>,
     /// Why the whole clean couldn't run or ended early, such as no sandbox for the remover.
     pub problem: Option<String>,
-    /// The confirmed items, in the order they go.
+    /// The confirmed items, in the order they go; for the agent's clean, then what it asked for
+    /// that it may not clean itself, each skipped saying why.
     pub items: Vec<CleaningItem>,
+    /// The chat's agent cleaned these with its `clean` tool, which takes only Can be deleted build
+    /// output and caches, rather than Matt confirming them.
+    #[serde(default)]
+    pub by_agent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

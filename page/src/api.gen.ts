@@ -351,9 +351,15 @@ free_before: number | null, free_after: number | null,
  */
 problem: string | null, 
 /**
- * The confirmed items, in the order they go.
+ * The confirmed items, in the order they go; for the agent's clean, then what it asked for
+ * that it may not clean itself, each skipped saying why.
  */
-items: Array<CleaningItem>, };
+items: Array<CleaningItem>, 
+/**
+ * The chat's agent cleaned these with its `clean` tool, which takes only Can be deleted build
+ * output and caches, rather than Matt confirming them.
+ */
+by_agent: boolean, };
 
 export type CleaningItem = { id: string, name: string, 
 /**

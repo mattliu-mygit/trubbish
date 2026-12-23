@@ -39,8 +39,9 @@ rewrites it, and `cargo test` fails while it is stale.
   path, and removes a folder, or holds a Check first one for 7 days in Prompting Time's holding
   folder, only for a request Prompting Time showed and Matt confirmed, once; a scan there walks
   `/data` and `/tmp`, and a clean takes only folders, not Docker's items.
-- `src/clean.rs`: `clean --print`/`--expect`, the only code that makes a `Confirmed`; the clean
-  `trubbish run` works through, its progress file, `clean-stop`, and the end summary. A finished
+- `src/clean.rs`: `clean --print`/`--expect`, which saves the request Matt confirmed (the agent's
+  own, of only what it may clean, comes from `src/agent_clean.rs`); the clean `trubbish run` works
+  through, its progress file, `clean-stop`, and the end summary. A finished
   clean takes what it removed out of the newest scan's file (`scan::drop_removed`) instead of
   scanning again.
 - `src/held.rs`: `held`, what Prompting Time's storage helper holds for Trubbish, and `put-back
@@ -61,7 +62,8 @@ rewrites it, and `cargo test` fails while it is stale.
 - `src/chat.rs`: the chat on eevee-chat: the `Product` whose plan each chat's session opens with
   (the chat's chosen AI, model, and effort at `chat_level`, Trubbish's tools, the read-only commands, eevee-chat's deny
   list over the whole state folder), the host `trubbish run` runs on a thread, and the chat
-  actions, `chat-choices` and `chat-choose` among them. `src/tools.rs`: the agent's tools, served by `trubbish mcp`; there is no delete tool.
+  actions, `chat-choices` and `chat-choose` among them. `src/tools.rs`: the agent's tools, served by `trubbish mcp`; `clean` is the one that deletes
+  (`src/agent_clean.rs`).
 - `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
   default), and `scan-now`; `src/status.rs`: status format 2
   with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
@@ -79,11 +81,20 @@ rewrites it, and `cargo test` fails while it is stale.
 - **This repository is public** (github.com/mattliu-mygit/trubbish). Commit nothing that isn't:
   no personal paths, no employer names or hosts, no real IDs. Fixtures use neutral stand-ins such as
   `/home/me` and `repos/app`.
-- **Only the confirmed clean deletes.** Nothing in Trubbish removes a file outside its own state
-  folder (where `history.rs` deletes scans older than 30 days) except the `clean` action
-  after Prompting Time's confirmation (`--print`, then `--expect <fingerprint>`), through the
-  sandboxed remover, or on the cloud instance through Prompting Time's storage helper, which takes
-  that fingerprint. Scans, status, the page, and the agent only read; the agent gets no delete tool
-  and suggests items for Matt to select, and every confirmed action refuses `--expect` from a
-  process the agent started (`eevee_chat::started_by_agent`). Keep every new path that could delete behind that one
-  confirmed action.
+- **Only a confirmed clean, or the agent's clean of rebuildable items, deletes.** Matt decided on
+  2026-12-23 that the chat's agent may clean by itself. Nothing in Trubbish removes a file outside
+  its own state folder (where `history.rs` deletes scans older than 30 days) except two paths, both
+  through the sandboxed remover, which checks each item again just before it goes:
+  - the `clean` action after Prompting Time's confirmation (`--print`, then `--expect
+    <fingerprint>`), or on the cloud instance through Prompting Time's storage helper, which takes
+    that fingerprint; every confirmed action refuses `--expect` from a process the agent started
+    (`eevee_chat::started_by_agent`);
+  - the agent's `clean` tool (`src/agent_clean.rs`), which `trubbish run` carries out: only items
+    the newest scan offers (`clean::offered`) whose verdict is Can be deleted, of a kind a command
+    makes again, going by their tool's command or file by file (`agent_clean::may`, which the
+    remover reads again for the agent's request). Never Check first, In use, Kept, protected,
+    Docker's, or anything on the cloud instance. The progress records it as the agent's.
+  Scans, status, and the page only read; the agent has no other delete path, suggests everything
+  else on a card whose Clean these runs the confirmed action, and is told never to delete with its
+  shell. Keep every new path that could delete behind one of these two, and never widen what
+  `agent_clean::may` allows without Matt's decision.

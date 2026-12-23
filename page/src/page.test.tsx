@@ -748,7 +748,7 @@ function cleaningItem(id: string, bytes: number, extra: Partial<CleaningItem> = 
 }
 
 function cleaningOf(items: CleaningItem[], extra: Partial<Cleaning> = {}): Cleaning {
-  return { started_at: "2026-12-23T10:00:00Z", finished_at: null, stopping: false, free_before: 358 * GIB, free_after: null, problem: null, items, ...extra };
+  return { started_at: "2026-12-23T10:00:00Z", finished_at: null, stopping: false, free_before: 358 * GIB, free_after: null, problem: null, items, by_agent: false, ...extra };
 }
 
 describe("the disk map", () => {
@@ -1019,7 +1019,6 @@ describe("the chat", () => {
       ["~/repos/app-merged", "3.0 GiB"],
     ]);
     expect(card.textContent).toContain("1 not offered by the newest scan");
-    expect(within(card).queryByRole("button", { name: /Clean/ })).toBeNull();
     expect(selection(container)).toBe("0 selected");
     fireEvent.click(within(card).getByRole("button", { name: "Add to selection" }));
     // One is Can be deleted and one Check first, so the list shows Unused, which has both.
@@ -1032,6 +1031,24 @@ describe("the chat", () => {
     // The list scrolls to the first row checked, the largest.
     expect(scrolled).toEqual([region(container).querySelector(`.pt-selectable-row[data-key="${target}"]`)]);
     expect(card.textContent).toContain("Checked 2 items in the list");
+  });
+
+  it("Clean these asks Prompting Time to confirm cleaning exactly the card's items the newest scan offers", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.chat = proposing([target, merged, "/home/me/gone"]);
+    const { container } = renderWithFakeHost({ actions });
+    const card = await within(container).findByRole("region", { name: "Free 153 GiB" });
+    fireEvent.click(within(card).getByRole("button", { name: "Clean these" }));
+    await waitFor(() => expect(fake.cleaned).toEqual([[target, merged]]));
+    // Nothing was checked in the list: the card cleans its own items.
+    expect(selection(container)).toBe("0 selected");
+  });
+
+  it("a clean the agent ran says so", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.cleaning = cleaningOf([cleaningItem(target, 150 * GIB, { state: "deleted" }), cleaningItem(merged, 3 * GIB, { state: "skipped", says: "it is Check first" })], { by_agent: true, finished_at: "2026-12-23T10:01:00Z" });
+    const { container } = renderWithFakeHost({ actions });
+    await waitFor(() => expect(container.querySelector(".t-cleaning")?.textContent).toContain("Cleaned by the agent"));
   });
 
   it("the agent's filter_view switches the list once, not a view from before the page opened", async () => {

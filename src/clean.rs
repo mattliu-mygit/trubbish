@@ -30,7 +30,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::disk::{self, Disk, RemoveEvent};
 use crate::kinds::{self, Remove};
-use crate::page_types::{CleanProgressResponse, Cleaning, CleaningItem, CleaningState, Verdict};
+use crate::page_types::{
+    CleanProgressResponse, Cleaning, CleaningItem, CleaningState, Item, Scan, Verdict,
+};
 use crate::scan_progress::size;
 use crate::{Result, run, scan, state};
 
@@ -59,6 +61,11 @@ pub struct Request {
     /// The day it was made, such as `2026-12-23`, which names a worktree's archive folder.
     pub date: String,
     pub items: Vec<Planned>,
+    /// The chat's agent asked for it with its `clean` tool (`agent_clean.rs`), so each item must
+    /// be one the agent may clean (`agent_clean::may`), which `Confirmed::reread` checks again,
+    /// in the remover too.
+    #[serde(default)]
+    pub by_agent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -131,9 +138,11 @@ impl How {
     }
 }
 
-/// A request Matt confirmed. Only `clean --expect` makes one from a request it built (`clean`);
-/// `reread` reads one back from the file that saved it, refusing it unless its text still has the
-/// fingerprint Matt confirmed. `Disk::remove` takes nothing else.
+/// A request Matt confirmed, or one of the agent's that holds only what it may clean itself
+/// (`agent_clean::may`). Only `clean --expect` saves one Matt confirmed (`clean`), and only
+/// `agent_clean.rs` one of the agent's (`save_for_agent`); `reread` reads one back from the file
+/// that saved it, refusing it unless its text still has the fingerprint saved with it.
+/// `Disk::remove` takes nothing else.
 pub struct Confirmed {
     pub request: Request,
     /// The file it's saved in, which `trubbish remove` reads for itself.
@@ -170,12 +179,20 @@ impl Confirmed {
             ));
         }
         for planned in &saved.request.items {
-            check(planned, &saved.request.date, home, disk).map_err(|why| {
-                format!(
-                    "{} isn't a request Trubbish makes, so nothing is cleaned: {why}",
-                    file.display()
-                )
-            })?;
+            check(planned, &saved.request.date, home, disk)
+                .and_then(|()| {
+                    if saved.request.by_agent {
+                        crate::agent_clean::may(planned)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|why| {
+                    format!(
+                        "{} isn't a request Trubbish makes, so nothing is cleaned: {why}",
+                        file.display()
+                    )
+                })?;
         }
         Ok(Confirmed {
             request: saved.request,
@@ -285,6 +302,29 @@ fn hand_over(state: &Path, request: &Request, fingerprint: &str) -> Result<()> {
     Ok(())
 }
 
+/// The item `id` names in `scan` if the scan offers it for cleaning, with its verdict in words
+/// (`Can be deleted` or `Check first`); else why not. `plan` and the agent's `clean` tool
+/// (`agent_clean.rs`) take only what this offers.
+pub fn offered<'a>(scan: &'a Scan, id: &str) -> Result<(&'a Item, &'static str)> {
+    let Some(item) = scan.items.iter().find(|item| item.id == id) else {
+        return Err(format!(
+            "{id} isn't an item in Trubbish's newest scan; scan again and choose again"
+        ));
+    };
+    let verdict = match &item.verdict {
+        Verdict::CanBeDeleted => "Can be deleted",
+        Verdict::CheckFirst => "Check first",
+        Verdict::InUse { reasons } if item.written_recently.is_some() => {
+            return Err(format!("{id} was written recently: {}", reasons.join("; ")));
+        }
+        Verdict::InUse { reasons } => {
+            return Err(format!("{id} is in use: {}", reasons.join("; ")));
+        }
+        Verdict::Kept { why } => return Err(format!("{id} is kept: {why}")),
+    };
+    Ok((item, verdict))
+}
+
 /// The request for `ids`, from the newest scan with the Keep list as it is now: each must be an
 /// item the scan offers (Can be deleted or Check first), outside the places Trubbish never
 /// deletes from, and, for a folder, a folder still, not a link. On Prompting Time's storage
@@ -307,22 +347,7 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
         if items.iter().any(|planned| planned.id == *id) {
             continue;
         }
-        let Some(item) = scan.items.iter().find(|item| item.id == *id) else {
-            return Err(format!(
-                "{id} isn't an item in Trubbish's newest scan; scan again and choose again"
-            ));
-        };
-        let verdict = match &item.verdict {
-            Verdict::CanBeDeleted => "Can be deleted",
-            Verdict::CheckFirst => "Check first",
-            Verdict::InUse { reasons } if item.written_recently.is_some() => {
-                return Err(format!("{id} was written recently: {}", reasons.join("; ")));
-            }
-            Verdict::InUse { reasons } => {
-                return Err(format!("{id} is in use: {}", reasons.join("; ")));
-            }
-            Verdict::Kept { why } => return Err(format!("{id} is kept: {why}")),
-        };
+        let (item, verdict) = offered(&scan, id)?;
         if on_helper && !id.starts_with('/') {
             return Err(format!(
                 "{id} is Docker's; on Prompting Time's cloud instance Trubbish cleans only files"
@@ -449,7 +474,32 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             0
         })
     });
-    Ok(Request { date, items })
+    Ok(Request {
+        date,
+        items,
+        by_agent: false,
+    })
+}
+
+/// Saves `request`, the agent's, as the request `work` runs next (`clean/running.json`), with its
+/// fingerprint; refuses one with an item the agent may not clean (`agent_clean::may`).
+pub fn save_for_agent(state: &Path, request: &Request) -> Result<()> {
+    if !request.by_agent {
+        return Err("only the agent's request is saved without a confirmation".into());
+    }
+    for planned in &request.items {
+        crate::agent_clean::may(planned)?;
+    }
+    let file = state.join(FOLDER).join(RUNNING);
+    let saved = Saved {
+        fingerprint: confirm::fingerprint(&render(request)),
+        request: request.clone(),
+    };
+    state::write_atomic(
+        &file,
+        &serde_json::to_string(&saved).expect("a request is JSON"),
+    )
+    .map_err(|error| format!("can't write {}: {error}", file.display()))
 }
 
 /// Whether `planned` is what `plan` makes for its ID: its kind recognizes it (`Kind::fits`), a
@@ -694,6 +744,12 @@ pub fn render(request: &Request) -> String {
             ));
         }
     }
+    if request.by_agent {
+        text.push_str(
+            "\nAsked by the chat's agent, which cleans only build output and caches that are Can be \
+             deleted.\n",
+        );
+    }
     if request
         .items
         .iter()
@@ -845,6 +901,13 @@ pub fn take(state: &Path) -> bool {
 /// For `trubbish run`'s clean thread: runs the request `take` took, writing its progress, then
 /// takes what it removed out of the newest scan, so the page's lists catch up without a scan.
 pub fn work(state: &Path, home: &Path) {
+    work_with(state, home, false, Vec::new());
+}
+
+/// `work`, its progress saying whether the agent asked for it, and listing `skipped` after the
+/// request's items once it ends: what the agent asked for that never reached the request
+/// (`agent_clean.rs`).
+pub fn work_with(state: &Path, home: &Path, by_agent: bool, skipped: Vec<CleaningItem>) {
     let folder = state.join(FOLDER);
     let running = folder.join(RUNNING);
     let mut cleaning = Cleaning {
@@ -855,6 +918,7 @@ pub fn work(state: &Path, home: &Path) {
         free_after: None,
         problem: None,
         items: Vec::new(),
+        by_agent,
     };
     let result = disk::choose(home).and_then(|disk| {
         let confirmed = Confirmed::reread(&running, home, disk.as_ref())?;
@@ -898,6 +962,9 @@ pub fn work(state: &Path, home: &Path) {
         }
         cleaning.problem = Some(problem);
     }
+    // What the agent asked for that never reached the request shows once the clean ends, so the
+    // running count is the remover's items alone.
+    cleaning.items.extend(skipped);
     // The lists catch up before the summary shows: what went leaves the newest scan.
     if let Err(error) = drop_from_newest_scan(state, &cleaning) {
         eprintln!(
@@ -910,8 +977,9 @@ pub fn work(state: &Path, home: &Path) {
     let _ = fs::remove_file(&running);
     let _ = fs::remove_file(folder.join(STOP));
     println!(
-        "{} {}; other sizes are from the last scan",
+        "{} {}{}; other sizes are from the last scan",
         Timestamp::now(),
+        if cleaning.by_agent { "the agent " } else { "" },
         summary(&cleaning)
     );
 }
@@ -1021,7 +1089,7 @@ fn apply(cleaning: &mut Cleaning, event: RemoveEvent) -> bool {
     }
 }
 
-fn write_progress(state: &Path, cleaning: &Cleaning) {
+pub fn write_progress(state: &Path, cleaning: &Cleaning) {
     let file = state.join(FOLDER).join(PROGRESS);
     if let Err(error) = state::write_atomic(
         &file,
@@ -1063,6 +1131,7 @@ mod tests {
             free_before: Some(70 * GIB),
             free_after: Some(85 * GIB + 800 * (1 << 20)),
             problem: None,
+            by_agent: false,
             items: vec![
                 item("/home/me/app/target", 18, CleaningState::Deleted),
                 item("/home/me/lib/target", 2, CleaningState::Failed),
@@ -1098,6 +1167,7 @@ mod tests {
         let metadata = fs::metadata(item).unwrap();
         let request = Request {
             date: "2026-12-23".into(),
+            by_agent: false,
             items: vec![Planned {
                 id: item.display().to_string(),
                 name: item.display().to_string(),
@@ -1134,6 +1204,7 @@ mod tests {
         };
         let request = Request {
             date: "2026-12-23".into(),
+            by_agent: false,
             items: vec![
                 planned("/home/me/app/node_modules", 41 << 20, How::Rm),
                 planned(

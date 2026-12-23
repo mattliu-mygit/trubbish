@@ -49,14 +49,20 @@ fn scanned() -> (Trubbish, Running) {
             {"path": "~/repos/idle/target/build", "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old},
         ]),
     );
-    let path = stand_ins(&trubbish);
+    let running = start_scanned(&trubbish);
+    (trubbish, running)
+}
+
+/// Starts `trubbish` with the stand-ins, and waits for its first scan to end.
+fn start_scanned(trubbish: &Trubbish) -> Running {
+    let path = stand_ins(trubbish);
     let running = trubbish.start_with(&[("PATH", Path::new(&path))]);
     trubbish.ok(&["scan-now"]);
     wait_for("the first scan", || !trubbish.scans().is_empty());
     wait_for("the scan to end", || {
         !trubbish.state.join("scanning").exists()
     });
-    (trubbish, running)
+    running
 }
 
 /// The chat's items of `kind`.
@@ -99,7 +105,7 @@ fn agent_log(trubbish: &Trubbish, chat: &str) -> Vec<Value> {
 }
 
 #[test]
-fn the_agent_calls_explain_without_asking_and_no_tool_deletes() {
+fn the_agent_calls_explain_without_asking() {
     let (trubbish, _running) = scanned();
     assert_eq!(trubbish.json(&["chat-read"])["chat"], Value::Null);
     let target = trubbish.path("~/repos/idle/target");
@@ -136,6 +142,8 @@ fn the_agent_calls_explain_without_asking_and_no_tool_deletes() {
             "filter_view",
             "history",
             "keep",
+            "clean",
+            "clean_progress",
             "propose"
         ])
     );
@@ -237,6 +245,223 @@ fn propose_shows_a_card_and_filter_view_switches_the_pages_view() {
     assert_ne!(new["chat_id"], first["chat_id"]);
     assert_eq!(new["chat"]["items"][0]["text"], "Hello", "{new:#}");
     assert_eq!(trubbish.json(&["chat-read"])["chat_id"], new["chat_id"]);
+}
+
+/// A home folder holding, each a real folder and on the fake disk, an idle Rust `target/` of 2 GiB
+/// whose `cargo` (a stand-in in `~/.cargo/bin`) cleans it, a `target/` cargo builds in now, a
+/// worktree nothing uses, which is Check first, and `~/.ssh`; and an unused Docker volume.
+fn agent_machine(trubbish: &Trubbish, processes: Value) {
+    let old = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        - 5 * 86_400;
+    let home = &trubbish.home;
+    for project in ["idle", "busy"] {
+        std::fs::create_dir_all(home.join(format!("repos/{project}/target/debug"))).unwrap();
+        std::fs::write(
+            home.join(format!("repos/{project}/Cargo.toml")),
+            "[package]\n",
+        )
+        .unwrap();
+        std::fs::write(home.join(format!("repos/{project}/target/debug/app")), "x").unwrap();
+    }
+    std::fs::create_dir_all(home.join("repos/wt")).unwrap();
+    std::fs::write(
+        home.join("repos/wt/.git"),
+        "gitdir: ../main/.git/worktrees/wt\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh/id_ed25519"), "key").unwrap();
+    let bin = home.join(".cargo/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        "#!/bin/sh\n[ \"$1\" = clean ] && rm -rf \"$CARGO_TARGET_DIR\"\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let file = |path: &str, bytes: u64| json!({"path": path, "kind": "file", "private": bytes, "blocks": bytes, "mtime": old});
+    let folder = |path: &str| json!({"path": path, "kind": "folder"});
+    trubbish.machine(
+        358 * GIB,
+        json!([
+            folder("~/repos"),
+            folder("~/repos/idle"),
+            file("~/repos/idle/Cargo.toml", 1),
+            folder("~/repos/idle/target"),
+            file("~/repos/idle/target/build", 2 * GIB),
+            folder("~/repos/busy"),
+            file("~/repos/busy/Cargo.toml", 1),
+            folder("~/repos/busy/target"),
+            file("~/repos/busy/target/build", 3 * GIB),
+            folder("~/repos/wt"),
+            file("~/repos/wt/.git", 1),
+            file("~/repos/wt/data.bin", 500 * MIB),
+            folder("~/.ssh"),
+            file("~/.ssh/id_ed25519", GIB),
+        ]),
+        json!({
+            "processes": processes,
+            "git": {"~/repos/wt": {}},
+            "docker": {"volumes": [{"name": "app_db", "size": 4 * GIB}], "containers": []}
+        }),
+    );
+}
+
+/// cargo building in `~/repos/busy`.
+fn cargo_in_busy() -> Value {
+    json!([{"pid": 41, "name": "cargo", "cwd": "~/repos/busy",
+            "files": ["~/repos/busy/target/debug/.cargo-lock"]}])
+}
+
+/// Has the chat's agent call its `clean` tool on `ids`, and returns what the tool answered.
+fn agent_cleans(trubbish: &Trubbish, ids: &[&str]) -> Value {
+    let message = format!("mcp trubbish clean {}", json!({"items": ids}));
+    let sent = trubbish.json(&["chat-send", "--new", "--ai", "claude", &message]);
+    let done = ended(trubbish, 1);
+    // Claude Code's stand-in asks before a tool no rule allows; the agent cleans without asking.
+    assert_eq!(kinds(&done, "approval"), Vec::<Value>::new(), "{done:#}");
+    let called = (agent_log(trubbish, sent["chat_id"].as_str().unwrap()).into_iter())
+        .find(|entry| entry["event"] == "mcp")
+        .unwrap_or_else(|| panic!("no tool call: {done:#}"));
+    let text = called["called"]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{called:#}"));
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("{text}"))
+}
+
+/// What a clean's progress says became of each item.
+fn states(cleaning: &Value) -> Vec<(String, String)> {
+    (cleaning["items"].as_array().unwrap().iter())
+        .map(|item| {
+            let (id, state) = (item["id"].as_str(), item["state"].as_str());
+            (id.unwrap().to_owned(), state.unwrap().to_owned())
+        })
+        .collect()
+}
+
+/// The agent cleans a Can be deleted `target/` itself, through the sandboxed remover, and skips,
+/// saying why, a Check first worktree, a `target/` in use, a protected folder, a Docker item, and an
+/// ID the newest scan doesn't hold; the page's progress says the agent cleaned it.
+#[test]
+fn the_agent_cleans_can_be_deleted_build_output_itself_and_nothing_else() {
+    let trubbish = Trubbish::new();
+    agent_machine(&trubbish, cargo_in_busy());
+    let _running = start_scanned(&trubbish);
+    let (idle, busy, wt, ssh) = (
+        trubbish.path("~/repos/idle/target"),
+        trubbish.path("~/repos/busy/target"),
+        trubbish.path("~/repos/wt"),
+        trubbish.path("~/.ssh"),
+    );
+    let new = trubbish.path("~/repos/new/target");
+    std::fs::create_dir_all(&new).unwrap();
+    let ids = [&idle, &wt, &busy, &ssh, "docker:volume:app_db", &new];
+    let ids: Vec<&str> = ids.iter().map(|id| id.as_ref()).collect();
+    let answer = agent_cleans(&trubbish, &ids);
+    assert_eq!(
+        answer["removed"],
+        json!([{"id": idle, "frees": "2.0 GiB"}]),
+        "{answer:#}"
+    );
+    assert_eq!(answer["frees"], "2.0 GiB");
+    let why = |id: &str| -> String {
+        (answer["skipped"].as_array().unwrap().iter())
+            .find(|skipped| skipped["id"] == id)
+            .unwrap_or_else(|| panic!("{id} not skipped: {answer:#}"))["why"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(why(&wt).contains("Check first"), "{}", why(&wt));
+    assert!(
+        why(&busy).contains("in use: cargo (process 41)"),
+        "{}",
+        why(&busy)
+    );
+    assert!(
+        why(&ssh).contains("isn't an item in Trubbish's newest scan"),
+        "{}",
+        why(&ssh)
+    );
+    assert!(why("docker:volume:app_db").contains("Docker's"));
+    assert!(why(&new).contains("isn't an item in Trubbish's newest scan"));
+    assert!(!Path::new(&idle).exists());
+    for kept in [
+        "repos/idle/Cargo.toml",
+        "repos/busy/target/debug/app",
+        "repos/wt/.git",
+        ".ssh/id_ed25519",
+        "repos/new/target",
+    ] {
+        assert!(trubbish.home.join(kept).exists(), "{kept} went");
+    }
+    let cleaning = &trubbish.json(&["clean-progress"])["cleaning"];
+    assert_eq!(cleaning["by_agent"], true, "{cleaning:#}");
+    assert!(cleaning["finished_at"].is_string());
+    assert_eq!(
+        states(cleaning),
+        [
+            (idle.clone(), "deleted".into()),
+            (wt.clone(), "skipped".into()),
+            (busy.clone(), "skipped".into()),
+            (ssh.clone(), "skipped".into()),
+            ("docker:volume:app_db".into(), "skipped".into()),
+            (new.clone(), "skipped".into()),
+        ]
+    );
+    wait_for("the clean's summary in the log", || {
+        trubbish.log().contains("the agent cleaned 1 of 6 items")
+    });
+    // clean_progress says the same once the clean has ended.
+    trubbish.json(&["chat-send", "mcp trubbish clean_progress {}"]);
+    let chat = trubbish.json(&["chat-read"])["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ended(&trubbish, 2);
+    let called = (agent_log(&trubbish, &chat).into_iter())
+        .filter(|entry| entry["event"] == "mcp")
+        .nth(1)
+        .unwrap();
+    let text = called["called"]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let progress: Value = serde_json::from_str(text).unwrap_or_else(|_| panic!("{text}"));
+    assert_eq!(progress["removed"], answer["removed"]);
+    // What went has left the newest scan, as after a clean Matt confirms.
+    let left = trubbish.json(&["view"]);
+    assert!(
+        !(left["scan"]["items"].as_array().unwrap().iter()).any(|item| item["id"] == idle.as_str())
+    );
+}
+
+/// A `target/` cargo starts building in after the scan rated it Can be deleted is skipped: the
+/// remover checks it again just before it goes.
+#[test]
+fn the_agent_s_clean_skips_an_item_in_use_since_the_scan() {
+    let trubbish = Trubbish::new();
+    agent_machine(&trubbish, json!([]));
+    let _running = start_scanned(&trubbish);
+    let busy = trubbish.path("~/repos/busy/target");
+    let scan = trubbish.json(&["view"])["scan"].clone();
+    assert_eq!(
+        Trubbish::item(&scan, &busy)["verdict"],
+        json!({"is": "can_be_deleted"})
+    );
+    agent_machine(&trubbish, cargo_in_busy());
+    let answer = agent_cleans(&trubbish, &[&busy]);
+    assert_eq!(answer["removed"], json!([]), "{answer:#}");
+    let why = answer["skipped"][0]["why"].as_str().unwrap();
+    assert!(why.contains("cargo (process 41)"), "{why}");
+    assert!(trubbish.home.join("repos/busy/target/debug/app").exists());
+    let cleaning = &trubbish.json(&["clean-progress"])["cleaning"];
+    assert_eq!(cleaning["by_agent"], true);
+    assert_eq!(states(cleaning), [(busy.clone(), "skipped".into())]);
 }
 
 /// Puts a stand-in `devin` in `<root>/bin` that answers `--version` as Devin does and lists one

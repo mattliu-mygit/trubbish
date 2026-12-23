@@ -1,11 +1,12 @@
 //! Trubbish's actions as the chat agent's tools, which `trubbish mcp` serves over MCP to the
 //! agent's CLI (eevee-chat's `tools::serve`, with its built-in `propose`), and which every CLI
-//! runs without asking. They read the newest scan and the history, or ask for what the page's own
-//! buttons do and deletes nothing: Scan now, a view of the list, and Keep, which only keeps an
-//! item from being offered. There is no tool that cleans: the agent suggests items with
-//! `propose`, target `select:<JSON array of item IDs>`, whose card's Add to selection checks
-//! them on the page, and Clean, which Matt confirms in Prompting Time, is the only way anything
-//! is deleted.
+//! runs without asking. Most read the newest scan and the history, or ask for what the page's own
+//! buttons do: Scan now, a view of the list, and Keep, which only keeps an item from being offered.
+//! `clean`, which Matt decided on 2026-12-23 the agent may run by itself, cleans only build output
+//! and caches whose verdict is Can be deleted, through the running Trubbish's sandboxed remover
+//! (`agent_clean.rs`). Everything else the agent suggests with `propose`, target
+//! `select:<JSON array of item IDs>`, whose card's Add to selection checks them on the page and
+//! whose Clean these asks Matt to confirm them in Prompting Time.
 //!
 //! The agent's CLI starts `trubbish mcp` in an environment of its own, so the command line names
 //! the folders `trubbish run` uses (`chat::server`), which `mcp` sets as its own environment
@@ -19,7 +20,7 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::page_types::{AgentView, Item, ItemView, Verdict};
-use crate::{Result, history, keep, run, scan, state, status};
+use crate::{Result, agent_clean, history, keep, run, scan, state, status};
 
 /// The tool server's name, which names its tools to the agent, such as Claude's
 /// `mcp__trubbish__explain`.
@@ -186,6 +187,16 @@ fn keep_tool(input: &Value) -> std::result::Result<Value, String> {
     keep::add(&state, &home, path, why).map(Value::String)
 }
 
+fn clean_tool(input: &Value) -> std::result::Result<Value, String> {
+    let ids: Vec<String> = serde_json::from_value(input["items"].clone())
+        .map_err(|error| format!("items must be a list of item IDs: {error}"))?;
+    agent_clean::ask(&ids)
+}
+
+fn clean_progress(_: &Value) -> std::result::Result<Value, String> {
+    agent_clean::progress()
+}
+
 /// The tools `trubbish mcp` serves; eevee-chat adds `propose`.
 pub fn served() -> Vec<Tool> {
     vec![
@@ -251,6 +262,31 @@ pub fn served() -> Vec<Tool> {
                 "required": ["path", "why"], "additionalProperties": false}),
             run: keep_tool,
         },
+        Tool {
+            name: "clean",
+            description: "Cleans items yourself, given their IDs as list_items gives them: only \
+                build output and caches whose verdict is Can be deleted, which a command makes \
+                again, such as a target/ or a node_modules. Trubbish checks each again just \
+                before it goes, through the same sandboxed remover as the page's Clean, and \
+                skips one something uses by then. It skips, saying why, anything Check first, In \
+                use, or Kept, Docker's items, and anything the newest scan doesn't offer: propose \
+                Check first items instead, for the user to confirm. Returns once the clean ends, or \
+                after 45 s with what it has done so far: what was removed, what was skipped and \
+                why, and what it freed. The page shows the clean as the agent's.",
+            input_schema: json!({"type": "object",
+                "properties": {"items": {"type": "array", "minItems": 1,
+                                         "maxItems": agent_clean::MOST,
+                                         "items": {"type": "string", "minLength": 1}}},
+                "required": ["items"], "additionalProperties": false}),
+            run: clean_tool,
+        },
+        Tool {
+            name: "clean_progress",
+            description: "How far your last clean is, or once it ended what it removed, what \
+                it skipped and why, and what it freed. Deletes nothing.",
+            input_schema: json!({"type": "object", "additionalProperties": false}),
+            run: clean_progress,
+        },
     ]
 }
 
@@ -259,7 +295,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_tool_deletes_and_each_schema_is_one() {
+    fn clean_is_the_one_tool_that_deletes_and_each_schema_is_one() {
         let names: Vec<&str> = served().iter().map(|tool| tool.name).collect();
         assert_eq!(
             names,
@@ -269,7 +305,9 @@ mod tests {
                 "explain",
                 "filter_view",
                 "history",
-                "keep"
+                "keep",
+                "clean",
+                "clean_progress"
             ]
         );
         for tool in served() {

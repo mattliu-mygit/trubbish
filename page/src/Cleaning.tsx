@@ -74,7 +74,7 @@ export function outcome(cleaning: Cleaning): { counts: string; problems: { id: s
   return { counts: [...counts, cleaning.problem].filter(Boolean).join(" · "), problems };
 }
 
-/** The clean under way: the item it's on, from the home folder `home`, with its real progress and
+/** The clean under way, saying so when the chat's agent ran it: the item it's on, from the home folder `home`, with its real progress and
  * Stop, then the summary, which stays until dismissed. */
 export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?: string }) {
   const shown = (name: string) => middleTruncate(fromHome(name, props.home), 50);
@@ -86,7 +86,7 @@ export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?
   return (
     <BulkProgress
       class="t-cleaning"
-      title={finished() ? "Cleaned" : `Cleaning ${Math.min(ended() + 1, props.cleaning.items.length)} of ${props.cleaning.items.length} · ${size(removed())} of ${size(all())} done`}
+      title={finished() ? "Cleaned" : `${props.cleaning.by_agent ? "The agent is cleaning" : "Cleaning"} ${Math.min(ended() + 1, props.cleaning.items.length)} of ${props.cleaning.items.length} · ${size(removed())} of ${size(all())} done`}
       item={current() && shown(current()!.name)}
       value={current()?.total ? (current()?.done ?? undefined) : undefined}
       max={current()?.total ?? undefined}
@@ -97,6 +97,9 @@ export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?
         finished() ? (
           <span class="t-clean-summary">
             <strong>{removedWords(props.cleaning)}</strong>
+            <Show when={props.cleaning.by_agent}>
+              <span>Cleaned by the agent</span>
+            </Show>
             <span>{outcome(props.cleaning).counts}</span>
             <Show when={props.cleaning.items.some((item) => item.state === "deleted" || item.state === "trashed" || item.state === "held")}>
               <span class="t-quiet">What went has left the lists; other sizes are from the last scan, until Scan now.</span>

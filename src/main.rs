@@ -2,6 +2,7 @@
 //! command, and every other subcommand is one of the manifest's actions
 //! (`prompting-time-plugin.json`).
 
+mod agent_clean;
 mod chat;
 mod checks;
 mod clean;

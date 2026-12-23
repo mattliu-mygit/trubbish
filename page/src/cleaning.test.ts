@@ -12,6 +12,7 @@ const cleaning = (items: CleaningItem[], freed: number | null): Cleaning => ({
   free_after: freed === null ? null : 70 * GIB + freed,
   problem: null,
   items,
+  by_agent: false,
 });
 
 describe("a clean's summary", () => {
