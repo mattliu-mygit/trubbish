@@ -9,7 +9,8 @@ action in `prompting-time-plugin.json` is a subcommand. The page is Solid on `so
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                      # unit tests, and tests/blackbox against a temp state folder and a fake disk
+cargo test                      # unit tests; tests/blackbox against a temp state folder and a fake disk;
+                                # tests/replay, past cleanup sessions' decisions as synthetic fixtures
 (cd page && npm ci && npm test && npm run typecheck && npm run build)
 ```
 
@@ -20,13 +21,26 @@ rewrites it, and `cargo test` fails while it is stale.
 
 - `src/disk/`: the `Disk` trait, the one way Trubbish reads the machine. `direct.rs` walks folders
   itself (`getattrlistbulk` on macOS for APFS private size and clone IDs, `read_dir` and `lstat`
-  elsewhere), never following a link or crossing a volume; `fake.rs` reads a JSON fixture tree, which
-  a debug build uses when `TRUBBISH_TEST_DISK` names one.
+  elsewhere), never following a link or crossing a volume; `processes.rs` reads the process table
+  (libproc on macOS, `/proc` on Linux), `git.rs` asks git with optional locks off, `docker.rs` asks
+  `docker system df -v` and `docker ps -a`; `fake.rs` reads a JSON fixture of all of it, which a
+  debug build uses when `TRUBBISH_TEST_DISK` names one.
+- `src/kinds.rs`: `KINDS`, the one reviewed table of what Trubbish recognizes, its checks, how it
+  would be removed, and its verdict when unused. Only what a command makes again may be Can be
+  deleted; a kind holding the user's work is at most Check first.
+- `src/checks.rs`: the in-use checks and the verdict; a check that can't read what it needs counts
+  the item as in use. `src/keep.rs`: the Keep list (`keep.json` and the shared
+  `~/.config/trubbish/keep`, whose line format README.md gives).
 - `src/scan.rs`: walks the home folder and the temporary folder, counts hard links once, folds items
-  under the size floor into their folder, and saves `scans/<time>.json` in the state folder.
+  under the size floor into their folder, recognizes and checks items, and saves
+  `scans/<time>.json` in the state folder.
 - `src/run.rs`: the start command and `scan-now`; `src/status.rs`: status format 2;
   `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
 - `tests/blackbox/`: the real binary against a throwaway `XDG_STATE_HOME` and `HOME`.
+- `tests/replay/`: each kept or removed item of three past cleanup sessions, as a synthetic fixture
+  with the session's reason. Trubbish must never rate an item a session kept as Can be deleted.
+  When a new kind or check changes a verdict, add the case here; the mapping from the real
+  sessions stays outside this repository.
 
 ## Rules
 
