@@ -108,7 +108,11 @@ export function Items(props: { store: PageStore; items: Item[]; home?: string })
     }
     const words: string[] = [];
     if (offers().length > 0) words.push(`${things(offers().length)} · frees ${size(freesTogether(offers()))}`);
-    if (busy().length > 0) words.push(`${offers().length > 0 ? busy().length : things(busy().length)} in use or kept, ${size(freesTogether(busy()))}`);
+    if (busy().length > 0) {
+      const recent = busy().filter((item) => item.written_recently).length;
+      const kind = recent === busy().length ? "written recently" : recent > 0 ? "in use, kept, or written recently" : "in use or kept";
+      words.push(`${offers().length > 0 ? busy().length : things(busy().length)} ${kind}, ${size(freesTogether(busy()))}`);
+    }
     return words.join(" · ");
   };
   const toolbar = () => (
@@ -193,7 +197,7 @@ function Row(props: { store: PageStore; item: Item; home?: string; chip?: boolea
           <>
             <Show when={props.chip}>
               <span class="t-chip" data-verdict={props.item.verdict.is}>
-                {VERDICT_CHIP[props.item.verdict.is]}
+                {props.item.written_recently ? "Written recently" : VERDICT_CHIP[props.item.verdict.is]}
               </span>
             </Show>
             <span class="t-size">{size(props.item.private)}</span>

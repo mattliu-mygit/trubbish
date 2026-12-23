@@ -49,7 +49,7 @@ pub fn serve(state_home: PathBuf, home: PathBuf, config_home: PathBuf) -> Result
 /// The input naming a view, as the page's list names it.
 fn view_schema() -> Value {
     json!({"type": "string",
-           "enum": ["can_be_deleted", "check_first", "unused", "temporary", "in_use"]})
+           "enum": ["can_be_deleted", "check_first", "unused", "temporary", "written_recently", "in_use"]})
 }
 
 fn parse_view(input: &Value) -> std::result::Result<ItemView, String> {
@@ -224,8 +224,8 @@ pub fn served() -> Vec<Tool> {
         Tool {
             name: "filter_view",
             description: "Switches the list on the user's page to a view: can_be_deleted, \
-                check_first, unused (either), temporary, or in_use (in use or kept). The \
-                user's checked items stay checked.",
+                check_first, unused (either), temporary, written_recently (held back only by a \
+                recent write), or in_use (in use or kept). The user's checked items stay checked.",
             input_schema: json!({"type": "object", "properties": {"view": view_schema()},
                 "required": ["view"], "additionalProperties": false}),
             run: filter_view,

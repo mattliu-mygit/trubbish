@@ -308,7 +308,7 @@ export function createPageStore(link: HostLink) {
       setState((s) => {
         s.current = id;
         if (item) {
-          if (!VIEWS.find((view) => view.value === s.itemView)?.shows(item)) s.itemView = item.verdict.is === "kept" ? "in_use" : item.verdict.is;
+          if (!VIEWS.find((view) => view.value === s.itemView)?.shows(item)) s.itemView = item.written_recently ? "written_recently" : item.verdict.is === "kept" ? "in_use" : item.verdict.is;
           return;
         }
         for (let at = id.indexOf("/", 1); at > 0; at = id.indexOf("/", at + 1)) s.open[id.slice(0, at)] = true;
