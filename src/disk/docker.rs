@@ -8,7 +8,10 @@
 //! use, as the CLI does (`DOCKER_CONTEXT`, `DOCKER_HOST`, then the current context in
 //! `~/.docker`), reading files rather than running `docker context`, and sends `GET /_ping` to it:
 //! a socket nothing listens on refuses at once, which means Docker isn't running. Only when the
-//! daemon answers does Trubbish run `docker`, with `DOCKER_HOST` set to that endpoint.
+//! daemon answers does Trubbish run `docker`, with `DOCKER_HOST` set to that endpoint. It finds
+//! the program on PATH, else where Docker's installers put it, since an app started from the Dock
+//! often has only `/usr/bin:/bin`; a daemon that answers with no program to ask is an error, so
+//! the containers check counts what a container could use as in use.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -56,20 +59,38 @@ impl Env {
     }
 }
 
-/// None when `docker` isn't on PATH or its daemon doesn't run.
+/// Where Docker's installers put the `docker` program, for a Prompting Time started from the Dock,
+/// whose PATH is often only `/usr/bin:/bin`; `~/.orbstack/bin/docker` too, under the home folder.
+const KNOWN_PROGRAMS: &[&str] = &[
+    "/usr/local/bin/docker",
+    "/opt/homebrew/bin/docker",
+    "/Applications/Docker.app/Contents/Resources/bin/docker",
+];
+
+/// None when Docker's daemon doesn't run. The daemon is asked first, so a `docker` program
+/// missing from PATH can't make a running Docker look stopped.
 pub fn read(home: &Path) -> Result<Option<Docker>> {
-    let Some(program) = on_path("docker") else {
-        return Ok(None);
-    };
-    read_with(&program, &Env::of_process(home))
+    let mut known: Vec<PathBuf> = vec![home.join(".orbstack/bin/docker")];
+    known.extend(KNOWN_PROGRAMS.iter().map(PathBuf::from));
+    let program = program(std::env::var_os("PATH").as_deref(), &known);
+    read_with(program.as_deref(), &Env::of_process(home))
 }
 
-/// `read` with the `docker` program at `program` and the environment `env`.
-fn read_with(program: &Path, env: &Env) -> Result<Option<Docker>> {
+/// `read` with the `docker` program at `program`, None when there is none, and the environment
+/// `env`. A daemon that answers when there is no program is an error, so the containers check
+/// counts every folder a container could use as in use.
+fn read_with(program: Option<&Path>, env: &Env) -> Result<Option<Docker>> {
     let host = endpoint(env)?;
     if !answers(&host) {
         return Ok(None);
     }
+    let Some(program) = program else {
+        return Err(format!(
+            "Docker answers at {host}, but Trubbish can't find the docker program on PATH or in \
+             ~/.orbstack/bin, {}",
+            KNOWN_PROGRAMS.join(", ")
+        ));
+    };
     let docker = |args: &[&str]| {
         let mut docker = Command::new(program);
         docker
@@ -178,10 +199,13 @@ fn answers(host: &str) -> bool {
     }
 }
 
-fn on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|folder| folder.join(program))
+/// The `docker` program: the first on `path` (PATH's value), else the first of `known` there is.
+fn program(path: Option<&std::ffi::OsStr>, known: &[PathBuf]) -> Option<PathBuf> {
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map(|folder| folder.join("docker"))
+        .chain(known.iter().cloned())
         .find(|candidate| candidate.is_file())
 }
 
@@ -415,21 +439,18 @@ mod tests {
         assert!(socket.exists(), "the socket file outlives its listener");
         let config = docker_config(folder.path(), &socket);
         let (program, calls) = fake_docker(folder.path());
-        assert_eq!(read_with(&program, &env(&config)).unwrap(), None);
+        assert_eq!(read_with(Some(&program), &env(&config)).unwrap(), None);
         assert!(!calls.exists(), "docker ran");
 
         fs::remove_file(&socket).unwrap();
-        assert_eq!(read_with(&program, &env(&config)).unwrap(), None);
+        assert_eq!(read_with(Some(&program), &env(&config)).unwrap(), None);
         assert!(!calls.exists(), "docker ran");
     }
 
-    /// A daemon that answers its ping is asked, at the endpoint that answered.
-    #[test]
-    fn a_running_daemon_is_asked_at_the_endpoint_that_answered() {
-        let folder = short_folder();
-        let socket = folder.path().join("d.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let daemon = std::thread::spawn(move || {
+    /// A daemon at `socket` that answers one ping, and returns the request it got.
+    fn answering(socket: &Path) -> std::thread::JoinHandle<String> {
+        let listener = UnixListener::bind(socket).unwrap();
+        std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 64];
             let _ = stream.read(&mut request);
@@ -437,10 +458,18 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
                 .unwrap();
             String::from_utf8_lossy(&request).into_owned()
-        });
+        })
+    }
+
+    /// A daemon that answers its ping is asked, at the endpoint that answered.
+    #[test]
+    fn a_running_daemon_is_asked_at_the_endpoint_that_answered() {
+        let folder = short_folder();
+        let socket = folder.path().join("d.sock");
+        let daemon = answering(&socket);
         let config = docker_config(folder.path(), &socket);
         let (program, calls) = fake_docker(folder.path());
-        let docker = read_with(&program, &env(&config)).unwrap();
+        let docker = read_with(Some(&program), &env(&config)).unwrap();
         assert_eq!(docker, Some(Docker::default()));
         assert!(daemon.join().unwrap().starts_with("GET /_ping"));
         let host = format!("unix://{}", socket.display());
@@ -448,6 +477,43 @@ mod tests {
             fs::read_to_string(&calls).unwrap(),
             format!("system {host}\nps {host}\n")
         );
+    }
+
+    /// A Docker that runs while no `docker` program is on an empty PATH or in the known places
+    /// is an error, which the containers check counts as in use, not as Docker not running.
+    #[test]
+    fn a_running_daemon_without_a_program_to_ask_is_an_error() {
+        let folder = short_folder();
+        let socket = folder.path().join("d.sock");
+        let daemon = answering(&socket);
+        let config = docker_config(folder.path(), &socket);
+        let missing = [folder.path().join("nowhere/docker")];
+        let program = program(Some(std::ffi::OsStr::new("")), &missing);
+        assert_eq!(program, None);
+        let error = read_with(program.as_deref(), &env(&config)).unwrap_err();
+        assert!(error.contains("can't find the docker program"), "{error}");
+        assert!(daemon.join().unwrap().starts_with("GET /_ping"));
+    }
+
+    /// PATH first, then the known places, in order.
+    #[test]
+    fn the_program_is_found_on_path_then_in_the_known_places() {
+        let folder = tempfile::tempdir().unwrap();
+        let (on_path, known) = (folder.path().join("bin"), folder.path().join("orbstack"));
+        for place in [&on_path, &known] {
+            fs::create_dir_all(place).unwrap();
+            fake_docker(place);
+        }
+        let known = [folder.path().join("absent/docker"), known.join("docker")];
+        assert_eq!(
+            program(Some(on_path.as_os_str()), &known),
+            Some(on_path.join("docker"))
+        );
+        assert_eq!(
+            program(Some(std::ffi::OsStr::new("/usr/bin:/bin")), &known),
+            Some(known[1].clone())
+        );
+        assert_eq!(program(None, &known), Some(known[1].clone()));
     }
 
     #[test]
