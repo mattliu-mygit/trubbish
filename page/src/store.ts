@@ -1,4 +1,4 @@
-import { createSignal, createStore } from "solid-js";
+import { createSignal, createStore, flush } from "solid-js";
 import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { ChatReply } from "solid-ditto/chat";
 import type { ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemView, ScanProgress, ScanProgressResponse, ViewResponse } from "./api.gen";
@@ -332,8 +332,9 @@ export function createPageStore(link: HostLink) {
     dismissClean: () => act("Dismissing…", () => host.call("clean-dismiss").then(readCleaning)),
     /**
      * Add to selection on the agent's proposal: checks each of `ids` the newest scan offers for
-     * cleaning, keeping what was checked, highlights their rows for a moment, and shows a view
-     * that has them all when the one shown doesn't. Returns how many it checked.
+     * cleaning, keeping what was checked, highlights their rows for a moment, shows a view that
+     * has them all when the one shown doesn't, and scrolls the first of them into view. Returns how
+     * many it checked.
      */
     addToSelection: (ids: string[]) => {
       const offeredNow = (state.view?.scan?.items ?? []).filter((item) => offered(item) && ids.includes(item.id));
@@ -355,6 +356,12 @@ export function createPageStore(link: HostLink) {
           }),
         HIGHLIGHT_MS,
       );
+      // Draw the view and the checks now, so the rows are there to scroll to; the list is the
+      // largest first, so the first one checked is the highest.
+      flush();
+      const checked = new Set(offeredNow.map((item) => item.id));
+      const row = [...document.querySelectorAll(".t-items [data-key]")].find((element) => checked.has(element.getAttribute("data-key") ?? ""));
+      row?.scrollIntoView({ block: "center", behavior: "smooth" });
       return offeredNow.length;
     },
     /** The chat's actions, which AgentChat calls; each prints the chat, which the page shows. */
@@ -368,6 +375,8 @@ export function createPageStore(link: HostLink) {
       queueRemove: (id: string) => chatAct("chat-queue-remove", ["--queue", id]),
       queueResume: () => chatAct("chat-queue-resume"),
     },
+    /** Reads the newest scan again, as Try again does after a read failed. */
+    reload: () => read(),
     /** Asks the running Trubbish to scan now; the new scan shows once its file is written. */
     scanNow: () => act("Asking Trubbish to scan…", () => host.call("scan-now")),
     /** Asks Prompting Time to start Trubbish, which scans as it starts. */

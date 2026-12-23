@@ -1,8 +1,8 @@
 import { createSignal, For, Show } from "solid-js";
 import { Button, ListRow, Select, SelectableList, TextField } from "solid-ditto";
 import type { Item, Verdict } from "./api.gen";
-import { CleaningRow } from "./Cleaning";
 import { shortTime, signedSize, size } from "./format";
+import { fromHome, middleTruncate } from "./paths";
 import { gone, MAX_CLEAN, type PageStore, type View } from "./store";
 
 /** The views: filters over the one list of items, so an item can be in several. Written recently
@@ -62,56 +62,103 @@ export function changeWords(item: Item): string | null {
 /** Whether the page offers the item for cleaning: nothing uses it and it isn't kept. */
 export const offered = (item: Item) => item.verdict.is === "can_be_deleted" || item.verdict.is === "check_first";
 
-/** The items Trubbish recognized, in one view at a time, each with its verdict and why. What the
+/** The view's sentence when it shows nothing, such as "Nothing can be deleted right now."; a view
+ * not named says `EMPTY_ELSE`. */
+const EMPTY: Partial<Record<View, string>> = {
+  can_be_deleted: "Nothing can be deleted right now.",
+  check_first: "Nothing to check first right now.",
+  unused: "Nothing unused right now.",
+  temporary: "No temporary item is free to clean right now.",
+  written_recently: "Nothing is held back only by a recent write.",
+  in_use: "Nothing is in use or kept.",
+};
+const EMPTY_ELSE = "Nothing here right now.";
+
+/** The views that mix verdicts, whose rows each say theirs. */
+const MIXED: View[] = ["unused", "temporary"];
+
+/** A verdict as a row's chip says it. */
+const VERDICT_CHIP: Record<Verdict["is"], string> = { can_be_deleted: "Can be deleted", check_first: "Check first", in_use: "In use", kept: "Kept" };
+
+/** The items Trubbish recognized, in one view at a time, each with its size and why. What the
  * view offers for cleaning has a checkbox; checked rows stay checked in every view, and the header
  * counts those the view leaves out. What's in use or kept follows, with no checkbox. A row opens to
  * each check's result and Keep or Stop keeping. Clean asks Prompting Time to confirm the checked
- * items; while they go, the clean's row leads the list, and each item's row leaves once it's gone. */
-export function Items(props: { store: PageStore; items: Item[] }) {
+ * items; while they go, the summary shows the clean, and each item's row leaves once it's gone.
+ * Paths show from `home`, the home folder. */
+export function Items(props: { store: PageStore; items: Item[]; home?: string }) {
   const view = () => VIEWS.find((view) => view.value === props.store.state.itemView) ?? VIEWS[0];
   const cleaning = () => props.store.state.cleaning;
   const running = () => cleaning() !== null && cleaning()!.finished_at === null;
-  const shown = () => props.items.filter((item) => view().shows(item) && !gone(cleaning(), item.id));
+  const here = (item: Item) => !gone(cleaning(), item.id);
+  const shown = () => props.items.filter((item) => view().shows(item) && here(item));
+  const offers = () => shown().filter(offered);
   const busy = () => shown().filter((item) => !offered(item));
-  const options = () => VIEWS.map((view) => ({ value: view.value, label: `${view.label} · ${props.items.filter(view.shows).length}` }));
+  const options = () => VIEWS.map((view) => ({ value: view.value, label: `${view.label} · ${props.items.filter((item) => view.shows(item) && here(item)).length}` }));
   const chosen = () => props.items.filter((item) => props.store.selected().has(item.id));
   const count = () => props.store.selected().size;
+  const empty = () => EMPTY[view().value] ?? EMPTY_ELSE;
+  const things = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
+  /** Such as "2 items · frees 170 GiB · 1 in use or kept, 2.0 GiB": "frees" only for what the view
+   * offers, since what's in use or kept won't be freed. */
+  const status = () => {
+    if (shown().length === 0) {
+      const held = props.items.filter((item) => !offered(item) && here(item));
+      return view().value === "in_use" || held.length === 0 ? empty() : `${empty()} ${size(freesTogether(held))} is in use or kept; In use or kept says why.`;
+    }
+    const words: string[] = [];
+    if (offers().length > 0) words.push(`${things(offers().length)} · frees ${size(freesTogether(offers()))}`);
+    if (busy().length > 0) words.push(`${offers().length > 0 ? busy().length : things(busy().length)} in use or kept, ${size(freesTogether(busy()))}`);
+    return words.join(" · ");
+  };
+  const toolbar = () => (
+    <>
+      <Select label="Show" value={view().value} options={options()} onChange={(event) => props.store.setItemView(event.currentTarget.value as View)} />
+      <Show when={count() > MAX_CLEAN}>
+        <span class="t-quiet">Select at most {MAX_CLEAN} items to clean at once.</span>
+      </Show>
+    </>
+  );
   return (
     <section class="t-items" aria-label="Items">
-      <Show when={cleaning()}>{(cleaning) => <CleaningRow store={props.store} cleaning={cleaning()} />}</Show>
       <p class="t-quiet" role="status">
-        {shown().length === 0 ? `No item is ${view().label.toLowerCase()}.` : `${shown().length} ${shown().length === 1 ? "item" : "items"} · frees ${size(freesTogether(shown()))}`}
+        {status()}
       </p>
       <Show when={shown().some((item) => item.id.startsWith("docker:"))}>
         <p class="t-quiet">
           Docker's items live in Docker's own disk image (OrbStack's or Docker Desktop's on a Mac): removing one frees space inside the image, and macOS gets it back only when the image shrinks.
         </p>
       </Show>
-      <SelectableList
-        label="Items to clean"
-        items={shown().filter(offered)}
-        itemId={(item) => item.id}
-        rowLabel={(item) => item.name}
-        selected={props.store.selected()}
-        onSelectedChange={props.store.setSelected}
-        total={`frees ${size(freesTogether(chosen()))}`}
-        actionLabel={running() ? "Cleaning…" : `Clean ${count()} ${count() === 1 ? "item" : "items"}`}
-        actionDisabled={running() || count() > MAX_CLEAN || props.store.state.action?.state === "running"}
-        // In the list's order, largest first.
-        onAction={() => props.store.clean(props.items.filter((item) => props.store.selected().has(item.id)).map((item) => item.id))}
-        current={props.store.state.current ?? undefined}
-        empty={`Nothing ${view().label.toLowerCase()} can be cleaned.`}
-        toolbar={
-          <>
-            <Select label="Show" value={view().value} options={options()} onChange={(event) => props.store.setItemView(event.currentTarget.value as View)} />
-            <Show when={count() > MAX_CLEAN}>
-              <span class="t-quiet">Select at most {MAX_CLEAN} items to clean at once.</span>
+      <Show
+        when={offers().length > 0}
+        fallback={
+          <div class="t-items-toolbar">
+            {toolbar()}
+            <Show when={count() > 0}>
+              <span class="t-quiet">{things(count())} selected in other views</span>
             </Show>
-          </>
+          </div>
         }
       >
-        {(item) => <Row store={props.store} item={item} />}
-      </SelectableList>
+        <SelectableList
+          label="Items to clean"
+          items={offers()}
+          itemId={(item) => item.id}
+          rowLabel={(item) => item.name}
+          selected={props.store.selected()}
+          onSelectedChange={props.store.setSelected}
+          total={`frees ${size(freesTogether(chosen()))}`}
+          actionLabel={running() ? "Cleaning…" : `Clean ${things(count())}`}
+          actionDisabled={running() || count() > MAX_CLEAN || props.store.state.action?.state === "running"}
+          // In the list's order, largest first.
+          onAction={() => props.store.clean(props.items.filter((item) => props.store.selected().has(item.id)).map((item) => item.id))}
+          current={props.store.state.current ?? undefined}
+          empty={empty()}
+          toolbar={toolbar()}
+        >
+          {(item) => <Row store={props.store} item={item} home={props.home} chip={MIXED.includes(view().value)} />}
+        </SelectableList>
+      </Show>
       <Show when={busy().length > 0}>
         <section class="t-busy" aria-label="In use or kept">
           <h2>In use or kept · not offered for cleaning</h2>
@@ -119,7 +166,7 @@ export function Items(props: { store: PageStore; items: Item[] }) {
             <For each={busy()} keyed={(item: Item) => item.id}>
               {(item) => (
                 <li class="t-row" data-key={item().id} aria-current={props.store.state.current === item().id ? "true" : undefined}>
-                  <Row store={props.store} item={item()} />
+                  <Row store={props.store} item={item()} home={props.home} />
                 </li>
               )}
             </For>
@@ -130,15 +177,29 @@ export function Items(props: { store: PageStore; items: Item[] }) {
   );
 }
 
-function Row(props: { store: PageStore; item: Item }) {
+/** An item's row: its path from `home`, cut in the middle so its last folders show, the whole
+ * path on hover; its size; and its kind and why. A row offered for cleaning says why it can go,
+ * with its verdict as a `chip` in a view that mixes verdicts; one in use or kept says why not. */
+function Row(props: { store: PageStore; item: Item; home?: string; chip?: boolean }) {
   const open = () => props.store.state.openItem === props.item.id;
   const [why, setWhy] = createSignal("");
+  const reason = () => (offered(props.item) ? props.item.why : verdictWords(props.item));
   return (
-    <div class="t-item" data-suggested={props.store.state.highlighted.includes(props.item.id) ? "" : undefined}>
+    <div class="t-item" title={props.item.name} data-suggested={props.store.state.highlighted.includes(props.item.id) ? "" : undefined}>
       <ListRow
         icon={<span class="t-file" />}
-        title={props.item.name}
-        meta={[props.item.label, `frees ${size(props.item.private)}`, changeWords(props.item), verdictWords(props.item)].filter(Boolean).join(" · ")}
+        title={middleTruncate(fromHome(props.item.name, props.home))}
+        trailing={
+          <>
+            <Show when={props.chip}>
+              <span class="t-chip" data-verdict={props.item.verdict.is}>
+                {VERDICT_CHIP[props.item.verdict.is]}
+              </span>
+            </Show>
+            <span class="t-size">{size(props.item.private)}</span>
+          </>
+        }
+        meta={[props.item.label, changeWords(props.item), reason()].filter(Boolean).join(" · ")}
         aria-expanded={open() ? "true" : "false"}
         onClick={() => props.store.openItem(open() ? null : props.item.id)}
       />
@@ -163,7 +224,7 @@ function Row(props: { store: PageStore; item: Item }) {
                   if (why().trim()) props.store.keep(props.item.id, why().trim());
                 }}
               >
-                <TextField label="Why keep it" value={why()} onInput={(event) => setWhy(event.currentTarget.value)} />
+                <TextField label="Why keep it" placeholder="such as: another session works here" value={why()} onInput={(event) => setWhy(event.currentTarget.value)} />
                 <Button type="submit" disabled={!why().trim()}>
                   Keep
                 </Button>

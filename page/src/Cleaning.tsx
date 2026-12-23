@@ -1,6 +1,8 @@
+import { For, Show } from "solid-js";
 import { BulkProgress } from "solid-ditto";
 import type { Cleaning, CleaningItem } from "./api.gen";
 import { size } from "./format";
+import { fromHome, middleTruncate } from "./paths";
 import type { PageStore } from "./store";
 
 /** The item the remover is on, if any. */
@@ -35,26 +37,47 @@ export function removedWords(cleaning: Cleaning): string {
   return words.join(" · ");
 }
 
-/** What became of each item, failures as words: such as "2 deleted · skipped …/target: cargo
- * (process 41) works in its project · 1 not cleaned, still selected". */
-export function outcomeWords(cleaning: Cleaning): string {
-  const count = (state: CleaningItem["state"]) => cleaning.items.filter((item) => item.state === state).length;
-  const words: string[] = [];
-  if (count("deleted") > 0) words.push(`${count("deleted")} deleted`);
-  if (count("trashed") > 0) words.push(`${count("trashed")} moved to the Trash`);
-  if (count("held") > 0) words.push(`${count("held")} held by Prompting Time`);
-  for (const item of cleaning.items) {
-    if (item.state === "skipped") words.push(`skipped ${item.name}: ${item.says ?? "it changed"}`);
-    if (item.state === "failed") words.push(`failed ${item.name}: ${item.says ?? "no reason given"}`);
-  }
-  if (count("waiting") > 0) words.push(`${count("waiting")} not cleaned, still selected`);
-  if (cleaning.problem) words.push(cleaning.problem);
-  return words.join(" · ");
+/** A failure's or a skip's reason in a few words, its command's path cut to its name, such as
+ * "cargo failed (exit 101)" for "/opt/rustup/bin/cargo failed (exit status: 101): error: …"; the
+ * first line, at most 120 characters, of anything else. */
+export function shortReason(says: string): string {
+  const line = says.split("\n")[0];
+  const command = /^(?:\S*\/)?(\S+) failed \(exit status: (\d+)\)/.exec(line);
+  if (command) return `${command[1]} failed (exit ${command[2]})`;
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }
 
-/** The clean under way: the item it's on with its real progress and Stop, then the summary,
- * which stays until dismissed. */
-export function CleaningRow(props: { store: PageStore; cleaning: Cleaning }) {
+/** What became of the items: the counts first, such as "15 deleted · 4 failed · 1 not cleaned,
+ * still selected", then each item that failed or was skipped, with its reason in a few words and
+ * the whole of it, such as a command's stderr, when there is more. */
+export function outcome(cleaning: Cleaning): { counts: string; problems: { id: string; name: string; words: string; whole: string | null }[] } {
+  const count = (state: CleaningItem["state"]) => cleaning.items.filter((item) => item.state === state).length;
+  const counts = (
+    [
+      ["deleted", "deleted"],
+      ["trashed", "moved to the Trash"],
+      ["held", "held by Prompting Time"],
+      ["failed", "failed"],
+      ["skipped", "skipped"],
+      ["waiting", "not cleaned, still selected"],
+    ] as const
+  )
+    .filter(([state]) => count(state) > 0)
+    .map(([state, words]) => `${count(state)} ${words}`);
+  const problems = cleaning.items
+    .filter((item) => item.state === "failed" || item.state === "skipped")
+    .map((item) => {
+      const says = item.says ?? (item.state === "skipped" ? "it changed" : "no reason given");
+      const words = shortReason(says);
+      return { id: item.id, name: item.name, words: `${item.state === "skipped" ? "skipped" : "failed"}: ${words}`, whole: says.trim() === words ? null : says };
+    });
+  return { counts: [...counts, cleaning.problem].filter(Boolean).join(" · "), problems };
+}
+
+/** The clean under way: the item it's on, from the home folder `home`, with its real progress and
+ * Stop, then the summary, which stays until dismissed. */
+export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?: string }) {
+  const shown = (name: string) => middleTruncate(fromHome(name, props.home), 50);
   const current = () => working(props.cleaning);
   const ended = () => props.cleaning.items.filter((item) => item.state !== "waiting" && item.state !== "working").length;
   const removed = () => props.cleaning.items.filter((item) => item.state === "deleted" || item.state === "trashed" || item.state === "held").reduce((sum, item) => sum + item.private, 0);
@@ -64,7 +87,7 @@ export function CleaningRow(props: { store: PageStore; cleaning: Cleaning }) {
     <BulkProgress
       class="t-cleaning"
       title={finished() ? "Cleaned" : `Cleaning ${Math.min(ended() + 1, props.cleaning.items.length)} of ${props.cleaning.items.length} · ${size(removed())} of ${size(all())} done`}
-      item={current()?.name}
+      item={current() && shown(current()!.name)}
       value={current()?.total ? (current()?.done ?? undefined) : undefined}
       max={current()?.total ?? undefined}
       detail={current() && (current()!.total ? `${current()!.step} · ${busyWords(current()!).replace("Cleaning ", "")}` : (current()!.step ?? undefined))}
@@ -74,7 +97,26 @@ export function CleaningRow(props: { store: PageStore; cleaning: Cleaning }) {
         finished() ? (
           <span class="t-clean-summary">
             <strong>{removedWords(props.cleaning)}</strong>
-            <span>{outcomeWords(props.cleaning)}</span>
+            <span>{outcome(props.cleaning).counts}</span>
+            <Show when={outcome(props.cleaning).problems.length > 0}>
+              <ul class="t-clean-problems" aria-label="Not cleaned">
+                <For each={outcome(props.cleaning).problems}>
+                  {(problem) => (
+                    <li title={problem.name}>
+                      {shown(problem.name)} — {problem.words}
+                      <Show when={problem.whole}>
+                        {(whole) => (
+                          <details>
+                            <summary>Details</summary>
+                            <pre>{whole()}</pre>
+                          </details>
+                        )}
+                      </Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
           </span>
         ) : undefined
       }

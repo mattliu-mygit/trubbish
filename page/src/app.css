@@ -135,10 +135,28 @@ ol {
   border-radius: var(--s-radius-md);
 }
 
-@media (max-width: 40rem) {
+/* Stacked when the page column is narrow, so the words don't wrap beside the chart. */
+.t-summary {
+  container-type: inline-size;
+}
+
+@container (max-width: 52rem) {
   .t-verdict {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.t-verdict-words {
+  display: grid;
+  gap: var(--s-space-4);
+}
+
+/* Try again beside why the read failed. */
+.t-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-space-8);
 }
 
 .t-big {
@@ -221,6 +239,70 @@ ol {
   gap: var(--s-space-8);
 }
 
+/* Each row's kind and why, readable in light mode too (4.5:1 or more). */
+.t-items .pt-list-row-meta,
+.t-sizes .pt-list-row-meta {
+  color: var(--s-text-secondary);
+}
+
+/* An item's size at the end of its title line, the sizes lined up. */
+.t-size {
+  min-inline-size: 5.5em;
+  color: var(--s-text);
+  font-size: var(--s-size-sm);
+  font-weight: var(--s-weight-medium);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+/* A row's verdict in a view that mixes them: words after a dot of the map's color. */
+.t-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-space-4);
+  color: var(--s-text-secondary);
+  font-size: var(--s-size-xs);
+  white-space: nowrap;
+}
+
+.t-chip::before {
+  content: "";
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 50%;
+  background: var(--dt-fill-neutral);
+}
+
+.t-chip[data-verdict="can_be_deleted"]::before {
+  background: var(--s-error);
+}
+
+.t-chip[data-verdict="check_first"]::before {
+  background: var(--s-warning);
+}
+
+/* The Show filter alone, in a view that offers nothing to clean. */
+.t-items-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-space-12);
+}
+
+.t-items-toolbar .pt-field {
+  display: flex;
+  align-items: center;
+  gap: var(--s-space-8);
+}
+
+/* "5 selected · frees 156 GiB" takes what room is left and wraps in it, so Clean stays at the end
+   of the header's line. */
+.t-items .pt-selectable-summary {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  text-align: end;
+}
+
 /* The items' header: the Show filter and, past 64 checked, why Clean is off. */
 .t-items .pt-selectable-toolbar {
   flex-wrap: wrap;
@@ -234,10 +316,32 @@ ol {
   gap: var(--s-space-8);
 }
 
-/* A finished clean's summary: what it removed, then what became of each item. */
+/* A finished clean's summary: what it removed, then what became of each item, each failure on
+   its own line with the whole of it behind Details. */
 .t-clean-summary {
   display: grid;
   gap: var(--s-space-4);
+}
+
+.t-clean-problems li {
+  overflow-wrap: anywhere;
+}
+
+.t-clean-problems summary {
+  cursor: pointer;
+  color: var(--s-text-secondary);
+}
+
+.t-clean-problems pre {
+  max-block-size: 12rem;
+  overflow: auto;
+  margin: var(--s-space-4) 0 0;
+  padding: var(--s-space-4) var(--s-space-8);
+  border: var(--s-border-thin) var(--s-border-style) var(--s-border-muted);
+  border-radius: var(--s-radius-md);
+  font-family: var(--s-font-mono);
+  font-size: var(--s-size-xs);
+  white-space: pre-wrap;
 }
 
 .t-busy {
@@ -277,11 +381,11 @@ ol {
   overflow-wrap: anywhere;
 }
 
-/* A row's checks and its Keep form, stepped in under the row. */
+/* A row's checks and its Keep form, under the row's title. */
 .t-detail {
   display: grid;
   gap: var(--s-space-8);
-  padding: var(--s-space-4) var(--s-space-8) var(--s-space-8) var(--s-space-24);
+  padding: var(--s-space-4) var(--s-space-8) var(--s-space-8) calc(2 * var(--s-space-8) + var(--s-control-icon-size));
 }
 
 .t-keep {
@@ -290,8 +394,8 @@ ol {
   gap: var(--s-space-8);
 }
 
-/* A scan under way: its map so far, its counts, and its log, folded away with a click while the
-   last scan shows under it. */
+/* A scan under way's details: its map so far, how it goes, and its log; open for the first scan,
+   behind Details while the last scan's map shows. */
 .t-scan-live {
   display: grid;
   gap: var(--s-space-8);
@@ -299,11 +403,7 @@ ol {
 
 .t-scan-live > summary {
   cursor: pointer;
-  margin-block-end: var(--s-space-8);
-}
-
-.t-scan-live > summary h2 {
-  display: inline;
+  color: var(--s-text-secondary);
 }
 
 .t-scan-live > * + * {
@@ -330,25 +430,6 @@ ol {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* The last scan while a new one runs: one line, opened with Show into its verdict, map, items,
-   and folders. */
-.t-last-scan {
-  display: grid;
-  gap: var(--s-space-16);
-}
-
-.t-last-scan-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-space-12);
-}
-
-.t-last-scan-line h2 {
-  font-size: var(--s-size-sm);
-  font-weight: var(--s-weight-semibold);
 }
 
 /* Folders macOS keeps from Trubbish: one line, with why and how to let it behind "Why?". */

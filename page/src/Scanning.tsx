@@ -37,14 +37,12 @@ export function liveTiles(tiles: ScanTile[]): PathTile[] {
 
 const STEP_WORDS: Record<ScanStep, string> = { walking: "walking", checking: "checking items", saving: "saving" };
 
-/** A running scan's counts, such as "1.2 million files · 310 GiB · 42,000 files/s · in
- * ~/repos/app · walking 1 min 12 s", the step's time going on from `elapsedMs`, the scan's. */
+/** How a running scan goes beyond what the line above the map counts, such as "42,000 files/s ·
+ * in ~/repos/app · walking 1 min 12 s", the step's time going on from `elapsedMs`, the scan's. */
 export function scanCounts(progress: ScanProgress, elapsedMs: number): string {
   const step = progress.steps.at(-1);
   const stepMs = Math.max(0, elapsedMs - (step?.after_seconds ?? 0) * 1000);
   return [
-    count(progress.files, "file"),
-    size(progress.bytes),
     progress.step === "walking" && progress.files_per_second > 0 && `${progress.files_per_second.toLocaleString("en-US")} files/s`,
     progress.current && `in ${progress.current}`,
     `${STEP_WORDS[progress.step]} ${formatElapsed(stepMs)}`,
@@ -53,15 +51,17 @@ export function scanCounts(progress: ScanProgress, elapsedMs: number): string {
     .join(" · ");
 }
 
-/** A log line's time of day, such as "10:42:07"; the text itself when it isn't a time. */
+/** A log line's local time of day, as the rest of the page writes times, such as "10:42:07 AM";
+ * the text itself when it isn't a time. */
 function timeOfDay(at: string): string {
   const date = new Date(at);
-  return Number.isNaN(date.getTime()) ? at : date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return Number.isNaN(date.getTime()) ? at : date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
 }
 
-/** A scan under way: the disk map so far, what it has counted, and the log of what it has seen,
- * newest first. While a scan from before is shown under it, it can be folded away. */
-export function Scanning(props: { store: PageStore; progress: ScanProgress }) {
+/** A scan under way's details: the disk map so far, how fast it goes, and the log of what it has
+ * seen, newest first. `open` at first for the first scan, which has nothing else to show; behind
+ * Details while the last scan's map and list show. */
+export function Scanning(props: { store: PageStore; progress: ScanProgress; open: boolean }) {
   // Trubbish writes its progress at most once a second, so the time goes on from when the page
   // read it.
   const [now, setNow] = createSignal(Date.now());
@@ -72,10 +72,8 @@ export function Scanning(props: { store: PageStore; progress: ScanProgress }) {
   const tiles = () => liveTiles(props.progress.tiles);
   const paths = () => pathsByName(tiles(), size);
   return (
-    <details class="t-scan-live" aria-label="Scan in progress" open>
-      <summary>
-        <h2>Scan in progress</h2>
-      </summary>
+    <details class="t-scan-live" aria-label="Scan in progress" open={props.open}>
+      <summary>Details: the map so far and what the scan has seen</summary>
       <section class="t-map" aria-label="Disk map so far" onMouseOver={showPath(paths)} onFocusIn={showPath(paths)}>
         <Show when={props.progress.tiles.length > 0} fallback={<p class="t-quiet">The map fills in as the scan finishes each folder.</p>}>
           <Treemap label="Disk map so far: area is the space each folder uses" tiles={tiles()} format={size} legend={[{ tone: "neutral", label: "Not labeled yet: verdicts come once the scan checks its items" }]} />
