@@ -134,7 +134,8 @@ fn scan_progress_says_what_a_running_scan_has_counted_so_far() {
         json!([
             file("~/a.bin", 2 * GIB, 2 * GIB),
             folder("~/sub"),
-            file("~/sub/b.bin", GIB, GIB),
+            folder("~/sub/deep"),
+            file("~/sub/deep/b.bin", GIB, GIB),
             file("~/sub/c.txt", MIB, MIB),
         ]),
     );
@@ -151,11 +152,44 @@ fn scan_progress_says_what_a_running_scan_has_counted_so_far() {
     let home = trubbish.home.display().to_string();
     assert_eq!(progress["step"], "walking");
     assert_eq!(progress["root"], home.as_str());
-    // The home folder and sub.
-    assert_eq!(progress["folders"], 2);
+    // The home folder, sub, and deep.
+    assert_eq!(progress["folders"], 3);
     assert_eq!(progress["bytes"], 3 * GIB + MIB);
     assert!(progress["started_at"].is_string());
     assert!(progress["elapsed_seconds"].is_u64());
+    assert_eq!(progress["steps"][0]["step"], "walking");
+    assert!(progress["files_per_second"].is_u64());
+    // The disk map so far: the folder in the home folder, and the folder in that.
+    assert_eq!(
+        progress["tiles"],
+        json!([{
+            "path": "~/sub", "rest": false, "private": GIB + MIB, "blocks": GIB + MIB, "files": 2,
+            "busy": false, "folded": 0,
+            "children": [{
+                "path": "~/sub/deep", "rest": false, "private": GIB, "blocks": GIB, "files": 1,
+                "busy": false, "folded": 0, "children": []
+            }]
+        }])
+    );
+    let log: Vec<&str> = progress["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        log[..3],
+        [
+            "Walking ~",
+            "~/sub/deep: 1.0 GiB, 1 file",
+            "~/sub: 1.0 GiB, 2 files"
+        ]
+    );
+    assert!(
+        log[3].starts_with("Walked ~: 3 files, 3.0 GiB in "),
+        "{log:?}"
+    );
+    assert!(progress["log"][0]["at"].is_string());
     assert!(trubbish.json(&["view"])["scanning_since"].is_string());
     assert!(
         trubbish.checked_status()["agent"]["words"]

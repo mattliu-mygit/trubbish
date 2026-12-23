@@ -12,7 +12,7 @@ use jiff::tz::TimeZone;
 use prompting_time_plugin::run_lock;
 use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, Status};
 
-use crate::page_types::Totals;
+use crate::page_types::{ScanStep, Totals};
 use crate::settings::Settings;
 use crate::{Result, disk, history, run, scan, scan_progress, settings, state};
 
@@ -66,6 +66,10 @@ fn status(state: &Path, home: &Path) -> Status {
         }
         if scanning {
             words.push(match scan_progress::read(state).ok().flatten() {
+                Some(progress) if progress.step == ScanStep::Checking => {
+                    "scanning… checking items".into()
+                }
+                Some(progress) if progress.step == ScanStep::Saving => "scanning… saving".into(),
                 Some(progress) if progress.bytes > 0 => {
                     format!("scanning… {} so far", gib(progress.bytes))
                 }

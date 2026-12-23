@@ -158,7 +158,7 @@ fn scan_once(state: &Path, home: &Path) {
     let result = settings::load(state).and_then(|settings| {
         let disk = disk::choose(home)?;
         let keep = keep::load(state, home, &keep::shared_file(home))?;
-        let mut progress = scan_progress::Progress::new(state);
+        let mut progress = scan_progress::Progress::new(state, home);
         let mut scan = scan::scan(
             disk.as_ref(),
             home,
@@ -167,8 +167,10 @@ fn scan_once(state: &Path, home: &Path) {
             &keep,
             &mut progress,
         );
+        progress.saving();
         history::compare(state, &mut scan);
         let path = scan::save(state, &scan)?;
+        progress.saved(scan.items.len());
         // The scan is saved; a history that can't be written is logged with its problems, and
         // the chart goes without this scan's point.
         if let Err(error) = history::record(state, &scan) {

@@ -20,10 +20,11 @@ export function rootWords(root: string): string {
 /** What a running scan does, such as "Scanning your home folder…", or with a scan already shown
  * "Scanning again: your home folder…". */
 export function scanTitle(progress: ScanProgress | null, again: boolean): string {
-  const doing = progress === null ? null : progress.step === "checking" ? "checking what uses each item" : progress.root && rootWords(progress.root);
+  const doing = progress === null ? null : progress.step === "checking" ? "checking what uses each item" : progress.step === "saving" ? "saving" : progress.root && rootWords(progress.root);
   if (again) return doing ? `Scanning again: ${doing}…` : "Scanning again…";
   if (!doing) return "Scanning…";
-  return progress?.step === "checking" ? "Checking what uses each item…" : `Scanning ${doing}…`;
+  if (progress?.step === "checking") return "Checking what uses each item…";
+  return progress?.step === "saving" ? "Saving the scan…" : `Scanning ${doing}…`;
 }
 
 /** What a running scan has counted, such as "1.2 million files, 310 GiB so far · 48 s". */

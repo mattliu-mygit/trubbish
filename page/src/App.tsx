@@ -3,11 +3,12 @@ import { Chat } from "./Chat";
 import { DiskMap } from "./DiskMap";
 import { Held } from "./Held";
 import { Items } from "./Items";
+import { Scanning } from "./Scanning";
 import { Sizes } from "./Sizes";
 import type { PageStore } from "./store";
 import { Summary } from "./Summary";
 
-/** Trubbish's page: the summary, the disk map, the items Trubbish recognized by view, what Prompting
+/** Trubbish's page: the summary, a scan under way (its map so far and its log), the disk map, the items Trubbish recognized by view, what Prompting
  * Time holds on its cloud instance, then what uses the disk folder by folder; and beside them the chat with Trubbish's agent. */
 export function App(props: { store: PageStore }) {
   let page: HTMLElement | undefined;
@@ -37,6 +38,7 @@ export function App(props: { store: PageStore }) {
           {(view) => (
             <>
               <Summary store={props.store} view={view()} />
+              <Show when={view().scanning_since !== null && props.store.state.scanProgress}>{(progress) => <Scanning store={props.store} progress={progress()} />}</Show>
               <Show when={view().scan}>
                 {(scan) => (
                   <>

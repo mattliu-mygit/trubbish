@@ -123,15 +123,8 @@ pub fn scan(
         problems.push(error.clone());
     }
     problems.extend(keep.problems.iter().cloned());
-    let items = items(
-        &trees,
-        home,
-        &markers,
-        settings.smallest,
-        &machine,
-        keep,
-        &unoffered,
-    );
+    let candidates = candidates(&trees, home, &markers, settings.smallest, &machine);
+    let items = items(&candidates, &machine, keep, &unoffered, progress);
     println!(
         "{} walked in {:.1} s; read the processes and Docker and checked {} items in {:.1} s",
         Timestamp::now(),
@@ -166,17 +159,14 @@ struct Candidate {
     target: Target,
 }
 
-/// The items in `trees` and Docker at or above `smallest`, and every checkout, checked and judged,
-/// largest first.
-fn items(
+/// The items to check in `trees` and Docker: those at or above `smallest`, and every checkout.
+fn candidates(
     trees: &[Node],
     home: &Path,
     markers: &HashMap<PathBuf, Markers>,
     smallest: u64,
     machine: &Machine,
-    keep: &Keep,
-    unoffered: &[(PathBuf, Unoffered)],
-) -> Vec<Item> {
+) -> Vec<Candidate> {
     let mut candidates: Vec<Candidate> = kinds::recognize(trees, home, markers)
         .into_iter()
         .map(|found| Candidate {
@@ -201,22 +191,34 @@ fn items(
         candidate.kind.is_checkout() || candidate.private.max(candidate.blocks) >= smallest
     });
 
+    candidates
+}
+
+/// `candidates` checked and judged, largest first, each counted in `progress` as it's done.
+fn items(
+    candidates: &[Candidate],
+    machine: &Machine,
+    keep: &Keep,
+    unoffered: &[(PathBuf, Unoffered)],
+    progress: &mut Progress,
+) -> Vec<Item> {
+    progress.checks_items(candidates.len());
     // Each item's checks on one of a few threads; git in a large checkout takes a while.
     let next = AtomicUsize::new(0);
-    let done = Mutex::new(Vec::with_capacity(candidates.len()));
+    let done = Mutex::new((Vec::with_capacity(candidates.len()), progress));
     std::thread::scope(|scope| {
         for _ in 0..CHECKERS.min(candidates.len()) {
             scope.spawn(|| {
                 while let Some(candidate) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let item = check(candidate, machine, keep, unoffered);
-                    done.lock()
-                        .expect("no checker panics holding the lock")
-                        .push(item);
+                    let mut done = done.lock().expect("no checker panics holding the lock");
+                    done.1.checked(&item);
+                    done.0.push(item);
                 }
             });
         }
     });
-    let mut items = done
+    let (mut items, _) = done
         .into_inner()
         .expect("no checker panicked holding the lock");
     items.sort_by(|a, b| {
@@ -425,7 +427,10 @@ fn tree(
     let mut tree = None;
     let depth = |path: &Path| path.components().count() - root.components().count();
     disk.walk(root, &mut |entry| match entry.kind {
-        EntryKind::Unreadable => open_at(&mut open, &entry.path).sizes.unreadable = true,
+        EntryKind::Unreadable => {
+            progress.unreadable(&entry.path);
+            open_at(&mut open, &entry.path).sizes.unreadable = true;
+        }
         EntryKind::TooDeep => {
             open_at(&mut open, &entry.path).sizes.too_deep = true;
             unoffered.push((entry.path, Unoffered::TooDeep));
@@ -444,7 +449,7 @@ fn tree(
             if entry.nlink > 1 && !linked.insert((entry.dev, entry.ino)) {
                 return;
             }
-            progress.file(entry.blocks);
+            progress.file(&entry.path, entry.private, entry.blocks);
             folder.sizes.add(&entry);
             folder.sizes.files += 1;
             if entry.private.max(entry.blocks) >= smallest && depth(&entry.path) <= LISTED_DEPTH {
@@ -467,8 +472,21 @@ fn tree(
                 mut children,
                 markers: own,
             } = open.remove(&entry.path).unwrap_or_default();
-            progress.folder(entry.blocks);
             sizes.add(&entry);
+            progress.folder(
+                &entry.path,
+                depth(&entry.path),
+                scan_progress::Counted {
+                    private: entry.private,
+                    blocks: entry.blocks,
+                    files: 0,
+                },
+                scan_progress::Counted {
+                    private: sizes.private,
+                    blocks: sizes.blocks,
+                    files: sizes.files,
+                },
+            );
             sizes.short |= sizes.too_deep && !sizes.walked;
             let is_root = entry.path == root;
             // A checkout is listed whatever its size, and every folder holding one, so it is an
@@ -649,7 +667,7 @@ mod tests {
             roots,
             &settings,
             &Keep::default(),
-            &mut Progress::unwritten(),
+            &mut Progress::unwritten(Path::new("/home")),
         )
     }
 

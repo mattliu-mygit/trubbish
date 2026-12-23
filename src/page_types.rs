@@ -267,6 +267,26 @@ pub struct ScanProgress {
     /// How long the scan had run when this was written.
     #[ts(type = "number")]
     pub elapsed_seconds: u64,
+    /// When each step so far started, the first walking and the last `step`. The fields below
+    /// default, so the progress an older `trubbish run` writes still reads.
+    #[serde(default)]
+    pub steps: Vec<ScanStepStart>,
+    /// The folder being read now, from the home folder, such as `~/repos/app/src`; None outside
+    /// the walk.
+    #[serde(default)]
+    pub current: Option<String>,
+    /// Files counted per second over the last few seconds; 0 outside the walk.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub files_per_second: u64,
+    /// The disk map so far: the folders in each root that the walk finished, each with the
+    /// largest finished folders in it, and each folder it's still walking as a busy tile with
+    /// what it has counted so far. At most about 150 tiles in all (`scan_progress::MAX_TILES`).
+    #[serde(default)]
+    pub tiles: Vec<ScanTile>,
+    /// What the scan has seen, oldest first: at most the last 50 (`scan_progress::MAX_LOG`).
+    #[serde(default)]
+    pub log: Vec<ScanLogLine>,
 }
 
 /// What a running scan does now.
@@ -277,6 +297,52 @@ pub enum ScanStep {
     Walking,
     /// Checking what uses each item it recognized: processes, git, Docker.
     Checking,
+    /// Saving the scan and its line in the history.
+    Saving,
+}
+
+/// When a step of a running scan started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct ScanStepStart {
+    pub step: ScanStep,
+    /// RFC 3339.
+    pub at: String,
+    /// How long the scan had run when the step started.
+    #[ts(type = "number")]
+    pub after_seconds: u64,
+}
+
+/// A folder on a running scan's disk map: a folder in a root, with the largest folders in it, or
+/// the smaller folders in a root folded together.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct ScanTile {
+    /// From the home folder, such as `~/repos` or `/private/tmp/build`; for `rest`, the root's.
+    pub path: String,
+    /// Stands for the `folded` smaller folders in the root `path`, not for a folder of its own.
+    pub rest: bool,
+    #[ts(type = "number")]
+    pub private: u64,
+    #[ts(type = "number")]
+    pub blocks: u64,
+    #[ts(type = "number")]
+    pub files: u64,
+    /// Still being walked: its sizes are what it has counted so far.
+    pub busy: bool,
+    /// The folders it stands for beyond `children`: the smaller folders in it, counted in its
+    /// sizes and left out of `children`, or a root's tile's folders.
+    #[ts(type = "number")]
+    pub folded: u64,
+    /// The largest folders in it the walk finished, without children of their own; what they
+    /// leave of its sizes is its files and the smaller folders.
+    pub children: Vec<ScanTile>,
+}
+
+/// One thing a running scan saw, such as a folder it finished or an item it checked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct ScanLogLine {
+    /// RFC 3339, to the second.
+    pub at: String,
+    pub text: String,
 }
 
 /// `clean-progress`: the clean under way, or the last one until its summary is dismissed.
@@ -402,6 +468,9 @@ fn render() -> String {
         ScanProgressResponse::decl(&config),
         ScanProgress::decl(&config),
         ScanStep::decl(&config),
+        ScanStepStart::decl(&config),
+        ScanTile::decl(&config),
+        ScanLogLine::decl(&config),
         CleanProgressResponse::decl(&config),
         Cleaning::decl(&config),
         CleaningItem::decl(&config),

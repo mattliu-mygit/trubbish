@@ -222,9 +222,73 @@ bytes: number,
 /**
  * How long the scan had run when this was written.
  */
-elapsed_seconds: number, };
+elapsed_seconds: number, 
+/**
+ * When each step so far started, the first walking and the last `step`. The fields below
+ * default, so the progress an older `trubbish run` writes still reads.
+ */
+steps: Array<ScanStepStart>, 
+/**
+ * The folder being read now, from the home folder, such as `~/repos/app/src`; None outside
+ * the walk.
+ */
+current: string | null, 
+/**
+ * Files counted per second over the last few seconds; 0 outside the walk.
+ */
+files_per_second: number, 
+/**
+ * The disk map so far: the folders in each root that the walk finished, each with the
+ * largest finished folders in it, and each folder it's still walking as a busy tile with
+ * what it has counted so far. At most about 150 tiles in all (`scan_progress::MAX_TILES`).
+ */
+tiles: Array<ScanTile>, 
+/**
+ * What the scan has seen, oldest first: at most the last 50 (`scan_progress::MAX_LOG`).
+ */
+log: Array<ScanLogLine>, };
 
-export type ScanStep = "walking" | "checking";
+export type ScanStep = "walking" | "checking" | "saving";
+
+export type ScanStepStart = { step: ScanStep, 
+/**
+ * RFC 3339.
+ */
+at: string, 
+/**
+ * How long the scan had run when the step started.
+ */
+after_seconds: number, };
+
+export type ScanTile = { 
+/**
+ * From the home folder, such as `~/repos` or `/private/tmp/build`; for `rest`, the root's.
+ */
+path: string, 
+/**
+ * Stands for the `folded` smaller folders in the root `path`, not for a folder of its own.
+ */
+rest: boolean, private: number, blocks: number, files: number, 
+/**
+ * Still being walked: its sizes are what it has counted so far.
+ */
+busy: boolean, 
+/**
+ * The folders it stands for beyond `children`: the smaller folders in it, counted in its
+ * sizes and left out of `children`, or a root's tile's folders.
+ */
+folded: number, 
+/**
+ * The largest folders in it the walk finished, without children of their own; what they
+ * leave of its sizes is its files and the smaller folders.
+ */
+children: Array<ScanTile>, };
+
+export type ScanLogLine = { 
+/**
+ * RFC 3339, to the second.
+ */
+at: string, text: string, };
 
 export type CleanProgressResponse = { cleaning: Cleaning | null, };
 

@@ -1,7 +1,7 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
-import type { ChatResponse, Cleaning, CleaningItem, Held, ScanProgress, ViewResponse } from "./api.gen";
+import type { ChatResponse, Cleaning, CleaningItem, Held, ScanProgress, ScanTile, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime } from "./format";
 import { renderWithFakeHost } from "./test/host";
@@ -32,6 +32,25 @@ function trubbish(view: ViewResponse) {
   };
   return { fake, actions };
 }
+
+/** A running scan's progress, walking with nothing counted, with `extra`. */
+const progressOf = (extra: Partial<ScanProgress>): ScanProgress => ({
+  started_at: "2026-12-23T10:00:00Z",
+  step: "walking",
+  root: "/Users/me",
+  folders: 0,
+  files: 0,
+  bytes: 0,
+  elapsed_seconds: 0,
+  steps: [{ step: "walking", at: "2026-12-23T10:00:00Z", after_seconds: 0 }],
+  current: null,
+  files_per_second: 0,
+  tiles: [],
+  log: [],
+  ...extra,
+});
+
+const tileOf = (path: string, gib: number, extra: Partial<ScanTile> = {}): ScanTile => ({ path, rest: false, private: gib * GIB, blocks: gib * GIB, files: 1, busy: false, folded: 0, children: [], ...extra });
 
 /** The size list's row named `name`. */
 const row = (container: HTMLElement, name: string) =>
@@ -68,7 +87,7 @@ describe("the summary", () => {
 
   it("measures the disk for the first time with what the scan has counted so far, on a bar with no fill", async () => {
     const { fake, actions } = trubbish(viewOf(null, { scanning_since: "2026-12-23T10:00:00Z" }));
-    fake.progress = { started_at: "2026-12-23T10:00:00Z", step: "walking", root: "/Users/me", folders: 90_000, files: 1_234_567, bytes: 310 * GIB, elapsed_seconds: 48 };
+    fake.progress = progressOf({ root: "/Users/me", folders: 90_000, files: 1_234_567, bytes: 310 * GIB, elapsed_seconds: 48 });
     const { host, container } = renderWithFakeHost({ actions });
     const summary = await within(container).findByRole("region", { name: "Summary" });
     await within(summary).findByText("Trubbish is measuring your disk for the first time; this takes a few minutes.");
@@ -88,13 +107,46 @@ describe("the summary", () => {
 
   it("keeps the last scan in view while a new one runs", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home]), { scanning_since: "2026-12-23T10:00:00Z" }));
-    fake.progress = { started_at: "2026-12-23T10:00:00Z", step: "walking", root: "/private/tmp", folders: 12, files: 48_210, bytes: 3 * GIB, elapsed_seconds: 130 };
+    fake.progress = progressOf({ root: "/private/tmp", folders: 12, files: 48_210, bytes: 3 * GIB, elapsed_seconds: 130 });
     const { container } = renderWithFakeHost({ actions });
     const summary = await within(container).findByRole("region", { name: "Summary" });
     await within(summary).findByText("Scanning again: the temporary folder…");
     expect(within(summary).getByText(/^48,210 files, 3\.0 GiB so far · 2 min 1\d s$/)).toBeInTheDocument();
     expect(summary.textContent).toContain("358 GiB free of 926 GiB");
     expect(within(container).getByRole("region", { name: "What uses the disk" })).toBeInTheDocument();
+  });
+
+  it("draws the map as the scan builds it, with its counts and the log of what it has seen, newest first", async () => {
+    const { fake, actions } = trubbish(viewOf(null, { scanning_since: "2026-12-23T10:00:00Z" }));
+    fake.progress = progressOf({
+      files: 1_234_567,
+      bytes: 310 * GIB,
+      elapsed_seconds: 75,
+      steps: [{ step: "walking", at: "2026-12-23T10:00:00Z", after_seconds: 0 }],
+      current: "~/repos/app/src",
+      files_per_second: 42_000,
+      tiles: [
+        tileOf("~/Library", 120, { children: [tileOf("~/Library/Caches", 40)], folded: 12 }),
+        tileOf("~/repos", 60, { busy: true, children: [tileOf("~/repos/app", 20)] }),
+        tileOf("~", 3, { rest: true, folded: 31 }),
+      ],
+      log: [
+        { at: "2026-12-23T10:00:00Z", text: "Walking ~" },
+        { at: "2026-12-23T10:01:00Z", text: "~/Library: 120 GiB, 902,114 files" },
+      ],
+    });
+    const { container } = renderWithFakeHost({ actions });
+    const live = await within(container).findByRole("group", { name: "Scan in progress" });
+    const map = within(live).getByRole("region", { name: "Disk map so far" });
+    expect(within(map).getByRole("button", { name: /^Caches,/ })).toHaveAccessibleName("Caches, 40.0 GiB");
+    expect(within(map).getByRole("group", { name: /^Library, 120 GiB/ })).toBeInTheDocument();
+    expect(within(map).getAllByRole("button", { name: /^other, 80\.0 GiB$/ })).toHaveLength(1);
+    // The folder being walked: what it counted beyond the folders in it that it finished, striped.
+    expect(within(map).getByRole("button", { name: /^other, 40\.0 GiB, scanning… so far$/ })).toBeInTheDocument();
+    expect(within(map).getByRole("button", { name: /31 smaller folders in ~/ })).toBeInTheDocument();
+    expect(within(live).getByText(/^1\.2 million files · 310 GiB · 42,000 files\/s · in ~\/repos\/app\/src · walking 1 min 1\d s$/)).toBeInTheDocument();
+    const lines = within(within(live).getByRole("list", { name: "What the scan has seen" })).getAllByRole("listitem");
+    expect(lines.map((line) => line.textContent?.replace(/^\S+ /, ""))).toEqual(["~/Library: 120 GiB, 902,114 files", "Walking ~"]);
   });
 
   it("gives what can be deleted and what to check first, and charts the last 30 days", async () => {

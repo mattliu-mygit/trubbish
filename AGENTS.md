@@ -52,6 +52,7 @@ rewrites it, and `cargo test` fails while it is stale.
 - `src/scan.rs`: walks the home folder and the temporary folder, counts hard links once, folds items
   under the size floor into their folder, recognizes and checks items, and saves
   `scans/<time>.json` in the state folder. `src/scan_progress.rs`: what a running scan has counted,
+  its steps, the disk map so far (at most 150 tiles), and the last 50 lines of its log,
   `scan-progress.json`, written at most once a second, which `scan-progress` prints for the page.
 - `src/history.rs`: `scans/history.jsonl`, pruning after each scan, each item's size a day
   before, and the totals rule: each byte counts once, in the innermost item that holds it.

@@ -26,7 +26,8 @@ h2 {
   color: var(--s-text-secondary);
 }
 
-ul {
+ul,
+ol {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -248,4 +249,46 @@ ul {
   display: flex;
   align-items: end;
   gap: var(--s-space-8);
+}
+
+/* A scan under way: its map so far, its counts, and its log, folded away with a click while the
+   last scan shows under it. */
+.t-scan-live {
+  display: grid;
+  gap: var(--s-space-8);
+}
+
+.t-scan-live > summary {
+  cursor: pointer;
+  margin-block-end: var(--s-space-8);
+}
+
+.t-scan-live > summary h2 {
+  display: inline;
+}
+
+.t-scan-live > * + * {
+  margin-block-start: var(--s-space-8);
+}
+
+/* The newest line first, in a box of its own height that scrolls. */
+.t-scan-log {
+  block-size: 9rem;
+  overflow-y: auto;
+  padding: var(--s-space-4) var(--s-space-8);
+  border: var(--s-border-thin) var(--s-border-style) var(--s-border-muted);
+  border-radius: var(--s-radius-md);
+  font-size: var(--s-size-xs);
+}
+
+.t-scan-log time {
+  font-family: var(--s-font-mono);
+  color: var(--s-text-secondary);
+  margin-inline-end: var(--s-space-8);
+}
+
+.t-scan-log li {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
