@@ -54,7 +54,6 @@ const said = (text: () => string) => <Markdown content={keepBreaks(text())} />;
  * page's one Clean, which Prompting Time confirms, still deletes.
  */
 export function Chat(props: { store: PageStore }) {
-  let panel: HTMLElement | undefined;
   const chat = () => props.store.state.chat;
   // After New chat, or another AI, the panel is empty until the next message starts the new chat.
   const [fresh, setFresh] = createSignal(false);
@@ -97,22 +96,16 @@ export function Chat(props: { store: PageStore }) {
     },
   );
 
-  /** Puts a message that didn't send back in the composer, unless Matt has started another. */
-  const restore = (text: string) => {
-    const field = panel?.querySelector<HTMLTextAreaElement>(".sc-composer-field");
-    if (!field || field.value.trim() !== "") return;
-    field.value = text;
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  };
+  /** Sends a message, starting the new chat after New chat or another AI. Resolves to false when
+   * it didn't send, and AgentChat puts the message back in the composer. */
   const send = async (text: string) => {
     const sent = fresh() || !chat()?.chat_id ? await props.store.chat.newChat(text, choice()) : await props.store.chat.send(text);
     if (sent) setFresh(false);
-    else restore(text);
+    return sent;
   };
   const steer = async (message: { text: string } | { queued: string }) => {
-    if (!("text" in message)) return void props.store.chat.steer(message);
-    if (fresh()) return send(message.text);
-    if (!(await props.store.chat.steer(message))) restore(message.text);
+    if ("text" in message && fresh()) return send(message.text);
+    return props.store.chat.steer(message);
   };
   const choose = (picked: AgentChoice) => {
     if (isAi(picked.ai)) void props.store.chat.choose({ ...picked, ai: picked.ai }, shown() !== null);
@@ -123,7 +116,7 @@ export function Chat(props: { store: PageStore }) {
   };
   const running = () => props.store.state.view?.running ?? true;
   return (
-    <aside class="t-chat" aria-labelledby="chat-heading" ref={(element: HTMLElement) => (panel = element)}>
+    <aside class="t-chat" aria-labelledby="chat-heading">
       <div class="t-chat-header">
         <h2 id="chat-heading">Ask Trubbish</h2>
         <AgentPicker
@@ -156,8 +149,8 @@ export function Chat(props: { store: PageStore }) {
         renderText={(text) => said(text)}
         renderProposal={(proposal) => <Proposal store={props.store} proposal={proposal()} />}
         actions={{
-          send: (text) => void send(text),
-          steer: (message) => void steer(message),
+          send,
+          steer,
           stop: () => void props.store.chat.stop(),
           answer: (request, reply) => void props.store.chat.answer(request, reply),
           queueEdit: (id, text) => void props.store.chat.queueEdit(id, text),

@@ -269,20 +269,20 @@ describe("the summary", () => {
     expect(summary.querySelector("svg")).not.toBeNull();
   });
 
-  it("charts a day of scans since its first, in days or hours before the last, never in UTC", () => {
+  it("charts free space by when each scan finished, on a time axis Ditto labels in local time", () => {
     const line = (at: string, free: number) => ({ at, free, used: 926 * GIB - free, can_be_deleted: 0, check_first: 0 });
     const now = new Date("2026-12-23T12:00:00Z");
     const today = historyView([line("2026-12-23T09:52:00Z", 70 * GIB), line("2026-12-23T10:30:00Z", 72 * GIB)], now);
     expect(today.title).toBe(`Free space since ${shortTime("2026-12-23T09:52:00Z", now)}`);
-    expect(today.data.x).toEqual({ label: `hours before ${shortTime("2026-12-23T10:30:00Z", now)}`, kind: "number" });
+    expect(today.data.x).toEqual({ label: "scan finished", kind: "time" });
     expect(today.data.lines.map((line) => line.id)).toEqual(["free"]);
     expect(today.data.lines[0].points).toEqual([
-      [-0.6, 70],
-      [0, 72],
+      ["2026-12-23T09:52:00Z", 70],
+      ["2026-12-23T10:30:00Z", 72],
     ]);
     const month = historyView([line("2026-12-01T10:30:00Z", 90 * GIB), line("2026-12-23T10:30:00Z", 70 * GIB)], now);
-    expect(month.data.x.label).toMatch(/^days before /);
-    expect(month.data.lines[0].points[0]).toEqual([-22, 90]);
+    expect(month.title).toBe("Free space, last 30 days");
+    expect(month.data.lines[0].points[0]).toEqual(["2026-12-01T10:30:00Z", 90]);
   });
 
   it("draws no chart from a single scan", async () => {
