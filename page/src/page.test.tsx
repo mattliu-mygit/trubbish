@@ -2,7 +2,7 @@ import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it } from "vitest";
 import { CallError } from "solid-ditto/plugin-page";
 import type { ChatResponse, Cleaning, CleaningItem, Held, Node, ScanProgress, ScanTile, ViewResponse } from "./api.gen";
-import { GIB, home, item, items, mapped, scanOf, temporary, viewOf } from "./fixtures";
+import { GIB, home, item, items, mapped, node, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime, shortTime } from "./format";
 import { mapTiles } from "./DiskMap";
 import { renderWithFakeHost } from "./test/host";
@@ -235,10 +235,11 @@ describe("the summary", () => {
     expect(within(container).queryAllByText("Disk use, last 30 days")).toEqual([]);
   });
 
-  it("names the folders it couldn't read and how to let it", async () => {
+  it("names the folders it couldn't read and how to let it, under the map", async () => {
     const { actions } = trubbish(viewOf(scanOf([home])));
     const { container } = renderWithFakeHost({ actions });
-    const why = await within(container).findByText(/1 folder is Not readable, so their sizes are left out\./);
+    const map = await within(container).findByRole("region", { name: "Disk map" });
+    const why = within(map).getByText(/1 folder is Not readable, so their sizes are left out\./);
     // One line; why, and how to let it, behind Why?.
     const notice = why.closest("details")!;
     expect(notice).not.toHaveAttribute("open");
@@ -639,6 +640,61 @@ describe("the disk map", () => {
     });
     const labels = mapTiles(scan).flatMap((tile) => (tile.children ?? [tile]).map((child) => child.label));
     expect(labels).toEqual(["repos/app/target", "work/app/target"]);
+  });
+
+  it("joins an offered folder's small items of a verdict into one labeled tile, and small gray tiles into other", () => {
+    const leaf = (name: string, bytes: number) => node(name, bytes, bytes, [], { kind: "folder" });
+    const modules = ["a", "b", "c"].map((name) => node(name, 0.4 * GIB, 0.4 * GIB, [leaf("node_modules", 0.4 * GIB)]));
+    const scan = scanOf([node("/home/me", 200 * GIB, 200 * GIB, [node("repos", 101.6 * GIB, 101.6 * GIB, [leaf("big", 100 * GIB), ...modules, leaf("x", 0.2 * GIB), leaf("y", 0.2 * GIB)]), leaf("Library", 98.4 * GIB)])], {
+      items: [
+        ...["a", "b"].map((name) => item(`/home/me/repos/${name}/node_modules`, { kind: "node-modules", private: 0.4 * GIB })),
+        item("/home/me/repos/c/node_modules", { private: 0.4 * GIB, verdict: { is: "check_first" } }),
+      ],
+    });
+    const repos = mapTiles(scan).find((tile) => tile.label === "repos")!;
+    const tiles = repos.children!.map((tile) => [tile.label, tile.tone ?? "neutral", Math.round((tile.value / GIB) * 10) / 10]);
+    // Two small red items join; one small amber one stays alone; a, b, c, x, and y, each under 0.3% and gray, join other.
+    expect(tiles).toEqual([
+      ["big", "neutral", 100],
+      ["2 node_modules", "danger", 0.8],
+      ["c/node_modules", "warning", 0.4],
+      ["other", "neutral", 0.4],
+    ]);
+    expect(repos.children!.find((tile) => tile.label === "2 node_modules")?.members).toEqual(["/home/me/repos/a/node_modules", "/home/me/repos/b/node_modules"]);
+  });
+
+  it("splits Docker's disk image into its Docker items by verdict and the rest of the image", () => {
+    const image = node("data.img.raw", 60 * GIB, 60 * GIB);
+    const scan = scanOf([node("/home/me", 100 * GIB, 100 * GIB, [node("Library", 100 * GIB, 100 * GIB, [node("Group Containers", 60 * GIB, 60 * GIB, [node("HQ.dev.orbstack", 60 * GIB, 60 * GIB, [node("data", 60 * GIB, 60 * GIB, [image])])]), node("Caches", 40 * GIB, 40 * GIB, [], { kind: "folder" })])])], {
+      items: [
+        item("docker:volume:db", { name: "Docker volume db", private: 40 * GIB, verdict: { is: "check_first" } }),
+        item("docker:image:sha256:abc", { name: "Docker image app", private: 5 * GIB, verdict: { is: "in_use", reasons: ["a container uses it"] } }),
+      ],
+    });
+    const library = mapTiles(scan).find((tile) => tile.label === "Library")!;
+    expect(library.children!.map((tile) => [tile.label, tile.tone ?? "neutral", tile.value / GIB])).toEqual([
+      ["Docker volume db", "warning", 40],
+      ["Docker image app", "neutral", 5],
+      ["rest of OrbStack's disk image", "neutral", 15],
+      ["Caches", "neutral", 40],
+    ]);
+  });
+
+  it("finds the largest of a joined tile's items in the list", async () => {
+    const small = (name: string, gib: number) => node(name, gib * GIB, gib * GIB, [node("target", gib * GIB, gib * GIB, [], { kind: "folder" })]);
+    const scan = scanOf([node("/home/me", 300 * GIB, 300 * GIB, [node("repos", 300 * GIB, 300 * GIB, [node("big", 297.8 * GIB, 297.8 * GIB, [], { kind: "folder" }), small("a", 1), small("b", 1.2)])])], {
+      items: [item("/home/me/repos/b/target", { private: 1.2 * GIB }), item("/home/me/repos/a/target", { private: GIB })],
+    });
+    const { container } = renderWithFakeHost({ actions: trubbish(viewOf(scan)).actions });
+    const joined = await tile(container, "2 target");
+    expect(joined).toHaveAttribute("data-tone", "danger");
+    fireEvent.mouseOver(joined);
+    expect(joined).toHaveAttribute("title", "~/repos/b/target\n~/repos/a/target\nClick to find the largest in the list.");
+    fireEvent.click(joined);
+    const row = () => container.querySelector('.pt-selectable-row[data-key="/home/me/repos/b/target"]');
+    await waitFor(() => expect(row()).toHaveAttribute("aria-current", "true"));
+    expect(scrolled).toEqual([row()]);
+    expect(await tile(container, "2 target")).toHaveAttribute("aria-current", "true");
   });
 
   it("scrolls to the row of the tile clicked and marks it, switching to the view that shows it", async () => {

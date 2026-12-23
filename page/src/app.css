@@ -151,8 +151,47 @@ ol {
   gap: var(--s-space-4);
 }
 
-.t-map-hint {
-  font-size: var(--s-size-xs);
+/* Red and amber apart by more than hue: in dark mode amber is light, with dark words, beside a dark
+   red; and amber tiles are dotted in both modes, as is their key. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .t-map {
+    --dt-fill-warning: var(--s-warning);
+  }
+
+  :root:not([data-theme="light"]) .t-map .dt-tile[data-tone="warning"] {
+    color: var(--s-text-inverse);
+  }
+}
+
+:root[data-theme="dark"] .t-map {
+  --dt-fill-warning: var(--s-warning);
+}
+
+:root[data-theme="dark"] .t-map .dt-tile[data-tone="warning"] {
+  color: var(--s-text-inverse);
+}
+
+.t-map .dt-tile[data-tone="warning"]:not([data-busy]),
+.t-map .dt-treemap-swatch[data-tone="warning"] {
+  background-image: radial-gradient(circle, color-mix(in oklab, currentColor 45%, transparent) 1px, transparent 1.5px);
+  background-size: 5px 5px;
+}
+
+.t-map .dt-treemap-swatch[data-tone="warning"] {
+  color: var(--s-text);
+}
+
+/* A tile too narrow for about 8 characters shows no label, rather than "whoop…"; its name, value,
+   and path stay in its accessible name and tooltip. */
+.t-map .dt-tile {
+  container-type: inline-size;
+}
+
+@container (max-width: 64px) {
+  .t-map .dt-tile-label,
+  .t-map .dt-tile-meta {
+    visibility: hidden;
+  }
 }
 
 .t-quiet {

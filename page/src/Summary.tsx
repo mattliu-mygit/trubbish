@@ -1,14 +1,9 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { BulkProgress, Button, formatElapsed } from "solid-ditto";
-import type { Node, ScanProgress, ViewResponse } from "./api.gen";
+import type { ScanProgress, ViewResponse } from "./api.gen";
 import { count, localTime, size } from "./format";
 import { History } from "./History";
 import type { PageStore } from "./store";
-
-/** How many folders beneath `nodes` Trubbish couldn't read. */
-export function unreadableCount(nodes: Node[]): number {
-  return nodes.reduce((count, node) => count + (node.unreadable ? 1 : 0) + unreadableCount(node.children), 0);
-}
 
 /** The folder a scan walks as words: "your home folder", "the temporary folder", or its path. */
 export function rootWords(root: string): string {
@@ -77,7 +72,6 @@ export function Verdict(props: { view: ViewResponse }) {
  * verdict moves into its folded section (LastScan). */
 export function Summary(props: { store: PageStore; view: ViewResponse; rescanning?: boolean }) {
   const scan = () => props.view.scan;
-  const unreadable = () => unreadableCount(scan()?.roots ?? []);
   const action = () => props.store.state.action;
   return (
     <section class="t-summary" aria-label="Summary">
@@ -120,14 +114,6 @@ export function Summary(props: { store: PageStore; view: ViewResponse; rescannin
             <li class="t-error">{problem}</li>
           ))}
         </ul>
-      </Show>
-      <Show when={unreadable() > 0}>
-        <details class="t-quiet t-unreadable">
-          <summary>
-            {unreadable() === 1 ? "1 folder is" : `${unreadable()} folders are`} Not readable, so their sizes are left out. <span class="t-why">Why?</span>
-          </summary>
-          <p>macOS keeps them from apps without Full Disk Access. To measure them, turn on Prompting Time in System Settings → Privacy & Security → Full Disk Access.</p>
-        </details>
       </Show>
     </section>
   );
