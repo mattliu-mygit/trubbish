@@ -847,8 +847,11 @@ mod tests {
         let data: Vec<u8> = (0..(2u32 << 20)).map(|at| (at % 251) as u8).collect();
         fs::write(root.join("a/file"), &data).unwrap();
         fs::hard_link(root.join("a/file"), root.join("link")).unwrap();
-        let single = fs::metadata(root.join("a/file")).unwrap();
-        let blocks = std::os::unix::fs::MetadataExt::blocks(&single) * 512;
+        // The file's blocks once, and the folders' own, which ext4 counts and APFS doesn't.
+        let blocks: u64 = [root.join("a/file"), root.join("a"), root.clone()]
+            .iter()
+            .map(|path| std::os::unix::fs::MetadataExt::blocks(&fs::metadata(path).unwrap()) * 512)
+            .sum();
 
         let scan = scan(&Direct::new(&root), std::slice::from_ref(&root), MIB);
         assert_eq!(scan.roots[0].blocks, blocks);
