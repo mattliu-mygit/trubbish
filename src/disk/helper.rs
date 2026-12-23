@@ -746,7 +746,7 @@ fn names_in(proc: &Path) -> Result<Holders> {
         };
         let name = match fs::read_to_string(entry.path().join("comm")) {
             Ok(name) => name,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if ended(&error) => continue,
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 return Err(hidden());
             }
@@ -765,6 +765,12 @@ fn names_in(proc: &Path) -> Result<Holders> {
         });
     }
     Ok(Holders::new(processes))
+}
+
+/// Whether reading a process's file failed because the process ended: its folder is gone
+/// (`ENOENT`), or it exited between opening the file and reading it (`ESRCH`).
+fn ended(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 /// Off Linux, where the helper doesn't run, this user's own processes.
@@ -981,6 +987,17 @@ mod tests {
             error.contains("can't see other users' processes"),
             "{error}"
         );
+    }
+
+    /// A process that exits while its `comm` is read gives ESRCH rather than ENOENT; either way it
+    /// ended, and is left out rather than failing the names.
+    #[test]
+    fn a_process_that_ended_mid_read_is_left_out() {
+        use std::io::{Error, ErrorKind};
+        assert!(ended(&Error::from_raw_os_error(libc::ESRCH)));
+        assert!(ended(&Error::from(ErrorKind::NotFound)));
+        assert!(!ended(&Error::from(ErrorKind::PermissionDenied)));
+        assert!(!ended(&Error::from_raw_os_error(libc::EIO)));
     }
 
     #[test]
