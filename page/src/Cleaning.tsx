@@ -12,13 +12,23 @@ export function busyWords(item: CleaningItem): string {
   return item.done !== null && item.total ? `Cleaning ${Math.floor((100 * item.done) / item.total)}%` : "Cleaning…";
 }
 
-const bytesOf = (cleaning: Cleaning, state: CleaningItem["state"]) => cleaning.items.filter((item) => item.state === state).reduce((sum, item) => sum + item.private, 0);
+/** Docker's items, by their IDs, such as `docker:volume:app_db`: they live in Docker's own disk
+ * image, so removing one frees nothing on the volume until that image compacts. */
+const inDocker = (item: CleaningItem) => item.id.startsWith("docker:");
+
+const bytesOf = (cleaning: Cleaning, state: CleaningItem["state"], docker = false) =>
+  cleaning.items.filter((item) => item.state === state && inDocker(item) === docker).reduce((sum, item) => sum + item.private, 0);
 
 /** What a finished clean removed, by how, and the change in free space: such as
- * "Deleted 150 GiB · Moved to Trash 6.0 GiB · Freed 149 GiB". What Prompting Time holds, like
- * what's in the Trash, frees nothing until it goes. */
+ * "Deleted 18.0 GiB · Removed from Docker 140 GiB (stays inside Docker's disk image until it
+ * compacts) · Freed 15.8 GiB". Docker's items count apart, since their space comes back only when
+ * Docker's disk image compacts; what Prompting Time holds, like what's in the Trash, frees nothing
+ * until it goes. */
 export function removedWords(cleaning: Cleaning): string {
-  const words = [`Deleted ${size(bytesOf(cleaning, "deleted"))}`];
+  const fromDocker = cleaning.items.some((item) => inDocker(item) && item.state === "deleted");
+  const words: string[] = [];
+  if (!fromDocker || !cleaning.items.every(inDocker)) words.push(`Deleted ${size(bytesOf(cleaning, "deleted"))}`);
+  if (fromDocker) words.push(`Removed from Docker ${size(bytesOf(cleaning, "deleted", true))} (stays inside Docker's disk image until it compacts)`);
   if (cleaning.items.some((item) => item.to_trash)) words.push(`Moved to Trash ${size(bytesOf(cleaning, "trashed"))}`);
   if (cleaning.items.some((item) => item.to_hold)) words.push(`Held ${size(bytesOf(cleaning, "held"))}, freed only when Prompting Time deletes it after 7 days`);
   if (cleaning.free_before !== null && cleaning.free_after !== null) words.push(`Freed ${size(Math.max(0, cleaning.free_after - cleaning.free_before))}`);

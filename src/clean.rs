@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::disk::{self, Disk, RemoveEvent};
 use crate::kinds::{self, Remove};
 use crate::page_types::{CleanProgressResponse, Cleaning, CleaningItem, CleaningState, Verdict};
+use crate::scan_progress::size;
 use crate::{Result, run, scan, state, status};
 
 /// The folder in the state folder that holds a clean's files.
@@ -884,21 +885,52 @@ pub fn work(state: &Path, home: &Path) {
         &state.join(state::SCAN_NOW),
         &format!("{}\n", Timestamp::now()),
     );
-    let done = cleaning
+    println!("{} {}", Timestamp::now(), summary(&cleaning));
+}
+
+/// What a finished clean did, for the log: such as `cleaned 3 of 4 items: deleted 18.0 GiB;
+/// removed from Docker 140 GiB, which stays inside Docker's disk image until it compacts; freed
+/// 15.8 GiB`. Docker's items count apart, as removing them frees nothing on this volume at once.
+pub fn summary(cleaning: &Cleaning) -> String {
+    let in_docker = |item: &CleaningItem| item.id.starts_with("docker:");
+    let done = |item: &&CleaningItem| {
+        matches!(
+            item.state,
+            CleaningState::Deleted | CleaningState::Trashed | CleaningState::Held
+        )
+    };
+    let bytes = |docker: bool| -> u64 {
+        cleaning
+            .items
+            .iter()
+            .filter(done)
+            .filter(|item| in_docker(item) == docker)
+            .map(|item| item.private)
+            .sum()
+    };
+    let from_docker = cleaning
         .items
         .iter()
-        .filter(|item| {
-            matches!(
-                item.state,
-                CleaningState::Deleted | CleaningState::Trashed | CleaningState::Held
-            )
-        })
-        .count();
-    println!(
-        "{} cleaned {done} of {} items",
-        Timestamp::now(),
-        cleaning.items.len()
-    );
+        .any(|item| in_docker(item) && item.state == CleaningState::Deleted);
+    let mut words = Vec::new();
+    if !from_docker || !cleaning.items.iter().all(in_docker) {
+        words.push(format!("deleted {}", size(bytes(false))));
+    }
+    if from_docker {
+        words.push(format!(
+            "removed from Docker {}, which stays inside Docker's disk image until it compacts",
+            size(bytes(true))
+        ));
+    }
+    if let (Some(before), Some(after)) = (cleaning.free_before, cleaning.free_after) {
+        words.push(format!("freed {}", size(after.saturating_sub(before))));
+    }
+    format!(
+        "cleaned {} of {} items: {}",
+        cleaning.items.iter().filter(done).count(),
+        cleaning.items.len(),
+        words.join("; ")
+    )
 }
 
 /// Applies one of the remover's events to the progress; true when an item ended or started.
@@ -948,6 +980,46 @@ fn write_progress(state: &Path, cleaning: &Cleaning) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Docker's items count apart from what was deleted on the volume, since their space stays in
+    /// Docker's disk image; a failed item counts in neither.
+    #[test]
+    fn the_summary_counts_docker_s_items_apart() {
+        const GIB: u64 = 1 << 30;
+        let item = |id: &str, gib: u64, state: CleaningState| CleaningItem {
+            id: id.into(),
+            name: id.into(),
+            private: gib * GIB,
+            to_trash: false,
+            to_hold: false,
+            state,
+            step: None,
+            done: None,
+            total: None,
+            says: None,
+        };
+        let mut cleaning = Cleaning {
+            started_at: String::new(),
+            finished_at: Some(String::new()),
+            stopping: false,
+            free_before: Some(70 * GIB),
+            free_after: Some(85 * GIB + 800 * (1 << 20)),
+            problem: None,
+            items: vec![
+                item("/home/me/app/target", 18, CleaningState::Deleted),
+                item("/home/me/lib/target", 2, CleaningState::Failed),
+                item("docker:volume:app_db", 140, CleaningState::Deleted),
+            ],
+        };
+        assert_eq!(
+            summary(&cleaning),
+            "cleaned 2 of 3 items: deleted 18.0 GiB; removed from Docker 140 GiB, which stays \
+             inside Docker's disk image until it compacts; freed 15.8 GiB"
+        );
+        cleaning.items.truncate(2);
+        cleaning.free_after = None;
+        assert_eq!(summary(&cleaning), "cleaned 1 of 2 items: deleted 18.0 GiB");
+    }
 
     /// A home folder outside the folders a scan walks, holding a project with a `node_modules`.
     fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {

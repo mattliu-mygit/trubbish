@@ -614,7 +614,7 @@ fn sizes_words(sizes: Counted) -> String {
 }
 
 /// Bytes as the page shows them (`page/src/format.ts`), such as `34.5 MiB` or `2.0 GiB`.
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     const MIB: f64 = (1u64 << 20) as f64;
     const GIB: f64 = (1u64 << 30) as f64;
     let bytes_f = bytes as f64;
