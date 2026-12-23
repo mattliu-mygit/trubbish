@@ -1,12 +1,16 @@
 //! A stand-in for Prompting Time's storage helper (its `docs/plugin-contract.md`, "Storage
-//! helper"): it answers `sizes`, `holders`, and `remove` over a Unix socket from the fake disk's
-//! fixture, as the helper does from the machine. A path that exists on the real disk, such as a
-//! folder a cleaning test made, takes its device, inode, and whether it is a link from there, and
-//! `remove` deletes it, only for a request the test confirmed as Prompting Time's dialog does. Its
-//! ids aren't the real helper's, so a test fails if Trubbish reads anything from an id.
+//! helper"): it answers `sizes`, `holders`, `remove`, `hold`, `held`, and `restore` over a Unix
+//! socket from the fake disk's fixture, as the helper does from the machine. A path that exists on
+//! the real disk, such as a folder a cleaning test made, takes its device, inode, and whether it is
+//! a link from there; `remove` deletes it, `hold` moves it into a holding folder of the test's, and
+//! `restore` moves it back, each only for a request the test confirmed as Prompting Time's dialog
+//! does, which names the id whole, and once per id. Its ids aren't the real helper's, so a test
+//! fails if Trubbish reads anything from an id.
 //!
 //! A fixture entry may add `"protected": true`, for what Prompting Time keeps; `"mount": true`, for
-//! a folder another volume is mounted on; `"too_deep": true`, for a folder with folders deeper than
+//! a folder another volume is mounted on; `"own_mount": true`, for an entry on a volume of its own
+//! that Trubbish can't tell apart by device, which `hold` refuses; `"other_volume": true`, for a
+//! real path on another volume than the first root's, by device; `"too_deep": true`, for a folder with folders deeper than
 //! the helper measures in it; or `"shows": "<name>"`, for one whose name isn't UTF-8, the name the
 //! helper shows for it, with U+FFFD, so several entries may show alike. Such an entry, and everything
 //! in it, is listed `lossy` under the path it shows, and only its id asks for it.
@@ -23,6 +27,9 @@ use std::thread;
 
 use serde_json::{Value, json};
 
+/// The holding folder's 7 days, in milliseconds.
+const HOLD_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
+
 pub struct FakeHelper {
     pub socket: PathBuf,
     /// The requests Prompting Time showed and Matt confirmed: fingerprint and text.
@@ -33,6 +40,23 @@ struct Serving {
     fixture: PathBuf,
     roots: Vec<PathBuf>,
     confirmed: Arc<Mutex<Vec<(String, String)>>>,
+    /// Each confirmed request's ids used already, by fingerprint and id.
+    spent: Mutex<HashSet<(String, String)>>,
+    /// Where `hold` moves an entry that is on the real disk.
+    holding: PathBuf,
+    held: Mutex<Vec<HeldEntry>>,
+}
+
+struct HeldEntry {
+    held_id: String,
+    /// Where it was, and where it is now if it was on the real disk.
+    path: PathBuf,
+    shown: PathBuf,
+    lossy: bool,
+    at: Option<PathBuf>,
+    bytes: u64,
+    files: u64,
+    held_at: i64,
 }
 
 /// One fixture entry as the helper sees it.
@@ -45,6 +69,7 @@ struct Found {
     ino: u64,
     protected: bool,
     mount: bool,
+    own_mount: bool,
     too_deep: bool,
     /// The path the helper shows: `path`, with each name that isn't UTF-8 as it `shows`.
     shown: PathBuf,
@@ -54,14 +79,22 @@ struct Found {
 
 impl FakeHelper {
     /// Listens on `socket`, answering from the fake disk at `fixture`, read again for each
-    /// request, beneath `roots`.
-    pub fn start(socket: PathBuf, fixture: PathBuf, roots: Vec<PathBuf>) -> FakeHelper {
+    /// request, beneath `roots`, holding entries in `holding`.
+    pub fn start(
+        socket: PathBuf,
+        fixture: PathBuf,
+        roots: Vec<PathBuf>,
+        holding: PathBuf,
+    ) -> FakeHelper {
         let listener = UnixListener::bind(&socket).unwrap();
         let confirmed = Arc::new(Mutex::new(Vec::new()));
         let serving = Arc::new(Serving {
             fixture,
             roots,
             confirmed: Arc::clone(&confirmed),
+            spent: Mutex::new(HashSet::new()),
+            holding,
+            held: Mutex::new(Vec::new()),
         });
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -103,7 +136,61 @@ fn unhex(text: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes?)))
 }
 
+/// Whether `text` names `id` whole, not inside a longer id, number, or word, as the helper reads
+/// a confirmed request.
+fn names_id(text: &str, id: &str) -> bool {
+    let word = |byte: u8| byte.is_ascii_alphanumeric();
+    !id.is_empty()
+        && text.match_indices(id).any(|(at, _)| {
+            let bytes = text.as_bytes();
+            let before = at.checked_sub(1).map(|before| bytes[before]);
+            let after = bytes.get(at + id.len()).copied();
+            let after_next = bytes.get(at + id.len() + 1).copied();
+            !before.is_some_and(|byte| word(byte) || byte == b'.' || byte == b'+')
+                && !after.is_some_and(word)
+                && !(after == Some(b'.') && after_next.is_some_and(word))
+        })
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
 impl Serving {
+    /// Refuses unless Matt confirmed `expect`, whose text names `id` whole, and that id of it
+    /// wasn't used yet; then uses it up.
+    fn confirm(&self, expect: &str, id: &str) -> Result<(), Value> {
+        let confirmed = self
+            .confirmed
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(fingerprint, text)| fingerprint == expect && names_id(text, id));
+        if !confirmed {
+            return Err(refused(
+                "not_confirmed",
+                "The user didn't confirm it: remove, hold, and restore take the fingerprint of a \
+                 request the user confirmed in Prompting Time, which names its id.",
+            ));
+        }
+        if !self
+            .spent
+            .lock()
+            .unwrap()
+            .insert((expect.to_owned(), id.to_owned()))
+        {
+            return Err(refused(
+                "not_confirmed",
+                "That confirmation was used for this id already: each confirmed id is used once, \
+                 so list it again and ask the user again.",
+            ));
+        }
+        Ok(())
+    }
+
     fn serve(&self, stream: UnixStream) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut stream = stream;
@@ -138,13 +225,14 @@ impl Serving {
                     ino: entry["ino"].as_u64().unwrap_or(1_000_000 + index as u64),
                     protected: entry["protected"].as_bool().unwrap_or(false),
                     mount: entry["mount"].as_bool().unwrap_or(false),
+                    own_mount: entry["own_mount"].as_bool().unwrap_or(false),
                     too_deep: entry["too_deep"].as_bool().unwrap_or(false),
                     shown: path.clone(),
                     lossy: entry["shows"].is_string(),
                     path,
                 };
                 if let Ok(real) = fs::symlink_metadata(&found.path) {
-                    found.dev = real.dev();
+                    found.dev = real.dev() + u64::from(entry["other_volume"] == true);
                     found.ino = real.ino();
                     if real.file_type().is_symlink() {
                         found.kind = "link".into();
@@ -306,17 +394,10 @@ impl Serving {
                     .collect();
                 json!({"ok": true, "holders": holders})
             }
-            "remove" => {
+            verb @ ("remove" | "hold") => {
                 let id = request["id"].as_str().unwrap();
-                let expect = request["expect"].as_str().unwrap();
-                let confirmed = self
-                    .confirmed
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(fingerprint, text)| fingerprint == expect && text.contains(id));
-                if !confirmed {
-                    return refused("not_confirmed", "The user didn't confirm removing it.");
+                if let Err(refusal) = self.confirm(request["expect"].as_str().unwrap(), id) {
+                    return refusal;
                 }
                 let entry = match by_id(id) {
                     Ok(entry) => entry,
@@ -329,6 +410,40 @@ impl Serving {
                     return refused("too_deep", "Folders inside it go more than 256 deep.");
                 }
                 let removed = listed(entry, &mut HashSet::new());
+                if verb == "hold" {
+                    if entry.mount
+                        || entry.own_mount
+                        || beneath(entry).iter().any(|inner| inner.mount)
+                    {
+                        return refused(
+                            "other_mount",
+                            "It is on another mount than /data, so it can only be removed.",
+                        );
+                    }
+                    let mut held = self.held.lock().unwrap();
+                    let n = held.len() + 1;
+                    let held_at = now_ms();
+                    let at = fs::symlink_metadata(&entry.path).ok().map(|_| {
+                        let at = self.holding.join(n.to_string());
+                        fs::create_dir_all(&at).unwrap();
+                        let at = at.join(entry.path.file_name().unwrap());
+                        fs::rename(&entry.path, &at).unwrap();
+                        at
+                    });
+                    let one = HeldEntry {
+                        held_id: format!("held-{held_at}-{n}"),
+                        path: entry.path.clone(),
+                        shown: entry.shown.clone(),
+                        lossy: entry.lossy,
+                        at,
+                        bytes: removed["bytes"].as_u64().unwrap(),
+                        files: removed["files"].as_u64().unwrap(),
+                        held_at,
+                    };
+                    let reply = json!({"ok": true, "held": one.json()});
+                    held.push(one);
+                    return reply;
+                }
                 match fs::symlink_metadata(&entry.path) {
                     Ok(real) if real.is_dir() => fs::remove_dir_all(&entry.path).unwrap(),
                     Ok(_) => fs::remove_file(&entry.path).unwrap(),
@@ -336,10 +451,48 @@ impl Serving {
                 }
                 json!({"ok": true, "removed": {"bytes": removed["bytes"], "files": removed["files"]}})
             }
+            "held" => {
+                let held = self.held.lock().unwrap();
+                json!({"ok": true, "entries": held.iter().map(HeldEntry::json).collect::<Vec<_>>()})
+            }
+            "restore" => {
+                let held_id = request["held_id"].as_str().unwrap();
+                if let Err(refusal) = self.confirm(request["expect"].as_str().unwrap(), held_id) {
+                    return refusal;
+                }
+                let mut held = self.held.lock().unwrap();
+                let Some(found) = held.iter().position(|one| one.held_id == held_id) else {
+                    return refused("gone", "Nothing of this plugin's is held under that id.");
+                };
+                let one = &held[found];
+                if fs::symlink_metadata(&one.path).is_ok() {
+                    return refused("occupied", "Something is where it was now.");
+                }
+                if !one.path.parent().is_some_and(Path::is_dir) {
+                    return refused(
+                        "gone",
+                        "The folder it was in is gone, so there's nowhere to put it back.",
+                    );
+                }
+                if let Some(at) = &one.at {
+                    fs::rename(at, &one.path).unwrap();
+                }
+                let one = held.remove(found);
+                json!({"ok": true, "restored": {"held_id": one.held_id, "path": one.shown, "bytes": one.bytes, "files": one.files}})
+            }
             _ => refused(
                 "bad_request",
                 "The request doesn't fit the helper's protocol.",
             ),
         }
+    }
+}
+
+impl HeldEntry {
+    fn json(&self) -> Value {
+        json!({
+            "held_id": self.held_id, "path": self.shown, "lossy": self.lossy, "bytes": self.bytes,
+            "files": self.files, "held_at": self.held_at, "deletes_at": self.held_at + HOLD_FOR,
+        })
     }
 }

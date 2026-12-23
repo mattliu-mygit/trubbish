@@ -67,6 +67,7 @@ impl Trubbish {
             trubbish.root.join("helper.sock"),
             trubbish.root.join("disk.json"),
             vec![trubbish.home.clone(), PathBuf::from(TEMPORARY)],
+            trubbish.root.join("held"),
         ));
         trubbish
     }

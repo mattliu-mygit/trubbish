@@ -114,11 +114,19 @@ pub enum How {
     /// Deleted by Prompting Time's storage helper (`disk::Helper`), which takes the id it listed
     /// the folder by and removes it only for a request Matt confirmed that names that id.
     Helper { id: String },
+    /// Moved by Prompting Time's storage helper into its holding folder, `/data/held`, which
+    /// deletes it 7 days later unless Matt puts it back (`held.rs`): a Check first item on the
+    /// cloud instance, where there is no Trash.
+    Hold { id: String },
 }
 
 impl How {
     pub fn to_trash(&self) -> bool {
         matches!(self, How::Trash { .. })
+    }
+
+    pub fn to_hold(&self) -> bool {
+        matches!(self, How::Hold { .. })
     }
 }
 
@@ -311,15 +319,6 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             }
             Verdict::Kept { why } => return Err(format!("{id} is kept: {why}")),
         };
-        // A Check first item holds work no command makes again, which on the cloud instance is to
-        // wait 7 days in a holding folder before it goes; the helper can't move anything there yet.
-        if on_helper && item.verdict == Verdict::CheckFirst {
-            return Err(format!(
-                "{id} is Check first: it holds work no command makes again, and on Prompting Time's \
-                 cloud instance Trubbish cleans only Can be deleted items for now, since it has \
-                 nowhere to hold such an item before it goes"
-            ));
-        }
         if on_helper && !id.starts_with('/') {
             return Err(format!(
                 "{id} is Docker's; on Prompting Time's cloud instance Trubbish cleans only files"
@@ -342,9 +341,25 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
         };
         let identity = found.as_ref().map(|found| (found.dev, found.ino));
         // On the helper, the helper deletes the folder, whatever tool would on a Mac: Trubbish's
-        // own user can't run one on files it can't write.
-        let how = if let Some(id) = found.and_then(|found| found.helper) {
-            How::Helper { id }
+        // own user can't run one on files it can't write. A Check first one, which holds work no
+        // command makes again, it holds for 7 days instead, which it can only on its holding
+        // folder's volume.
+        let how = if let Some(disk::Identity {
+            helper: Some(entry),
+            dev,
+            ..
+        }) = found
+        {
+            if item.verdict != Verdict::CheckFirst {
+                How::Helper { id: entry }
+            } else if disk::holding_volume().is_some_and(|holding| holding != dev) {
+                return Err(format!(
+                    "{id} is on another volume than Prompting Time's holding folder, so it can only \
+                     be deleted, not held, and Trubbish doesn't delete a Check first item outright"
+                ));
+            } else {
+                How::Hold { id: entry }
+            }
         } else {
             match &kind.remove {
                 Remove::Command {
@@ -471,14 +486,18 @@ fn check(planned: &Planned, date: &str, home: &Path, disk: &dyn Disk) -> Result<
             )
             .contains(&PathBuf::from(&got[0]))
     };
-    // On the helper every item is a Can be deleted folder the helper deletes, and only there.
+    // On the helper, and only there, the helper deletes a Can be deleted folder and holds a Check
+    // first one.
     let on_helper = disk::on_helper();
-    if on_helper != matches!(planned.how, How::Helper { .. }) {
+    if on_helper != matches!(planned.how, How::Helper { .. } | How::Hold { .. }) {
         return Err(format!("{} doesn't go as a {} goes", shown(id), kind.label));
     }
     let fits = match (&kind.remove, &planned.how) {
         (Remove::Command { .. } | Remove::Rm, How::Helper { id }) => {
             kind.if_unused == Verdict::CanBeDeleted && !id.is_empty()
+        }
+        (Remove::Trash | Remove::SaveThenRemoveWorktree, How::Hold { id }) => {
+            kind.if_unused == Verdict::CheckFirst && !id.is_empty()
         }
         (
             Remove::Command {
@@ -567,6 +586,7 @@ pub fn render(request: &Request) -> String {
         text.push('\n');
         let what = match &planned.how {
             How::Trash { .. } => "Move to the Trash",
+            How::Hold { .. } => "Hold",
             How::Worktree { .. } => "Remove the worktree",
             _ => "Delete",
         };
@@ -646,6 +666,13 @@ pub fn render(request: &Request) -> String {
                     shown(id)
                 ));
             }
+            How::Hold { id } => {
+                text.push_str(&format!(
+                    "  moved to Prompting Time's holding folder, deleted after 7 days unless you put it \
+                     back, as its entry {}; its space comes back only once it's deleted\n",
+                    shown(id)
+                ));
+            }
         }
         if let Some((dev, ino)) = planned.identity {
             text.push_str(&format!(
@@ -670,7 +697,7 @@ pub fn render(request: &Request) -> String {
 /// byte-order mark), line and paragraph separators (Zl, Zp), and code points Unicode hasn't
 /// assigned (Cn) yet, by `unicode-general-category`'s tables; and the variation selectors and
 /// Hangul fillers, which are marks and letters that show as nothing.
-fn shown(text: &str) -> String {
+pub fn shown(text: &str) -> String {
     use unicode_general_category::{GeneralCategory as Category, get_general_category};
     text.chars()
         .map(|c| {
@@ -813,6 +840,7 @@ pub fn work(state: &Path, home: &Path) {
                 name: planned.name.clone(),
                 private: planned.private,
                 to_trash: planned.how.to_trash(),
+                to_hold: planned.how.to_hold(),
                 state: CleaningState::Waiting,
                 step: None,
                 done: None,
@@ -854,7 +882,12 @@ pub fn work(state: &Path, home: &Path) {
     let done = cleaning
         .items
         .iter()
-        .filter(|item| matches!(item.state, CleaningState::Deleted | CleaningState::Trashed))
+        .filter(|item| {
+            matches!(
+                item.state,
+                CleaningState::Deleted | CleaningState::Trashed | CleaningState::Held
+            )
+        })
         .count();
     println!(
         "{} cleaned {done} of {} items",

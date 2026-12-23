@@ -197,12 +197,19 @@ Time's storage helper, part of its server, which runs as root, works for Trubbis
   for a tool's check, come from `/proc`. Trubbish runs git only in a checkout its own user owns,
   and treats a Docker whose socket refuses its user as able to use anything, so an item whose
   check can't run is In use, saying why.
-- **Cleaning** takes only Can be deleted folders. The helper deletes each one file by file, whatever
-  tool would clean it on a Mac, and only for a request Prompting Time showed and you confirmed that
-  names the folder's helper ID; Prompting Time keeps those requests in memory, so a clean confirmed
-  before it restarted fails and asks you to clean again. Check first items and Docker's are refused
-  before the confirmation: a Check first item is to wait 7 days in a holding folder before it goes,
-  which the helper can't make yet.
+- **Cleaning.** The helper deletes a Can be deleted folder file by file, whatever tool would clean
+  it on a Mac. A Check first item, which holds work no command makes again, it moves instead into
+  Prompting Time's holding folder, `/data/held`, where Prompting Time deletes it 7 days later: the
+  clean's summary counts it as **Held**, and its space comes back only then. Either way only for a
+  request Prompting Time showed and you confirmed that names the folder's helper ID, and once:
+  Prompting Time keeps those requests in memory, so a clean confirmed before it restarted fails
+  and asks you to clean again. The helper holds only what is on `/data`'s volume, so a Check first
+  item elsewhere, such as in a `/tmp` mounted on its own, can only be deleted, and Trubbish refuses
+  it, before the confirmation when it can tell by the folder's device, else as the item's turn
+  comes. Docker's items are refused before the confirmation.
+- **Held.** The page lists what Prompting Time holds for Trubbish, with when it goes, and **Put
+  back** moves one back to where it was, once you confirm a request naming its held ID; refused if
+  something is there now or the folder it was in is gone.
 
 ## Install from a checkout
 

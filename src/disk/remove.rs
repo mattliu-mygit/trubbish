@@ -481,7 +481,7 @@ fn remove_one(
             Ok((CleaningState::Deleted, Some(saved)))
         }
         How::Docker { .. } => unreachable!("handled above"),
-        How::Helper { .. } => Err(
+        How::Helper { .. } | How::Hold { .. } => Err(
             "only Prompting Time's storage helper removes this item, and it isn't here; nothing was removed"
                 .into(),
         ),

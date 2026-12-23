@@ -275,6 +275,9 @@ pub struct CleaningItem {
     pub private: u64,
     /// It goes to the Trash rather than being deleted.
     pub to_trash: bool,
+    /// It goes to Prompting Time's holding folder, which deletes it 7 days later.
+    #[serde(default)]
+    pub to_hold: bool,
     pub state: CleaningState,
     /// What the remover does now, such as `Saving the uncommitted work`.
     pub step: Option<String>,
@@ -289,6 +292,35 @@ pub struct CleaningItem {
     pub says: Option<String>,
 }
 
+/// What `held` prints for the page: whether Prompting Time's storage helper holds anything for
+/// Trubbish here, on the cloud instance, and what.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct HeldResponse {
+    /// Prompting Time gives Trubbish its storage helper here, which holds Check first items.
+    pub available: bool,
+    pub entries: Vec<Held>,
+}
+
+/// An entry Prompting Time's storage helper holds for Trubbish in its holding folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct Held {
+    /// What `put-back` takes.
+    pub held_id: String,
+    /// Where it was, and goes back to; with U+FFFD for bytes that aren't UTF-8 when `lossy`.
+    pub path: String,
+    #[serde(default)]
+    pub lossy: bool,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    #[ts(type = "number")]
+    pub files: u64,
+    /// When it was held, and when Prompting Time deletes it, in milliseconds since 1970.
+    #[ts(type = "number")]
+    pub held_at: i64,
+    #[ts(type = "number")]
+    pub deletes_at: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CleaningState {
@@ -296,6 +328,8 @@ pub enum CleaningState {
     Working,
     Deleted,
     Trashed,
+    /// In Prompting Time's holding folder, deleted 7 days later unless put back.
+    Held,
     /// Something used it by the time its turn came, or it changed since it was confirmed.
     Skipped,
     Failed,
@@ -327,6 +361,8 @@ fn render() -> String {
         Cleaning::decl(&config),
         CleaningItem::decl(&config),
         CleaningState::decl(&config),
+        HeldResponse::decl(&config),
+        Held::decl(&config),
     ];
     let mut out = HEADER.to_string();
     for declaration in declarations {

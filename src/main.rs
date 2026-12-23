@@ -6,6 +6,7 @@ mod chat;
 mod checks;
 mod clean;
 mod disk;
+mod held;
 mod history;
 mod keep;
 mod kinds;
@@ -148,6 +149,15 @@ enum Command {
         #[arg(long)]
         item: Option<String>,
     },
+    /// Prints what Prompting Time's storage helper holds for Trubbish, on its cloud instance.
+    Held,
+    /// Puts back what Prompting Time's storage helper holds as <held id>, after Prompting Time's
+    /// confirmation.
+    PutBack {
+        held_id: String,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
     /// Answers the agent's approval (--option, with --guide or without) or question (--answer
     /// for each), after Prompting Time's confirmation.
     ChatAnswer {
@@ -212,6 +222,23 @@ fn main() -> ExitCode {
                 Err(clean::Error::Changed) => {
                     eprintln!(
                         "trubbish: the items changed after you confirmed, such as a new scan; nothing was cleaned. Prompting Time shows the new request."
+                    );
+                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
+                }
+            }
+        }
+        Command::Held => held::print(),
+        Command::PutBack { held_id, confirm } => {
+            let mode = match confirm.expect {
+                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
+                None => prompting_time_plugin::confirm::Mode::Print,
+            };
+            match held::put_back(&held_id, &mode) {
+                Ok(()) => Ok(()),
+                Err(clean::Error::Refused(reason)) => Err(reason),
+                Err(clean::Error::Changed) => {
+                    eprintln!(
+                        "trubbish: what Prompting Time holds changed after you confirmed; nothing was put back. Prompting Time shows the new request."
                     );
                     return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
                 }

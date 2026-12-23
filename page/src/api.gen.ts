@@ -233,7 +233,11 @@ private: number,
 /**
  * It goes to the Trash rather than being deleted.
  */
-to_trash: boolean, state: CleaningState, 
+to_trash: boolean, 
+/**
+ * It goes to Prompting Time's holding folder, which deletes it 7 days later.
+ */
+to_hold: boolean, state: CleaningState, 
 /**
  * What the remover does now, such as `Saving the uncommitted work`.
  */
@@ -249,4 +253,24 @@ done: number | null, total: number | null,
  */
 says: string | null, };
 
-export type CleaningState = "waiting" | "working" | "deleted" | "trashed" | "skipped" | "failed";
+export type CleaningState = "waiting" | "working" | "deleted" | "trashed" | "held" | "skipped" | "failed";
+
+export type HeldResponse = { 
+/**
+ * Prompting Time gives Trubbish its storage helper here, which holds Check first items.
+ */
+available: boolean, entries: Array<Held>, };
+
+export type Held = { 
+/**
+ * What `put-back` takes.
+ */
+held_id: string, 
+/**
+ * Where it was, and goes back to; with U+FFFD for bytes that aren't UTF-8 when `lossy`.
+ */
+path: string, lossy: boolean, bytes: number, files: number, 
+/**
+ * When it was held, and when Prompting Time deletes it, in milliseconds since 1970.
+ */
+held_at: number, deletes_at: number, };

@@ -826,29 +826,253 @@ fn on_the_helper_a_can_be_deleted_folder_goes_through_the_helper() {
     assert!(trubbish.home.join("b/node_modules/pkg/index.js").exists());
 }
 
-/// A Check first item would wait in a holding folder before it goes, which the helper can't make
-/// yet, and Docker's items aren't files: both are refused before the confirmation.
+/// Codex's session folders `~/.codex/sessions/2025/<month>`, Check first, each holding a real
+/// `chat.jsonl` the fake disk sizes at 1 GiB, written 60 days ago; `extra` adds to each month's
+/// folder entry, such as `{"own_mount": true}`.
+fn sessions(trubbish: &Trubbish, months: &[&str], extra: Value) -> Vec<Value> {
+    let mut entries = vec![
+        json!({"path": "~/.codex", "kind": "folder"}),
+        json!({"path": "~/.codex/sessions", "kind": "folder"}),
+        json!({"path": "~/.codex/sessions/2025", "kind": "folder"}),
+    ];
+    for month in months {
+        let real = trubbish.home.join(format!(".codex/sessions/2025/{month}"));
+        fs::create_dir_all(&real).unwrap();
+        fs::write(
+            real.join("chat.jsonl"),
+            format!("{{\"month\": \"{month}\"}}\n"),
+        )
+        .unwrap();
+        let mut folder =
+            json!({"path": format!("~/.codex/sessions/2025/{month}"), "kind": "folder"});
+        for (key, value) in extra.as_object().unwrap() {
+            folder[key] = value.clone();
+        }
+        entries.push(folder);
+        entries.push(json!({"path": format!("~/.codex/sessions/2025/{month}/chat.jsonl"), "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()}));
+    }
+    entries
+}
+
+/// `put-back <held id> --print`: the request Prompting Time shows, and its fingerprint.
+fn put_back_print(trubbish: &Trubbish, held_id: &str) -> (String, String) {
+    let out = trubbish.ok(&["put-back", held_id, "--print"]);
+    let fingerprint = out
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("fingerprint: ")
+        .unwrap()
+        .to_owned();
+    (
+        fs::read_to_string(out.lines().next().unwrap()).unwrap(),
+        fingerprint,
+    )
+}
+
+/// What the helper holds for Trubbish, by `held`.
+fn held(trubbish: &Trubbish) -> Vec<Value> {
+    let held = trubbish.json(&["held"]);
+    assert_eq!(held["available"], true, "{held:#}");
+    held["entries"].as_array().unwrap().clone()
+}
+
+/// On the helper, a Check first item, which holds work no command makes again, goes to Prompting
+/// Time's holding folder by the helper's `hold`, named in the confirmation by its id; `held`
+/// lists it, with when Prompting Time deletes it, 7 days on; and Put back, confirmed by its held
+/// ID, moves it back.
 #[test]
-fn on_the_helper_check_first_and_docker_items_are_refused() {
+fn on_the_helper_a_check_first_item_is_held_listed_and_put_back() {
+    let trubbish = Trubbish::on_helper();
+    trubbish.disk(400 * GIB, json!(sessions(&trubbish, &["01"], json!({}))));
+    let _running = scanned(&trubbish, false);
+    let month = trubbish.path("~/.codex/sessions/2025/01");
+    let text = confirm(&trubbish, &[&month]);
+    assert!(text.contains(&format!("Hold {month}\n")), "{text}");
+    assert!(
+        text.contains("moved to Prompting Time's holding folder, deleted after 7 days unless you put it back, as its entry t"),
+        "{text}"
+    );
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(month.clone(), "held".into())],
+        "{cleaning:#}"
+    );
+    assert_eq!(cleaning["items"][0]["to_hold"], true);
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(
+        says.starts_with("held as held-") && says.contains("unless you put it back"),
+        "{says}"
+    );
+    assert!(!Path::new(&month).exists());
+    assert!(trubbish.root.join("held/1/01/chat.jsonl").exists());
+
+    let entries = held(&trubbish);
+    assert_eq!(entries.len(), 1, "{entries:#?}");
+    assert_eq!(entries[0]["path"], month.as_str());
+    let held_id = entries[0]["held_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        entries[0]["deletes_at"].as_i64().unwrap() - entries[0]["held_at"].as_i64().unwrap(),
+        7 * 86_400_000
+    );
+
+    let (text, fingerprint) = put_back_print(&trubbish, &held_id);
+    assert!(
+        text.starts_with(&format!("Put back {month}\n  held ID {held_id}\n")),
+        "{text}"
+    );
+    trubbish.prompting_time_confirms(&text, &fingerprint);
+    let said = trubbish.ok(&["put-back", &held_id, "--expect", &fingerprint]);
+    assert_eq!(said.trim(), format!("Put back {month}."));
+    assert_eq!(
+        fs::read_to_string(Path::new(&month).join("chat.jsonl")).unwrap(),
+        "{\"month\": \"01\"}\n"
+    );
+    assert!(held(&trubbish).is_empty());
+}
+
+/// Put back says why it can't: something is where the entry was (`occupied`), or the folder it
+/// was in is gone (`gone`); either way it stays held. The helper takes a confirmation once, so the
+/// same confirmed request run again is refused.
+#[test]
+fn on_the_helper_put_back_reports_occupied_and_gone_and_takes_a_confirmation_once() {
+    let trubbish = Trubbish::on_helper();
+    trubbish.disk(
+        400 * GIB,
+        json!(sessions(&trubbish, &["01", "02"], json!({}))),
+    );
+    let _running = scanned(&trubbish, false);
+    let (first, second) = (
+        trubbish.path("~/.codex/sessions/2025/01"),
+        trubbish.path("~/.codex/sessions/2025/02"),
+    );
+    confirm(&trubbish, &[&first, &second]);
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [
+            (first.clone(), "held".into()),
+            (second.clone(), "held".into())
+        ],
+        "{cleaning:#}"
+    );
+    let entries = held(&trubbish);
+    let id_of = |path: &str| {
+        entries.iter().find(|entry| entry["path"] == path).unwrap()["held_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (first_id, second_id) = (id_of(&first), id_of(&second));
+
+    fs::create_dir_all(&first).unwrap();
+    let (text, fingerprint) = put_back_print(&trubbish, &first_id);
+    trubbish.prompting_time_confirms(&text, &fingerprint);
+    let error = trubbish.refused(&["put-back", &first_id, "--expect", &fingerprint]);
+    assert!(
+        error.contains(&format!("something is at {first} now, so it stays held")),
+        "{error}"
+    );
+    fs::remove_dir(&first).unwrap();
+    let error = trubbish.refused(&["put-back", &first_id, "--expect", &fingerprint]);
+    assert!(error.contains("used for this id already"), "{error}");
+    assert!(!Path::new(&first).exists());
+
+    fs::remove_dir_all(trubbish.home.join(".codex/sessions/2025")).unwrap();
+    let (text, fingerprint) = put_back_print(&trubbish, &second_id);
+    trubbish.prompting_time_confirms(&text, &fingerprint);
+    let error = trubbish.refused(&["put-back", &second_id, "--expect", &fingerprint]);
+    assert!(
+        error.contains("it stays held") && error.contains("folder it was in is gone"),
+        "{error}"
+    );
+    assert_eq!(held(&trubbish).len(), 2);
+}
+
+/// A clean's confirmation is used once too: once an item is held and put back, the same folder
+/// again, its confirmed clean run again holds nothing.
+#[test]
+fn on_the_helper_a_confirmed_clean_run_again_is_refused() {
+    let trubbish = Trubbish::on_helper();
+    trubbish.disk(400 * GIB, json!(sessions(&trubbish, &["01"], json!({}))));
+    let _running = scanned(&trubbish, false);
+    let month = trubbish.path("~/.codex/sessions/2025/01");
+    let (text, fingerprint) = print(&trubbish, &[&month]);
+    trubbish.prompting_time_confirms(&text, &fingerprint);
+    trubbish.ok(&expect_args(&[&month], &fingerprint));
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(month.clone(), "held".into())],
+        "{cleaning:#}"
+    );
+    let held_id = held(&trubbish)[0]["held_id"].as_str().unwrap().to_owned();
+    let (back, back_fingerprint) = put_back_print(&trubbish, &held_id);
+    trubbish.prompting_time_confirms(&back, &back_fingerprint);
+    trubbish.ok(&["put-back", &held_id, "--expect", &back_fingerprint]);
+    trubbish.ok(&["clean-dismiss"]);
+
+    trubbish.ok(&expect_args(&[&month], &fingerprint));
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(month.clone(), "failed".into())],
+        "{cleaning:#}"
+    );
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(says.contains("used for this id already"), "{says}");
+    assert!(Path::new(&month).join("chat.jsonl").exists());
+    assert!(held(&trubbish).is_empty());
+}
+
+/// A Check first item the helper can't hold, being on another volume than its holding folder,
+/// can only be deleted, which Trubbish doesn't do to one: refused at the confirmation when
+/// Trubbish can tell by its device, else the item fails with why.
+#[test]
+fn on_the_helper_a_check_first_item_on_another_volume_is_not_held() {
+    let trubbish = Trubbish::on_helper();
+    trubbish.disk(
+        400 * GIB,
+        json!(sessions(&trubbish, &["01"], json!({"other_volume": true}))),
+    );
+    let running = scanned(&trubbish, false);
+    let month = trubbish.path("~/.codex/sessions/2025/01");
+    let error = trubbish.refused(&["clean", &month, "--print"]);
+    assert!(
+        error.contains("on another volume than Prompting Time's holding folder")
+            && error.contains("can only be deleted, not held"),
+        "{error}"
+    );
+    drop(running);
+
+    trubbish.disk(
+        400 * GIB,
+        json!(sessions(&trubbish, &["01"], json!({"own_mount": true}))),
+    );
+    let _running = scanned(&trubbish, false);
+    confirm(&trubbish, &[&month]);
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(month.clone(), "failed".into())],
+        "{cleaning:#}"
+    );
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(says.contains("can only be deleted, not held"), "{says}");
+    assert!(Path::new(&month).join("chat.jsonl").exists());
+}
+
+/// Docker's items aren't files, so the helper can't clean them: refused before the confirmation.
+#[test]
+fn on_the_helper_docker_items_are_refused() {
     let trubbish = Trubbish::on_helper();
     trubbish.machine(
         400 * GIB,
-        json!([
-            {"path": "~/.codex", "kind": "folder"},
-            {"path": "~/.codex/sessions", "kind": "folder"},
-            {"path": "~/.codex/sessions/2025", "kind": "folder"},
-            {"path": "~/.codex/sessions/2025/01", "kind": "folder"},
-            {"path": "~/.codex/sessions/2025/01/chat.jsonl", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
-        ]),
+        json!([]),
         json!({"docker": {"volumes": [{"name": "a".repeat(64), "size": 2 * GIB}]}}),
     );
     let _running = scanned(&trubbish, false);
-    let sessions = trubbish.path("~/.codex/sessions/2025/01");
-    let error = trubbish.refused(&["clean", &sessions, "--print"]);
-    assert!(
-        error.contains("is Check first") && error.contains("only Can be deleted items"),
-        "{error}"
-    );
     let volume = format!("docker:volume:{}", "a".repeat(64));
     let error = trubbish.refused(&["clean", &volume, "--print"]);
     assert!(error.contains("cleans only files"), "{error}");

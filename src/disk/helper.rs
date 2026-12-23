@@ -42,8 +42,8 @@ use super::{
     RemoveEvent, Space,
 };
 use crate::clean::{self, Confirmed, Planned};
-use crate::page_types::CleaningState;
-use crate::{Result, settings, state};
+use crate::page_types::{CleaningState, Held};
+use crate::{Result, settings, state, status};
 
 /// How long one request may take: `sizes` of a folder measures everything below it.
 const LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -148,12 +148,16 @@ impl Helper {
         progress: &mut dyn FnMut(RemoveEvent),
     ) -> Result<(CleaningState, Option<String>)> {
         let skipped = |why: String| Ok((CleaningState::Skipped, Some(why)));
-        let clean::How::Helper { id } = &planned.how else {
-            return Err(
-                "Prompting Time's storage helper removes what Trubbish cleans here, and this item \
-                 goes another way; nothing was removed"
-                    .into(),
-            );
+        let (id, verb) = match &planned.how {
+            clean::How::Helper { id } => (id, "remove"),
+            clean::How::Hold { id } => (id, "hold"),
+            _ => {
+                return Err(
+                    "Prompting Time's storage helper removes or holds what Trubbish cleans here, \
+                     and this item goes another way; nothing was removed"
+                        .into(),
+                );
+            }
         };
         let path = Path::new(&planned.id);
         if let Some(why) = super::protected(path, &self.home) {
@@ -180,18 +184,40 @@ impl Helper {
         }
         progress(RemoveEvent::Working {
             at,
-            step: "Prompting Time's storage helper is deleting it".into(),
+            step: if verb == "hold" {
+                "Prompting Time's storage helper is moving it to its holding folder".into()
+            } else {
+                "Prompting Time's storage helper is deleting it".into()
+            },
             done: None,
             total: None,
         });
         match self
             .client
-            .ask(&json!({"verb": "remove", "id": id, "expect": fingerprint}))?
+            .ask(&json!({"verb": verb, "id": id, "expect": fingerprint}))?
         {
+            Ok(reply) if verb == "hold" => {
+                let held: Held = serde_json::from_value(reply["held"].clone()).map_err(|error| {
+                    format!("Prompting Time's storage helper's hold doesn't fit its protocol: {error}")
+                })?;
+                Ok((
+                    CleaningState::Held,
+                    Some(format!(
+                        "held as {}; deleted {} unless you put it back",
+                        held.held_id,
+                        status::local_seconds(held.deletes_at / 1000)
+                    )),
+                ))
+            }
             Ok(_) => Ok((CleaningState::Deleted, None)),
+            // On another mount than the holding folder's, as /tmp may be: a hold would be a copy.
+            Err(refused) if verb == "hold" && refused.code == "other_mount" => Err(format!(
+                "it can only be deleted, not held: {} Nothing was removed",
+                refused.message
+            )),
             Err(refused) if refused.code == "not_confirmed" => Err(format!(
                 "Prompting Time's storage helper refused: {} Prompting Time keeps what you \
-                 confirmed only until it restarts, so clean it again",
+                 confirmed only until it restarts, and takes it once",
                 refused.message
             )),
             Err(refused) if refused.code == "gone" => skipped("it's gone already".into()),
@@ -375,7 +401,7 @@ impl Disk for Helper {
                     progress,
                 )
                 .unwrap_or_else(|error| (CleaningState::Failed, Some(error)));
-            if state == CleaningState::Deleted
+            if matches!(state, CleaningState::Deleted | CleaningState::Held)
                 && let Some(folder) = Path::new(&planned.id).parent()
             {
                 emptied.push(folder.to_owned());
@@ -526,6 +552,41 @@ enum Found {
     Gone,
     /// A folder the helper works beneath, whose folder it doesn't list.
     Root,
+}
+
+/// The entries Prompting Time's storage helper holds for Trubbish, from its `held`.
+pub fn held(socket: &Path) -> Result<Vec<Held>> {
+    let client = Client {
+        socket: socket.to_owned(),
+    };
+    match client.ask(&json!({"verb": "held"}))? {
+        Ok(mut reply) => serde_json::from_value(reply["entries"].take()).map_err(|error| {
+            format!(
+                "Prompting Time's storage helper's held entries don't fit its protocol: {error}"
+            )
+        }),
+        Err(refused) => Err(format!(
+            "Prompting Time's storage helper can't list what it holds: {}",
+            refused.message
+        )),
+    }
+}
+
+/// Has Prompting Time's storage helper move the entry it holds as `held_id` back where it was,
+/// with the fingerprint of the request Matt confirmed, which names it: Ok, or the helper's refusal
+/// code, such as `occupied` or `gone`, and its words.
+pub fn restore(
+    socket: &Path,
+    held_id: &str,
+    fingerprint: &str,
+) -> Result<std::result::Result<(), (String, String)>> {
+    let client = Client {
+        socket: socket.to_owned(),
+    };
+    Ok(client
+        .ask(&json!({"verb": "restore", "held_id": held_id, "expect": fingerprint}))?
+        .map(|_| ())
+        .map_err(|refused| (refused.code, refused.message)))
 }
 
 /// What `sizes` asks about.

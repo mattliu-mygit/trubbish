@@ -36,10 +36,13 @@ rewrites it, and `cargo test` fails while it is stale.
   remove`, and `sandbox.rs` its per-request Seatbelt profile or Landlock rules. `helper.rs` is the
   `Disk` on Prompting Time's cloud instance, chosen when `PROMPTING_TIME_STORAGE_HELPER` names the
   storage helper's socket: the helper, which runs as root, lists sizes, says which processes use a
-  path, and removes a folder only for a request Prompting Time showed and Matt confirmed; a scan
-  there walks `/data` and `/tmp`, and a clean takes only Can be deleted folders.
+  path, and removes a folder, or holds a Check first one for 7 days in Prompting Time's holding
+  folder, only for a request Prompting Time showed and Matt confirmed, once; a scan there walks
+  `/data` and `/tmp`, and a clean takes only folders, not Docker's items.
 - `src/clean.rs`: `clean --print`/`--expect`, the only code that makes a `Confirmed`; the clean
   `trubbish run` works through, its progress file, `clean-stop`, and the end summary.
+- `src/held.rs`: `held`, what Prompting Time's storage helper holds for Trubbish, and `put-back
+  --print`/`--expect`, which moves one back once Matt confirms a request naming its held ID.
 - `src/kinds.rs`: `KINDS`, the one reviewed table of what Trubbish recognizes, its checks, how it
   would be removed, and its verdict when unused. Only what a command makes again may be Can be
   deleted; a kind holding the user's work is at most Check first.

@@ -29,7 +29,7 @@ mod sandbox;
 
 pub use direct::Direct;
 pub use fake::Fake;
-pub use helper::Helper;
+pub use helper::{Helper, held, restore};
 pub use remove::{
     Event as RemoveEvent, child as remove_child, protected, trash_folder, worktree_admin,
 };
@@ -393,7 +393,7 @@ pub struct Space {
 /// instance where the helper runs.
 const HELPER_SOCKET: &str = "PROMPTING_TIME_STORAGE_HELPER";
 
-fn helper_socket() -> Option<PathBuf> {
+pub fn helper_socket() -> Option<PathBuf> {
     std::env::var_os(HELPER_SOCKET)
         .filter(|socket| !socket.is_empty())
         .map(PathBuf::from)
@@ -415,6 +415,16 @@ pub fn helper_roots() -> Option<Vec<PathBuf>> {
         return Some(std::env::split_paths(&roots).collect());
     }
     Some(vec![PathBuf::from("/data"), PathBuf::from("/tmp")])
+}
+
+/// The device of the volume Prompting Time's holding folder is on, `/data`'s, the first folder the
+/// storage helper works beneath: it holds only what is on that volume. None without the helper,
+/// or when Trubbish can't read it, when the helper's own refusal says so.
+pub fn holding_volume() -> Option<u64> {
+    let roots = helper_roots()?;
+    fs::metadata(roots.first()?)
+        .ok()
+        .map(|metadata| metadata.dev())
 }
 
 /// The `Disk` this process uses: `Helper` when Prompting Time gives it the storage helper, else
