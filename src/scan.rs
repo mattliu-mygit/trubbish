@@ -609,7 +609,12 @@ mod tests {
                 .iter()
                 .map(|check| check.check.as_str())
                 .collect::<Vec<_>>(),
-            ["processes", "project_processes", "recent_writes"]
+            [
+                "processes",
+                "project_processes",
+                "containers",
+                "recent_writes"
+            ]
         );
         assert!(scan.items[1].temporary);
         assert!(!scan.items[0].temporary);

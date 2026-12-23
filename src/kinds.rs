@@ -139,6 +139,7 @@ const CODEX: Tool = Tool {
 const BUILD: &[Check] = &[
     Check::Processes,
     Check::ProjectProcesses,
+    Check::ContainerUses,
     Check::RecentWrites,
 ];
 const CACHE: &[Check] = &[Check::Processes, Check::RecentWrites];

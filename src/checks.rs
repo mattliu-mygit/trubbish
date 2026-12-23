@@ -309,22 +309,32 @@ fn containers(target: &Target, machine: &Machine) -> CheckResult {
     let state = |running: bool| if running { "running" } else { "stopped" };
     match target {
         Target::Path { path, .. } => {
-            // Only a running container uses a folder; a stopped one's mounts say nothing.
+            // Only a running container uses a folder; a stopped one's mounts say nothing. A
+            // container's processes run in Docker's VM on a Mac, where the process checks can't
+            // see them, so a mount of anything holding the item, its project included, counts as
+            // using it, such as `~/repos/app` mounted for its `node_modules`.
             let using: Vec<String> = docker
                 .containers
                 .iter()
-                .filter(|container| {
-                    container.running
-                        && container
-                            .mounts
-                            .iter()
-                            .any(|mount| Path::new(mount).starts_with(path))
-                })
-                .map(|container| {
-                    format!(
-                        "container {} (running) mounts a folder in it",
-                        container.name
-                    )
+                .filter(|container| container.running)
+                .flat_map(|container| {
+                    container.mounts.iter().filter_map(|mount| {
+                        let mount = Path::new(mount);
+                        if mount.starts_with(path) {
+                            Some(format!(
+                                "container {} (running) mounts a folder in it",
+                                container.name
+                            ))
+                        } else if path.starts_with(mount) {
+                            Some(format!(
+                                "container {} (running) mounts {}, which holds it",
+                                container.name,
+                                mount.display()
+                            ))
+                        } else {
+                            None
+                        }
+                    })
                 })
                 .collect();
             match using.first() {
@@ -613,7 +623,8 @@ mod tests {
             json!({}),
             json!({"containers": [
                 {"name": "db-1", "running": true, "mounts": ["app_db", "/tmp/wt/init.sql"]},
-                {"name": "old", "running": false, "mounts": ["/tmp/other/x"]}
+                {"name": "old", "running": false, "mounts": ["/tmp/other/x"]},
+                {"name": "dev", "running": true, "mounts": ["/tmp/app"]}
             ]}),
         );
         assert_eq!(
@@ -634,7 +645,36 @@ mod tests {
             )
             .0
         );
-        assert!(check(Check::ContainerUses, &path("/tmp/wt"), 0, &disk).0);
+        assert_eq!(
+            check(Check::ContainerUses, &path("/tmp/wt"), 0, &disk),
+            (
+                true,
+                "container db-1 (running) mounts a folder in it".into()
+            )
+        );
+        // A mount that holds the item, as a project mounted for its build output.
+        assert_eq!(
+            check(
+                Check::ContainerUses,
+                &path("/tmp/app/node_modules"),
+                0,
+                &disk
+            ),
+            (
+                true,
+                "container dev (running) mounts /tmp/app, which holds it".into()
+            )
+        );
+        assert!(
+            !check(
+                Check::ContainerUses,
+                &path("/tmp/application/target"),
+                0,
+                &disk
+            )
+            .0,
+            "a name that starts like the mount's isn't in it"
+        );
         assert!(
             !check(Check::ContainerUses, &path("/tmp/other"), 0, &disk).0,
             "stopped"

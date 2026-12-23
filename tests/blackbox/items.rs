@@ -184,3 +184,42 @@ fn keep_and_unkeep_change_the_verdict_at_once_and_the_shared_file_keeps_too() {
             .contains("isn't an absolute path")
     );
 }
+
+/// A running container with the project mounted uses its `node_modules`: on a Mac its processes run
+/// in Docker's VM, where the process checks can't see them.
+#[test]
+fn a_running_container_that_mounts_the_project_uses_its_build_output() {
+    let trubbish = Trubbish::new();
+    let old = now() - 5 * 86_400;
+    trubbish.machine(
+        358 * GIB,
+        json!([
+            folder("~/repos"),
+            folder("~/repos/app"),
+            file("~/repos/app/package.json", 1, old),
+            folder("~/repos/app/node_modules"),
+            file("~/repos/app/node_modules/pkg", 2 * GIB, old),
+            folder("~/repos/idle"),
+            file("~/repos/idle/package.json", 1, old),
+            folder("~/repos/idle/node_modules"),
+            file("~/repos/idle/node_modules/pkg", 2 * GIB, old),
+        ]),
+        json!({"docker": {"containers": [
+            {"name": "app-dev-1", "running": true, "mounts": ["~/repos/app"]},
+            {"name": "idle-dev-1", "running": false, "mounts": ["~/repos/idle"]}
+        ]}}),
+    );
+    let scan = trubbish.scan_once();
+    assert_eq!(
+        Trubbish::item(&scan, &trubbish.path("~/repos/app/node_modules"))["verdict"],
+        json!({"is": "in_use", "reasons": [format!(
+            "container app-dev-1 (running) mounts {}, which holds it",
+            trubbish.path("~/repos/app")
+        )]})
+    );
+    assert_eq!(
+        Trubbish::item(&scan, &trubbish.path("~/repos/idle/node_modules"))["verdict"],
+        json!({"is": "can_be_deleted"}),
+        "a stopped container uses nothing"
+    );
+}
