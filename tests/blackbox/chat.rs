@@ -148,6 +148,8 @@ fn the_agent_calls_explain_without_asking() {
             "keep",
             "clean",
             "clean_progress",
+            "memory_list",
+            "memory_stop",
             "propose"
         ])
     );

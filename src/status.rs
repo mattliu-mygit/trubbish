@@ -12,12 +12,16 @@ use jiff::tz::TimeZone;
 use prompting_time_plugin::run_lock;
 use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, Status};
 
-use crate::page_types::{ScanStep, Totals};
+use crate::page_types::{Pressure, ScanStep, Totals};
 use crate::settings::Settings;
-use crate::{Result, disk, history, run, scan, scan_progress, settings, state};
+use crate::{Result, disk, history, memory, run, scan, scan_progress, settings, state};
 
 /// The status group of the low-disk item, as `prompting-time-plugin.json` declares it.
 const LOW_DISK: &str = "low-disk";
+/// The status group of the memory item, its sibling.
+const MEMORY: &str = "memory";
+/// How long pressure stays at warning before Trubbish warns; critical warns at once.
+const WARN_AFTER: i64 = 2 * 60;
 
 pub fn print() -> Result<()> {
     let state = state::dir()?;
@@ -107,7 +111,53 @@ fn status(state: &Path, home: &Path) -> Status {
             actions: Vec::new(),
         });
     }
+    if let Ok(Some(current)) = memory::read_current(state) {
+        items.extend(memory_item(&current, memory::now()));
+    }
     Status::new(Some(Agent { words, dot }), blockers, items)
+}
+
+/// The memory item while a fresh reading's pressure is critical, or has been at warning or above
+/// for 2 minutes, naming the largest group, such as
+/// `Memory critical: cargo test in ~/repos/app, 6.1 GiB`.
+fn memory_item(current: &memory::Current, now: i64) -> Option<Item> {
+    if now - current.sampled_at > memory::FRESH_SECONDS {
+        return None;
+    }
+    let since = current.elevated_since?;
+    let title = match current.pressure {
+        Pressure::Critical => "Memory critical",
+        Pressure::Warning if now - since >= WARN_AFTER => "Memory pressure warning",
+        _ => return None,
+    };
+    let title = match current.biggest() {
+        Some(biggest) => format!(
+            "{title}: {}, {}",
+            biggest.named(),
+            gib(biggest.group.footprint)
+        ),
+        None => title.to_string(),
+    };
+    Some(Item {
+        id: MEMORY.into(),
+        group: MEMORY.into(),
+        title,
+        detail: Some(format!(
+            "{} of {} used, swap {} of {}. Trubbish warns when memory pressure stays at warning for 2 minutes or turns critical.",
+            gib(current.used),
+            gib(current.total),
+            gib(current.swap_used),
+            gib(current.swap_total)
+        )),
+        dot: Dot::Attention,
+        project: None,
+        // Hide keeps the item out of Needs you until pressure rises again.
+        updated_at: Timestamp::from_second(since)
+            .unwrap_or_else(|_| Timestamp::now())
+            .to_string(),
+        route: "/".into(),
+        actions: Vec::new(),
+    })
 }
 
 /// Such as `150 GiB can be deleted`.
@@ -159,7 +209,64 @@ pub fn gib(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::gib;
+    use super::*;
+    use crate::memory::{Current, Tracked};
+    use crate::page_types::{MemoryGroup, MemoryKind, MemoryVerdict, StopHow, StopVerdict};
+
+    #[test]
+    fn memory_warns_after_2_minutes_at_warning_or_at_once_when_critical_naming_the_largest_group() {
+        let now = 1_798_050_000;
+        let group = |label: &str, kind, footprint| Tracked {
+            group: MemoryGroup {
+                id: format!("{label}:1:1"),
+                kind,
+                label: label.into(),
+                where_: (kind == MemoryKind::Build).then(|| "~/repos/app".into()),
+                footprint,
+                cpu_percent: 0.0,
+                idle_seconds: 0,
+                processes: Vec::new(),
+                verdict: MemoryVerdict {
+                    is: StopVerdict::CheckFirst,
+                    reasons: Vec::new(),
+                },
+                how: StopHow::Stop,
+            },
+            root_pid: 1,
+            root_start: 1,
+            bundle_id: None,
+        };
+        let mut current = Current {
+            sampled_at: now - 5,
+            pressure: Pressure::Warning,
+            elevated_since: Some(now - 90),
+            groups: vec![
+                group("macOS and other users", MemoryKind::System, 9 << 30),
+                group("cargo test", MemoryKind::Build, 6_550_000_000),
+                group("Slack", MemoryKind::App, 1 << 30),
+            ],
+            ..Current::default()
+        };
+        assert!(memory_item(&current, now).is_none());
+        current.elevated_since = Some(now - 120);
+        assert_eq!(
+            memory_item(&current, now).unwrap().title,
+            "Memory pressure warning: cargo test in ~/repos/app, 6.1 GiB"
+        );
+        current.pressure = Pressure::Critical;
+        current.elevated_since = Some(now - 10);
+        let item = memory_item(&current, now).unwrap();
+        assert_eq!(
+            item.title,
+            "Memory critical: cargo test in ~/repos/app, 6.1 GiB"
+        );
+        assert_eq!(item.group, "memory");
+        // A stale reading warns of nothing: Trubbish isn't sampling.
+        assert!(memory_item(&current, now + 120).is_none());
+        current.pressure = Pressure::Normal;
+        current.elevated_since = None;
+        assert!(memory_item(&current, now).is_none());
+    }
 
     #[test]
     fn gib_keeps_a_decimal_only_under_10() {

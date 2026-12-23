@@ -9,5 +9,6 @@ mod helper;
 mod history;
 mod items;
 mod manifest;
+mod memory;
 mod scans;
 mod settings;

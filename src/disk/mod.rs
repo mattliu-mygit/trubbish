@@ -22,7 +22,7 @@ mod docker;
 mod fake;
 pub mod git;
 mod helper;
-mod processes;
+pub(crate) mod processes;
 pub mod programs;
 mod remove;
 mod sandbox;

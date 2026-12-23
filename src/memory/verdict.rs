@@ -1,0 +1,347 @@
+//! Each group's verdict, in plain words:
+//!
+//! - **Can be stopped**, leftovers: a build or server left behind (launchd took its first
+//!   process when what started it ended) that used under 1% CPU for 10 minutes; a build from an
+//!   agent session that ended; a server idle for more than an hour. The agent's `memory_stop`
+//!   stops these itself.
+//! - **Check first**: apps, agent sessions, builds using CPU, Docker's VM, anything else of the
+//!   user's. Only a `memory-stop` Matt confirms stops one.
+//! - **Never**: the system's and other users' processes, Prompting Time, Trubbish, the chat's own
+//!   agent session, and anything Prompting Time or Trubbish started.
+
+use std::collections::HashMap;
+
+use super::groups::{self, Group};
+use super::{Origin, Proc, duration_words};
+use crate::page_types::{MemoryKind, MemoryVerdict, StopHow, StopVerdict};
+
+/// How long a left-behind build or server must use under 1% CPU to be a leftover.
+pub const LEFT_IDLE: i64 = 10 * 60;
+/// How long a server must use under 1% CPU to be a leftover, its parent alive or not.
+pub const SERVER_IDLE: i64 = 60 * 60;
+/// Under this much CPU, 100 a core, a group is idle.
+pub const BUSY_PERCENT: f64 = 1.0;
+
+/// What a verdict reads of a group.
+pub struct Facts<'a> {
+    pub kind: MemoryKind,
+    /// Why it is never stopped, such as `Prompting Time started it`.
+    pub protected: Option<String>,
+    /// launchd took its first process: what started it ended.
+    pub left_behind: bool,
+    /// What its first process was started under while that lived.
+    pub origin: Option<&'a Origin>,
+    pub cpu_percent: f64,
+    pub idle_seconds: i64,
+}
+
+pub fn judge(facts: &Facts) -> MemoryVerdict {
+    let verdict = |is, reasons: Vec<String>| MemoryVerdict { is, reasons };
+    if let Some(why) = &facts.protected {
+        return verdict(StopVerdict::Never, vec![why.clone()]);
+    }
+    let activity = if facts.cpu_percent >= BUSY_PERCENT {
+        "using CPU now".to_string()
+    } else {
+        format!("idle {}", duration_words(facts.idle_seconds))
+    };
+    let idle = facts.cpu_percent < BUSY_PERCENT;
+    match facts.kind {
+        MemoryKind::System => verdict(
+            StopVerdict::Never,
+            vec!["macOS's own, or another user's".into()],
+        ),
+        MemoryKind::Build | MemoryKind::Server if facts.left_behind => {
+            if let (MemoryKind::Build, Some(Origin::Agent(session))) = (facts.kind, facts.origin) {
+                return verdict(
+                    StopVerdict::CanBeStopped,
+                    vec![format!("{activity}, its agent session ({session}) ended")],
+                );
+            }
+            let gone = match facts.origin {
+                Some(Origin::Agent(session)) => format!("its agent session ({session}) ended"),
+                Some(Origin::From(what)) => format!("{what}, which started it, is gone"),
+                None => "its terminal is gone".into(),
+            };
+            if idle && facts.idle_seconds >= LEFT_IDLE {
+                verdict(
+                    StopVerdict::CanBeStopped,
+                    vec![format!("{activity}, {gone}")],
+                )
+            } else {
+                verdict(StopVerdict::CheckFirst, vec![format!("{activity}, {gone}")])
+            }
+        }
+        MemoryKind::Server if idle && facts.idle_seconds >= SERVER_IDLE => verdict(
+            StopVerdict::CanBeStopped,
+            vec![format!("a dev or language server, {activity}")],
+        ),
+        MemoryKind::Server => verdict(
+            StopVerdict::CheckFirst,
+            vec![format!("a dev or language server, {activity}")],
+        ),
+        MemoryKind::Build => {
+            let under = match facts.origin {
+                Some(Origin::From(what)) => format!(", started from {what}"),
+                _ => String::new(),
+            };
+            verdict(StopVerdict::CheckFirst, vec![format!("{activity}{under}")])
+        }
+        MemoryKind::Agent => verdict(
+            StopVerdict::CheckFirst,
+            vec![format!("an agent session, {activity}")],
+        ),
+        MemoryKind::App => verdict(
+            StopVerdict::CheckFirst,
+            vec!["an app: Quit lets it save your work".into()],
+        ),
+        MemoryKind::Docker => verdict(
+            StopVerdict::CheckFirst,
+            vec!["Docker's VM: quitting it stops every container".into()],
+        ),
+        MemoryKind::Other => verdict(StopVerdict::CheckFirst, vec![activity]),
+    }
+}
+
+/// How a group goes: an app, or Docker's VM, quits when its bundle ID is known; the rest stop.
+pub fn how(kind: MemoryKind, bundle_id: Option<&str>) -> StopHow {
+    match (kind, bundle_id) {
+        (MemoryKind::App | MemoryKind::Docker, Some(_)) => StopHow::Quit,
+        _ => StopHow::Stop,
+    }
+}
+
+/// Whether `proc` is Prompting Time's.
+fn is_prompting_time(proc: &Proc) -> bool {
+    proc.name == "prompting-time"
+        || proc.name == "Prompting Time"
+        || (proc.exe.as_ref()).is_some_and(|exe| {
+            exe.to_string_lossy().contains("/Prompting Time.app/")
+                || exe.file_name().is_some_and(|name| name == "prompting-time")
+        })
+}
+
+/// Whether `proc` is a Trubbish program.
+fn is_trubbish(proc: &Proc) -> bool {
+    proc.name == "trubbish"
+        || (proc.exe.as_ref())
+            .is_some_and(|exe| exe.file_name().is_some_and(|name| name == "trubbish"))
+}
+
+/// Why `group` is never stopped, if it isn't to be: it is Prompting Time's, or Trubbish's own
+/// (its first process is a Trubbish program, or it holds `trubbish run`, `me`), or either started
+/// it: the chat's agents are `trubbish run`'s children.
+pub fn protected(
+    group: &Group,
+    procs: &[Proc],
+    by_pid: &HashMap<u32, usize>,
+    me: u32,
+) -> Option<String> {
+    let root = group.root?;
+    if group
+        .members
+        .iter()
+        .any(|&at| is_prompting_time(&procs[at]))
+    {
+        return Some("Prompting Time".into());
+    }
+    if procs[root].pid == me || is_trubbish(&procs[root]) {
+        return Some("Trubbish itself".into());
+    }
+    if group.members.iter().any(|&at| procs[at].pid == me) {
+        return Some("it holds Trubbish".into());
+    }
+    let above = groups::ancestors(procs, by_pid, root);
+    if above.iter().any(|&at| is_prompting_time(&procs[at])) {
+        return Some("Prompting Time started it".into());
+    }
+    if above.iter().any(|&at| procs[at].pid == me) {
+        return Some("this chat's own agent, which Trubbish runs".into());
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::groups::tests::proc;
+
+    fn facts(kind: MemoryKind) -> Facts<'static> {
+        Facts {
+            kind,
+            protected: None,
+            left_behind: false,
+            origin: None,
+            cpu_percent: 0.0,
+            idle_seconds: 0,
+        }
+    }
+
+    fn is(facts: &Facts) -> StopVerdict {
+        judge(facts).is
+    }
+
+    #[test]
+    fn a_left_behind_build_idle_10_minutes_or_from_an_ended_session_can_be_stopped() {
+        let left = Facts {
+            left_behind: true,
+            idle_seconds: 3 * 3600,
+            ..facts(MemoryKind::Build)
+        };
+        assert_eq!(
+            judge(&left),
+            MemoryVerdict {
+                is: StopVerdict::CanBeStopped,
+                reasons: vec!["idle 3 h, its terminal is gone".into()]
+            }
+        );
+        // Not yet idle long enough, or busy.
+        let recent = Facts {
+            idle_seconds: 5 * 60,
+            ..facts(MemoryKind::Build)
+        };
+        assert_eq!(
+            is(&Facts {
+                left_behind: true,
+                ..recent
+            }),
+            StopVerdict::CheckFirst
+        );
+        let busy = Facts {
+            left_behind: true,
+            cpu_percent: 180.0,
+            ..facts(MemoryKind::Build)
+        };
+        assert_eq!(is(&busy), StopVerdict::CheckFirst);
+        // Its agent session ended: a leftover even while it runs.
+        let session = Origin::Agent("claude in ~/repos/app".into());
+        let orphan = Facts {
+            origin: Some(&session),
+            ..busy
+        };
+        assert_eq!(
+            judge(&orphan).reasons,
+            ["using CPU now, its agent session (claude in ~/repos/app) ended"]
+        );
+        assert_eq!(is(&orphan), StopVerdict::CanBeStopped);
+        // Its parent alive, it's the user's to decide.
+        let alive = Facts {
+            idle_seconds: 9 * 3600,
+            ..facts(MemoryKind::Build)
+        };
+        assert_eq!(is(&alive), StopVerdict::CheckFirst);
+    }
+
+    #[test]
+    fn a_server_idle_over_an_hour_can_be_stopped_and_apps_agents_and_busy_servers_are_checked_first()
+     {
+        let idle = Facts {
+            idle_seconds: 2 * 3600,
+            ..facts(MemoryKind::Server)
+        };
+        assert_eq!(is(&idle), StopVerdict::CanBeStopped);
+        let busy = Facts {
+            cpu_percent: 12.0,
+            idle_seconds: 0,
+            ..facts(MemoryKind::Server)
+        };
+        assert_eq!(is(&busy), StopVerdict::CheckFirst);
+        for kind in [
+            MemoryKind::App,
+            MemoryKind::Agent,
+            MemoryKind::Docker,
+            MemoryKind::Other,
+        ] {
+            let long_idle = Facts {
+                idle_seconds: 30 * 86_400,
+                left_behind: true,
+                ..facts(kind)
+            };
+            assert_eq!(is(&long_idle), StopVerdict::CheckFirst, "{kind:?}");
+        }
+        assert_eq!(how(MemoryKind::App, Some("com.example.app")), StopHow::Quit);
+        assert_eq!(how(MemoryKind::App, None), StopHow::Stop);
+        assert_eq!(how(MemoryKind::Build, None), StopHow::Stop);
+    }
+
+    #[test]
+    fn the_system_prompting_time_trubbish_and_the_chats_own_agent_are_never_stopped() {
+        assert_eq!(is(&facts(MemoryKind::System)), StopVerdict::Never);
+        let pt = "/Applications/Prompting Time.app/Contents/MacOS/prompting-time";
+        let procs = [
+            proc(10, 1, &[pt], "/"),
+            // A plugin Prompting Time started, and an agent it runs.
+            proc(
+                11,
+                10,
+                &[
+                    "/home/me/.local/share/pt/plugins/whooper/bin/whooper",
+                    "run",
+                ],
+                "/",
+            ),
+            proc(
+                12,
+                11,
+                &["/home/me/.local/bin/claude"],
+                "/home/me/repos/app",
+            ),
+            // Trubbish run, its chat's agent, and the agent's tool server.
+            proc(
+                20,
+                1,
+                &["/home/me/plugins/trubbish/libexec/trubbish", "run"],
+                "/",
+            ),
+            proc(
+                21,
+                20,
+                &["/home/me/.local/bin/devin"],
+                "/home/me/.cache/trubbish/chats/1",
+            ),
+            proc(
+                22,
+                21,
+                &["/home/me/plugins/trubbish/libexec/trubbish", "mcp"],
+                "/",
+            ),
+            // An agent of the user's own, and the cargo it left.
+            proc(30, 1, &["/home/me/.local/bin/claude"], "/home/me/repos/lib"),
+            proc(
+                31,
+                1,
+                &["/home/me/.cargo/bin/cargo", "test"],
+                "/home/me/repos/lib",
+            ),
+        ];
+        let by_pid = groups::index(&procs);
+        let found: Vec<(Vec<u32>, Option<String>)> = groups::group(&procs)
+            .iter()
+            .map(|group| {
+                let pids = group.members.iter().map(|&at| procs[at].pid).collect();
+                (pids, protected(group, &procs, &by_pid, 20))
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (vec![12], Some("Prompting Time started it".into())),
+                (
+                    vec![21, 22],
+                    Some("this chat's own agent, which Trubbish runs".into())
+                ),
+                (vec![30], None),
+                (vec![31], None),
+                (vec![10, 11], Some("Prompting Time".into())),
+                (vec![20], Some("Trubbish itself".into())),
+            ]
+        );
+        let never = Facts {
+            protected: Some("Prompting Time".into()),
+            idle_seconds: 86_400,
+            left_behind: true,
+            ..facts(MemoryKind::Build)
+        };
+        assert_eq!(is(&never), StopVerdict::Never);
+    }
+}

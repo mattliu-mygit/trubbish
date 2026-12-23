@@ -11,6 +11,7 @@ mod held;
 mod history;
 mod keep;
 mod kinds;
+mod memory;
 mod page_types;
 mod run;
 mod scan;
@@ -92,6 +93,17 @@ enum Command {
     },
     /// Asks the clean under way to stop once the item it's on is done.
     CleanStop,
+    /// For the page: prints what uses memory, by group, with each group's verdict, as JSON.
+    Memory,
+    /// Stops the groups named, after Prompting Time's confirmation: `--print` saves the request
+    /// and prints its fingerprint, `--expect <fingerprint>` stops them.
+    MemoryStop {
+        /// Each group's ID, from `memory`.
+        #[arg(required = true)]
+        groups: Vec<String>,
+        #[command(flatten)]
+        confirm: ConfirmFlags,
+    },
     /// Prints the clean under way, or the last one until dismissed, as JSON.
     CleanProgress,
     /// Clears a finished clean's summary.
@@ -283,6 +295,23 @@ fn main() -> ExitCode {
             }
         }
         Command::CleanStop => clean::stop(),
+        Command::Memory => memory::print(),
+        Command::MemoryStop { groups, confirm } => {
+            let mode = match confirm.expect {
+                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
+                None => prompting_time_plugin::confirm::Mode::Print,
+            };
+            match memory::stop::confirmed(&groups, &mode) {
+                Ok(()) => Ok(()),
+                Err(clean::Error::Refused(reason)) => Err(reason),
+                Err(clean::Error::Changed) => {
+                    eprintln!(
+                        "trubbish: the groups changed after you confirmed; nothing was stopped. Prompting Time shows the new request."
+                    );
+                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
+                }
+            }
+        }
         Command::CleanProgress => clean::print_progress(),
         Command::ScanProgress => scan_progress::print(),
         Command::CleanDismiss => clean::dismiss(),

@@ -3,6 +3,10 @@
 //! runs without asking. Most read: the newest scan and the history, the folders inside one item
 //! (`item_tree`), the free space, and how far a scan is; or ask for what the page's own buttons do:
 //! Scan now, a view of the list, and Keep, which only keeps an item from being offered.
+//! `memory_list` reads what uses memory; `memory_stop`, which Matt decided on 2026-12-23 the
+//! agent may run by itself, stops only groups rated Can be stopped (`memory/stop.rs`), and the
+//! agent proposes the rest with target `memory:<JSON array of group IDs>`, whose card runs
+//! the `memory-stop` action Matt confirms.
 //! `clean`, which Matt decided on 2026-12-23 the agent may run by itself, cleans only build output
 //! and caches whose verdict is Can be deleted, through the running Trubbish's sandboxed remover
 //! (`agent_clean.rs`). Everything else the agent suggests with `propose`, target
@@ -23,15 +27,20 @@ use serde_json::{Value, json};
 
 use prompting_time_plugin::run_lock;
 
-use crate::page_types::{AgentView, Item, ItemView, NodeKind, Scan, TreeNode, Verdict};
+use crate::page_types::{
+    AgentView, Item, ItemView, MemoryKind, NodeKind, Scan, StopVerdict, TreeNode, Verdict,
+};
 use crate::{
-    Result, agent_clean, clean, disk, history, keep, kinds, run, scan, scan_progress, state, status,
+    Result, agent_clean, clean, disk, history, keep, kinds, memory, run, scan, scan_progress,
+    state, status,
 };
 
 /// The tool server's name, which names its tools to the agent, such as Claude's
 /// `mcp__trubbish__explain`.
 pub const SERVER: &str = "trubbish";
 
+/// The most groups `memory_list` lists.
+const MEMORY_LIST: usize = 40;
 /// The most items `list_items` returns when the agent doesn't say.
 const LIST_DEFAULT: u64 = 50;
 /// How deep `item_tree` goes below the item when the agent doesn't say.
@@ -55,11 +64,12 @@ const AGES: [(&str, Option<i64>); 5] = [
 
 /// The variables `trubbish run` passes on to `trubbish mcp` by its command line, `--env
 /// NAME=VALUE`, when set, so the tools read the disk as `trubbish run` does: the storage helper's
-/// socket, and in tests the fake disk, which only a debug build reads.
-pub const FORWARDED: [&str; 3] = [
+/// socket, and in tests the fake disk and process table, which only a debug build reads.
+pub const FORWARDED: [&str; 4] = [
     "PROMPTING_TIME_STORAGE_HELPER",
     "TRUBBISH_TEST_DISK",
     "TRUBBISH_TEST_HELPER_ROOTS",
+    "TRUBBISH_TEST_PROCESSES",
 ];
 
 /// `trubbish mcp --state-home <folder> --home <folder> --config-home <folder> [--env NAME=VALUE]…`:
@@ -565,6 +575,65 @@ fn age_breakdown(input: &Value) -> std::result::Result<Value, String> {
     Ok(answer)
 }
 
+/// The newest memory reading for the agent: pressure, memory and swap, and each group with its
+/// verdict and what may stop it.
+fn memory_list(_: &Value) -> std::result::Result<Value, String> {
+    let state = state::dir()?;
+    let current = memory::fresh(&state, memory::now())?;
+    let lines = memory::ring::read(&state);
+    let day = memory::ring::history(&lines, memory::now());
+    let worst = day.iter().max_by_key(|point| (point.pressure, point.used));
+    let groups: Vec<Value> = (current.groups.iter())
+        .filter(|tracked| tracked.group.kind != MemoryKind::System || tracked.group.footprint > 0)
+        .take(MEMORY_LIST)
+        .map(|tracked| {
+            let group = &tracked.group;
+            json!({
+                "id": group.id,
+                "kind": group.kind,
+                "group": tracked.named(),
+                "footprint": status::gib(group.footprint),
+                "cpu_percent": group.cpu_percent,
+                "idle": memory::duration_words(group.idle_seconds),
+                "verdict": group.verdict.is,
+                "reasons": group.verdict.reasons,
+                "how": group.how,
+                "may": match group.verdict.is {
+                    StopVerdict::CanBeStopped => Some("memory_stop"),
+                    StopVerdict::CheckFirst => Some("propose"),
+                    StopVerdict::Never => None,
+                },
+                "processes": group.processes.iter().take(5).map(|process| json!({
+                    "pid": process.pid, "name": process.name,
+                    "footprint": status::gib(process.footprint),
+                    "cpu_percent": process.cpu_percent,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "read": status::local_seconds(current.sampled_at),
+        "pressure": memory::stop::pressure_word(current.pressure),
+        "used": status::gib(current.used),
+        "total": status::gib(current.total),
+        "compressed": status::gib(current.compressed),
+        "swap": format!("{} of {}", status::gib(current.swap_used), status::gib(current.swap_total)),
+        "worst_in_24_h": worst.map(|point| json!({
+            "at": status::local_seconds(point.at),
+            "pressure": memory::stop::pressure_word(point.pressure),
+            "used": status::gib(point.used),
+            "largest": point.top.as_ref().map(|top| format!("{}, {}", top.label, status::gib(top.footprint))),
+        })),
+        "groups": groups,
+    }))
+}
+
+fn memory_stop(input: &Value) -> std::result::Result<Value, String> {
+    let ids: Vec<String> =
+        serde_json::from_value(input["groups"].clone()).map_err(|error| error.to_string())?;
+    memory::stop::by_agent(&ids)
+}
+
 fn clean_progress(_: &Value) -> std::result::Result<Value, String> {
     agent_clean::progress()
 }
@@ -717,6 +786,37 @@ pub fn served() -> Vec<Tool> {
             input_schema: json!({"type": "object", "additionalProperties": false}),
             run: clean_progress,
         },
+        Tool {
+            name: "memory_list",
+            description: "What uses memory now, from Trubbish's reading of the last 10 s: \
+                pressure (normal, warning, critical), memory used and swap, the worst moment of \
+                the last 24 hours, and each group of processes (an app with its helpers, an \
+                agent session, a build or test, a dev or language server, Docker's VM, the \
+                system), largest first: its ID, footprint, CPU, how long it has been idle, \
+                verdict (can_be_stopped, check_first, never) with why, how it goes (stop or \
+                quit), and may: memory_stop (your memory_stop takes it), propose (the user \
+                confirms it on a card), or null. Stops nothing.",
+            input_schema: json!({"type": "object", "additionalProperties": false}),
+            run: memory_list,
+        },
+        Tool {
+            name: "memory_stop",
+            description: "Stops groups yourself, given their IDs as memory_list gives them: \
+                only leftovers rated can_be_stopped, such as a build an ended agent session \
+                left running or a dev server idle for hours. Each gets SIGTERM, with every \
+                process it started, and SIGKILL after 10 s if it still runs. Trubbish checks \
+                each again just before (the same process, the same verdict) and skips one that \
+                changed. It skips, saying why, anything check_first or never: propose \
+                check_first groups instead, for the user to confirm. Returns once the stop \
+                ends, within about 15 s: what stopped, what was skipped and why, the memory \
+                freed, and pressure before → after.",
+            input_schema: json!({"type": "object",
+                "properties": {"groups": {"type": "array", "minItems": 1,
+                                          "maxItems": memory::stop::MOST,
+                                          "items": {"type": "string", "minLength": 1}}},
+                "required": ["groups"], "additionalProperties": false}),
+            run: memory_stop,
+        },
     ]
 }
 
@@ -725,7 +825,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clean_is_the_one_tool_that_deletes_and_each_schema_is_one() {
+    fn clean_deletes_memory_stop_stops_and_each_schema_is_one() {
         let names: Vec<&str> = served().iter().map(|tool| tool.name).collect();
         assert_eq!(
             names,
@@ -741,7 +841,9 @@ mod tests {
                 "history",
                 "keep",
                 "clean",
-                "clean_progress"
+                "clean_progress",
+                "memory_list",
+                "memory_stop"
             ]
         );
         for tool in served() {

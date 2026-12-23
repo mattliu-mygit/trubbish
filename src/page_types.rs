@@ -600,6 +600,205 @@ pub enum CleaningState {
     Failed,
 }
 
+/// `memory`: what uses this Mac's memory, as `trubbish run`'s sampler read it last (`memory/`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct MemoryResponse {
+    #[ts(type = "1")]
+    pub format: u32,
+    /// When the sampler read it, seconds since 1970.
+    #[ts(type = "number")]
+    pub sampled_at: i64,
+    pub pressure: Pressure,
+    /// The Mac's memory, and what is used of it as Activity Monitor counts Memory Used: app
+    /// memory, wired, and compressed; bytes.
+    #[ts(type = "number")]
+    pub total: u64,
+    #[ts(type = "number")]
+    pub used: u64,
+    #[ts(type = "number")]
+    pub compressed: u64,
+    #[ts(type = "number")]
+    pub swap_used: u64,
+    #[ts(type = "number")]
+    pub swap_total: u64,
+    /// Every group, largest footprint first.
+    pub groups: Vec<MemoryGroup>,
+    /// The last 24 hours, oldest first, at most 300 points.
+    pub history: Vec<MemoryPoint>,
+    /// The stop under way, or the last one for 10 minutes after it ends; else None.
+    pub stopping: Option<MemoryStopping>,
+}
+
+/// macOS's memory pressure (`kern.memorystatus_vm_pressure_level`), as Activity Monitor's graph
+/// colors it.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Pressure {
+    #[default]
+    Normal,
+    Warning,
+    Critical,
+}
+
+/// What started a group's processes (`memory/groups.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryKind {
+    /// An app, its helpers together, such as Google Chrome.
+    App,
+    /// An agent's CLI (Claude Code, Codex, Devin, Cursor's agent) and everything it started.
+    Agent,
+    /// A build or test, such as `cargo test`, not under an agent.
+    Build,
+    /// A dev server or language server, such as `vite` or `rust-analyzer`.
+    Server,
+    /// Docker's VM: OrbStack or Docker Desktop.
+    Docker,
+    /// macOS's own processes and other users'.
+    System,
+    Other,
+}
+
+/// Processes that go together: an app with its helpers, or a command with everything it started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct MemoryGroup {
+    /// `<kind>:<root pid>:<root start>`, the same while its first process runs; `system` for the
+    /// system's.
+    pub id: String,
+    pub kind: MemoryKind,
+    /// Such as `cargo test`, `claude`, or `Google Chrome`.
+    pub label: String,
+    /// The folder it works in, from `~`, such as `~/repos/app`; None for an app.
+    #[serde(rename = "where")]
+    #[ts(rename = "where")]
+    pub where_: Option<String>,
+    /// The sum of its processes' footprints, what Activity Monitor shows as Memory; bytes.
+    #[ts(type = "number")]
+    pub footprint: u64,
+    /// Its processes' CPU since the sample before, 100 a core.
+    pub cpu_percent: f64,
+    /// How long it has used under 1% CPU; 0 while it uses more.
+    #[ts(type = "number")]
+    pub idle_seconds: i64,
+    /// Its largest processes, at most 20.
+    pub processes: Vec<MemoryProcess>,
+    pub verdict: MemoryVerdict,
+    pub how: StopHow,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct MemoryProcess {
+    pub pid: u32,
+    pub name: String,
+    #[ts(type = "number")]
+    pub footprint: u64,
+    pub cpu_percent: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MemoryVerdict {
+    pub is: StopVerdict,
+    /// Plain words, such as `idle 3 h, its terminal is gone`.
+    pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum StopVerdict {
+    /// A leftover: the agent's `memory_stop` stops it by itself.
+    CanBeStopped,
+    /// Only a `memory-stop` Matt confirms stops it.
+    CheckFirst,
+    /// Never offered: the system's, another user's, Prompting Time, Trubbish, the chat's agent.
+    Never,
+}
+
+/// How a stop goes: `stop`, SIGTERM to the whole group and SIGKILL 10 s later to what still runs;
+/// `quit`, an app asked to quit with AppleScript, which lets it save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum StopHow {
+    Stop,
+    Quit,
+}
+
+/// One point of the 24-hour chart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct MemoryPoint {
+    #[ts(type = "number")]
+    pub at: i64,
+    pub pressure: Pressure,
+    #[ts(type = "number")]
+    pub used: u64,
+    #[ts(type = "number")]
+    pub swap_used: u64,
+    /// The largest group then.
+    pub top: Option<MemoryTop>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct MemoryTop {
+    /// Such as `cargo test in ~/repos/app`.
+    pub label: String,
+    #[ts(type = "number")]
+    pub footprint: u64,
+}
+
+/// A stop Matt confirmed (`memory-stop`) or the agent's (`memory_stop`), as a clean's progress is:
+/// `memory/stopping.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct MemoryStopping {
+    /// RFC 3339.
+    pub started_at: String,
+    /// None while it runs.
+    pub finished_at: Option<String>,
+    /// The chat's agent stopped these leftovers itself, rather than Matt confirming them.
+    pub by_agent: bool,
+    /// Why the whole stop couldn't run, such as no reading of the processes.
+    pub problem: Option<String>,
+    /// The groups, in the order confirmed.
+    pub items: Vec<StoppingGroup>,
+    /// The footprint of the groups that ended, by the reading the stop was confirmed from.
+    #[ts(type = "number")]
+    pub freed: u64,
+    pub pressure_before: Pressure,
+    /// Read once the stop ends.
+    pub pressure_after: Option<Pressure>,
+    /// The process doing the stop, so a stop whose process ended shows as ended.
+    #[ts(skip)]
+    #[serde(default)]
+    pub pid: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct StoppingGroup {
+    pub id: String,
+    /// Such as `cargo test in ~/repos/app`.
+    pub name: String,
+    /// Its footprint when Matt confirmed, what stopping it frees.
+    #[ts(type = "number")]
+    pub footprint: u64,
+    pub how: StopHow,
+    pub state: StoppingState,
+    /// Why it failed or was skipped, such as `its verdict changed to Check first: using CPU now`.
+    pub says: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum StoppingState {
+    Waiting,
+    /// Signalled, or asked to quit, and not ended yet.
+    Working,
+    Stopped,
+    /// It still runs: after SIGKILL, or an app asked to quit that waits, such as for Matt to save.
+    Failed,
+    /// Its first process ended or is another program's now, or its verdict changed.
+    Skipped,
+}
+
 #[cfg(test)]
 const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n\nimport type { ChatState } from \"solid-ditto/chat\";\n\n/** An AI a chat runs, as eevee-chat names it. */\nexport type ChatAi = \"claude\" | \"codex\" | \"devin\";\n";
 
@@ -639,6 +838,19 @@ fn render() -> String {
         ItemTreeResponse::decl(&config),
         TreeNode::decl(&config),
         OldFiles::decl(&config),
+        MemoryResponse::decl(&config),
+        Pressure::decl(&config),
+        MemoryKind::decl(&config),
+        MemoryGroup::decl(&config),
+        MemoryProcess::decl(&config),
+        MemoryVerdict::decl(&config),
+        StopVerdict::decl(&config),
+        StopHow::decl(&config),
+        MemoryPoint::decl(&config),
+        MemoryTop::decl(&config),
+        MemoryStopping::decl(&config),
+        StoppingGroup::decl(&config),
+        StoppingState::decl(&config),
     ];
     let mut out = HEADER.to_string();
     for declaration in declarations {

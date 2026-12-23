@@ -1,0 +1,281 @@
+//! Memory: what uses this Mac's memory, which group of processes holds it, and which can be
+//! stopped.
+//!
+//! ```text
+//! machine.rs (libproc, sysctl, host_statistics64; or a fixture) ── sample.rs, every 10 s in `trubbish run`
+//!   ── groups.rs (each process to an app, an agent session, a build, a server, Docker, system)
+//!   ── verdict.rs (Can be stopped, Check first, Never)
+//!   ──► memory/now.json (the newest reading, its groups and verdicts) and memory/samples.jsonl (ring.rs)
+//! `memory` (the page), `status` (the warning), the agent's tools ◄── memory/now.json
+//! `memory-stop --print/--expect`, the agent's `memory_stop` ── stop.rs ──► SIGTERM, SIGKILL, or Quit
+//! ```
+//!
+//! Only two paths signal a process: a `memory-stop` Matt confirmed in Prompting Time, and the
+//! agent's `memory_stop` of groups rated Can be stopped (Matt decided on 2026-12-23). Each checks
+//! every group again just before: the same first process (its ID and start time, so a reused ID
+//! is never signalled) and the same verdict.
+
+pub mod groups;
+pub mod machine;
+pub mod ring;
+pub mod sample;
+pub mod stop;
+pub mod verdict;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::page_types::{MemoryGroup, MemoryResponse, Pressure};
+use crate::{Result, state};
+
+/// The folder in the state folder that holds memory's files.
+pub const FOLDER: &str = "memory";
+/// The newest reading, its groups judged (`Current`).
+pub const NOW: &str = "now.json";
+/// How old a reading may be for a stop, the agent's tools, and the warning: the sampler reads every
+/// 10 s, so an older one means `trubbish run` isn't sampling.
+pub const FRESH_SECONDS: i64 = 60;
+
+/// One process as `machine.rs` reads it. A fixture gives only what a test needs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Proc {
+    pub pid: u32,
+    #[serde(default)]
+    pub ppid: u32,
+    /// When it started, seconds since 1970: with the pid, what names this process and no later
+    /// one that reuses its ID.
+    #[serde(default)]
+    pub start: i64,
+    /// The user's own; another user's gets no details and counts as the system's.
+    #[serde(default = "yes")]
+    pub mine: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub exe: Option<PathBuf>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// `ri_phys_footprint`, what Activity Monitor shows as Memory; bytes.
+    #[serde(default)]
+    pub footprint: u64,
+    /// CPU time used so far, user and system; nanoseconds.
+    #[serde(default)]
+    pub cpu_ns: u64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The machine's memory and its processes at one moment.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    #[serde(default)]
+    pub pressure: Pressure,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub used: u64,
+    #[serde(default)]
+    pub compressed: u64,
+    #[serde(default)]
+    pub swap_used: u64,
+    #[serde(default)]
+    pub swap_total: u64,
+    #[serde(default)]
+    pub processes: Vec<Proc>,
+    /// A fixture's app bundles' IDs, by the bundle's path, which a Mac reads from its Info.plist.
+    #[serde(default)]
+    pub bundle_ids: BTreeMap<PathBuf, String>,
+}
+
+/// What a build or server process was started under while its parent lived, so once it is left
+/// behind its verdict can say what ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// An agent session, such as `claude in ~/repos/app`.
+    Agent(String),
+    /// Anything else, such as `Terminal`.
+    From(String),
+}
+
+/// A group as `now.json` keeps it: what the page shows, and what a stop checks again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tracked {
+    #[serde(flatten)]
+    pub group: MemoryGroup,
+    /// Its first process: the app's main process, or the command that started the rest.
+    pub root_pid: u32,
+    pub root_start: i64,
+    /// An app's bundle ID, which Quit names.
+    #[serde(default)]
+    pub bundle_id: Option<String>,
+}
+
+impl Tracked {
+    /// Such as `cargo test in ~/repos/app`, or `Google Chrome`.
+    pub fn named(&self) -> String {
+        named(&self.group)
+    }
+}
+
+/// Such as `cargo test in ~/repos/app`, or `Google Chrome`.
+pub fn named(group: &MemoryGroup) -> String {
+    match &group.where_ {
+        Some(place) => format!("{} in {place}", group.label),
+        None => group.label.clone(),
+    }
+}
+
+/// `memory/now.json`: the newest reading, its groups judged, and what the next sample carries on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Current {
+    /// Seconds since 1970.
+    pub sampled_at: i64,
+    pub pressure: Pressure,
+    pub total: u64,
+    pub used: u64,
+    pub compressed: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    /// Since when pressure has been at warning or critical without a break; None at normal.
+    #[serde(default)]
+    pub elevated_since: Option<i64>,
+    /// Largest footprint first.
+    pub groups: Vec<Tracked>,
+    /// What each build or server process (`<pid>:<start>`) was started under, carried to the
+    /// next sample, also after `trubbish run` starts again.
+    #[serde(default)]
+    pub origins: BTreeMap<String, Origin>,
+}
+
+impl Current {
+    pub fn group(&self, id: &str) -> Option<&Tracked> {
+        self.groups.iter().find(|tracked| tracked.group.id == id)
+    }
+
+    /// The largest group but the system's.
+    pub fn biggest(&self) -> Option<&Tracked> {
+        (self.groups.iter())
+            .filter(|tracked| tracked.group.kind != crate::page_types::MemoryKind::System)
+            .max_by_key(|tracked| tracked.group.footprint)
+    }
+}
+
+pub fn folder(state: &Path) -> PathBuf {
+    state.join(FOLDER)
+}
+
+/// The newest reading; None before the sampler's first.
+pub fn read_current(state: &Path) -> Result<Option<Current>> {
+    let path = folder(state).join(NOW);
+    match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| {
+            format!(
+                "{} isn't Trubbish's memory reading: {error}",
+                path.display()
+            )
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("can't read {}: {error}", path.display())),
+    }
+}
+
+/// The newest reading if it is at most `FRESH_SECONDS` old at `now`, else why not.
+pub fn fresh(state: &Path, now: i64) -> Result<Current> {
+    let current = read_current(state)?.ok_or_else(|| {
+        "Trubbish hasn't read memory yet; it does every 10 s while it runs".to_string()
+    })?;
+    let age = now - current.sampled_at;
+    if age > FRESH_SECONDS {
+        return Err(format!(
+            "Trubbish's newest memory reading is {} old, so it isn't running or can't read memory; start it in Prompting Time",
+            duration_words(age)
+        ));
+    }
+    Ok(current)
+}
+
+pub fn write_current(state: &Path, current: &Current) -> io::Result<()> {
+    state::write_atomic(
+        &folder(state).join(NOW),
+        &serde_json::to_string(current).expect("a reading is JSON"),
+    )
+}
+
+/// Seconds since 1970 now.
+pub fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+/// Such as `40 s`, `12 min`, `3 h`, or `2 days`.
+pub fn duration_words(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    if seconds < 60 {
+        format!("{seconds} s")
+    } else if seconds < 3600 {
+        format!("{} min", seconds / 60)
+    } else if seconds < 2 * 86_400 {
+        format!("{} h", seconds / 3600)
+    } else {
+        format!("{} days", seconds / 86_400)
+    }
+}
+
+/// `memory`: the newest reading for the page, with the last 24 hours and the stop under way.
+pub fn print() -> Result<()> {
+    let state = state::dir()?;
+    let response = response(&state, now())?;
+    println!(
+        "{}",
+        serde_json::to_string(&response).expect("a reading is JSON")
+    );
+    Ok(())
+}
+
+fn response(state: &Path, now: i64) -> Result<MemoryResponse> {
+    let current = read_current(state)?.ok_or_else(|| {
+        if cfg!(target_os = "macos") || machine::faked() {
+            "Trubbish hasn't read memory yet; it does every 10 s while it runs".to_string()
+        } else {
+            machine::UNSUPPORTED.to_string()
+        }
+    })?;
+    Ok(MemoryResponse {
+        format: 1,
+        sampled_at: current.sampled_at,
+        pressure: current.pressure,
+        total: current.total,
+        used: current.used,
+        compressed: current.compressed,
+        swap_used: current.swap_used,
+        swap_total: current.swap_total,
+        groups: current
+            .groups
+            .into_iter()
+            .map(|tracked| tracked.group)
+            .collect(),
+        history: ring::history(&ring::read(state), now),
+        stopping: stop::shown(state, now),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_in_the_largest_whole_unit() {
+        assert_eq!(duration_words(40), "40 s");
+        assert_eq!(duration_words(12 * 60 + 5), "12 min");
+        assert_eq!(duration_words(3 * 3600 + 100), "3 h");
+        assert_eq!(duration_words(3 * 86_400), "3 days");
+    }
+}

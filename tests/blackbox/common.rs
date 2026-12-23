@@ -55,7 +55,17 @@ impl Trubbish {
             helper: None,
         };
         trubbish.disk(400 * GIB, json!([]));
+        trubbish.processes(json!({}));
         trubbish
+    }
+
+    /// Makes the machine's memory and processes, as `TRUBBISH_TEST_PROCESSES` gives them to a
+    /// debug build (`memory/machine.rs`), `reading`, whose paths start with `~/` for the home
+    /// folder.
+    pub fn processes(&self, reading: Value) {
+        let home = self.home.display().to_string();
+        let text = reading.to_string().replace("\"~/", &format!("\"{home}/"));
+        fs::write(self.root.join("processes.json"), text).unwrap();
     }
 
     /// A Trubbish on Prompting Time's storage helper, a stand-in that answers from the fake disk
@@ -155,6 +165,8 @@ impl Trubbish {
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("TRUBBISH_TEST_DISK", self.root.join("disk.json"))
+            .env("TRUBBISH_TEST_PROCESSES", self.root.join("processes.json"))
+            .env_remove("EEVEE_CHAT_AGENT")
             // A clean's tools are found on PATH, in the home folder, and here, never the machine's.
             .env("TRUBBISH_TEST_PROGRAMS", self.root.join("programs"))
             .env_remove("PROMPTING_TIME_PROGRESS")

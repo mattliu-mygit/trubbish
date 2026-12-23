@@ -11,7 +11,8 @@
 //! file is written whole or not at all, then its line in the history (`history.rs`). It also
 //! works through a clean `clean --expect` confirmed, or the chat's agent asked for with its `clean`
 //! tool (`agent_clean.rs`), one at a time on a thread of its own (`clean.rs`), which then drops what
-//! it removed from the newest scan rather than scanning again.
+//! it removed from the newest scan rather than scanning again. A thread of its own reads memory
+//! every 10 s (`memory/sample.rs`).
 
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -22,8 +23,8 @@ use jiff::Timestamp;
 use prompting_time_plugin::{progress, run_lock};
 
 use crate::{
-    Result, agent_clean, chat, clean, disk, history, keep, scan, scan_progress, settings, signals,
-    state,
+    Result, agent_clean, chat, clean, disk, history, keep, memory, scan, scan_progress, settings,
+    signals, state,
 };
 
 /// How often the loop looks at the stop flag, `scan-now`, and the running scan.
@@ -69,6 +70,8 @@ pub fn run() -> Result<()> {
             .spawn(move || chat::serve(state, home))
             .map_err(|error| format!("can't start the chat's thread: {error}"))?
     };
+    let sampling = memory::sample::start(state.clone(), home.clone())
+        .map_err(|error| format!("can't start the memory sampler's thread: {error}"))?;
     println!("{} running, state in {}", Timestamp::now(), state.display());
     // Nothing scans until Scan now, the agent, or the schedule asks.
     let mut due = false;
@@ -136,6 +139,12 @@ pub fn run() -> Result<()> {
         let _ = state::write_atomic(
             &state.join(clean::FOLDER).join(clean::STOP),
             &format!("{}\n", Timestamp::now()),
+        );
+    }
+    if sampling.join().is_err() {
+        eprintln!(
+            "{} the memory sampler crashed; see the line above",
+            Timestamp::now()
         );
     }
     // The chat's host stops its agents' sessions once it sees the stop flag.

@@ -25,7 +25,7 @@ pub fn list() -> Vec<Process> {
 }
 
 #[cfg(target_os = "macos")]
-mod mac {
+pub(crate) mod mac {
     use std::ffi::{CStr, c_int, c_void};
     use std::mem::{MaybeUninit, size_of};
     use std::os::unix::ffi::OsStrExt;
@@ -57,7 +57,8 @@ mod mac {
             .collect()
     }
 
-    fn pids() -> Vec<u32> {
+    /// Every process ID now, `memory/machine.rs`'s list too.
+    pub(crate) fn pids() -> Vec<u32> {
         // SAFETY: a null buffer asks only how many there are.
         let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         if count <= 0 {
@@ -91,7 +92,7 @@ mod mac {
         })
     }
 
-    fn pidinfo<T>(pid: c_int, flavor: c_int) -> Option<T> {
+    pub(crate) fn pidinfo<T>(pid: c_int, flavor: c_int) -> Option<T> {
         let mut value = MaybeUninit::<T>::zeroed();
         let size = size_of::<T>() as c_int;
         // SAFETY: the kernel writes at most `size` bytes into value.
@@ -142,14 +143,14 @@ mod mac {
     }
 
     /// A path the kernel wrote into `buffer`, NUL-terminated; None when empty.
-    fn path(buffer: &[[libc::c_char; 32]; 32]) -> Option<PathBuf> {
+    pub(crate) fn path(buffer: &[[libc::c_char; 32]; 32]) -> Option<PathBuf> {
         // SAFETY: [[c_char; 32]; 32] is 1024 contiguous bytes.
         let bytes: &[u8; 1024] = unsafe { &*buffer.as_ptr().cast::<[u8; 1024]>() };
         let text = CStr::from_bytes_until_nul(bytes).ok()?;
         (!text.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(text.to_bytes())))
     }
 
-    fn text(buffer: &[libc::c_char]) -> Option<String> {
+    pub(crate) fn text(buffer: &[libc::c_char]) -> Option<String> {
         // SAFETY: c_char and u8 have the same size.
         let bytes: &[u8] = unsafe { &*(buffer as *const [libc::c_char] as *const [u8]) };
         CStr::from_bytes_until_nul(bytes)

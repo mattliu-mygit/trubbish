@@ -455,3 +455,131 @@ old_files: OldFiles | null,
 children: Array<TreeNode>, };
 
 export type OldFiles = { private: number, files: number, };
+
+export type MemoryResponse = { format: 1, 
+/**
+ * When the sampler read it, seconds since 1970.
+ */
+sampled_at: number, pressure: Pressure, 
+/**
+ * The Mac's memory, and what is used of it as Activity Monitor counts Memory Used: app
+ * memory, wired, and compressed; bytes.
+ */
+total: number, used: number, compressed: number, swap_used: number, swap_total: number, 
+/**
+ * Every group, largest footprint first.
+ */
+groups: Array<MemoryGroup>, 
+/**
+ * The last 24 hours, oldest first, at most 300 points.
+ */
+history: Array<MemoryPoint>, 
+/**
+ * The stop under way, or the last one for 10 minutes after it ends; else None.
+ */
+stopping: MemoryStopping | null, };
+
+export type Pressure = "normal" | "warning" | "critical";
+
+export type MemoryKind = "app" | "agent" | "build" | "server" | "docker" | "system" | "other";
+
+export type MemoryGroup = { 
+/**
+ * `<kind>:<root pid>:<root start>`, the same while its first process runs; `system` for the
+ * system's.
+ */
+id: string, kind: MemoryKind, 
+/**
+ * Such as `cargo test`, `claude`, or `Google Chrome`.
+ */
+label: string, 
+/**
+ * The folder it works in, from `~`, such as `~/repos/app`; None for an app.
+ */
+where: string | null, 
+/**
+ * The sum of its processes' footprints, what Activity Monitor shows as Memory; bytes.
+ */
+footprint: number, 
+/**
+ * Its processes' CPU since the sample before, 100 a core.
+ */
+cpu_percent: number, 
+/**
+ * How long it has used under 1% CPU; 0 while it uses more.
+ */
+idle_seconds: number, 
+/**
+ * Its largest processes, at most 20.
+ */
+processes: Array<MemoryProcess>, verdict: MemoryVerdict, how: StopHow, };
+
+export type MemoryProcess = { pid: number, name: string, footprint: number, cpu_percent: number, };
+
+export type MemoryVerdict = { is: StopVerdict, 
+/**
+ * Plain words, such as `idle 3 h, its terminal is gone`.
+ */
+reasons: Array<string>, };
+
+export type StopVerdict = "can_be_stopped" | "check_first" | "never";
+
+export type StopHow = "stop" | "quit";
+
+export type MemoryPoint = { at: number, pressure: Pressure, used: number, swap_used: number, 
+/**
+ * The largest group then.
+ */
+top: MemoryTop | null, };
+
+export type MemoryTop = { 
+/**
+ * Such as `cargo test in ~/repos/app`.
+ */
+label: string, footprint: number, };
+
+export type MemoryStopping = { 
+/**
+ * RFC 3339.
+ */
+started_at: string, 
+/**
+ * None while it runs.
+ */
+finished_at: string | null, 
+/**
+ * The chat's agent stopped these leftovers itself, rather than Matt confirming them.
+ */
+by_agent: boolean, 
+/**
+ * Why the whole stop couldn't run, such as no reading of the processes.
+ */
+problem: string | null, 
+/**
+ * The groups, in the order confirmed.
+ */
+items: Array<StoppingGroup>, 
+/**
+ * The footprint of the groups that ended, by the reading the stop was confirmed from.
+ */
+freed: number, pressure_before: Pressure, 
+/**
+ * Read once the stop ends.
+ */
+pressure_after: Pressure | null, };
+
+export type StoppingGroup = { id: string, 
+/**
+ * Such as `cargo test in ~/repos/app`.
+ */
+name: string, 
+/**
+ * Its footprint when Matt confirmed, what stopping it frees.
+ */
+footprint: number, how: StopHow, state: StoppingState, 
+/**
+ * Why it failed or was skipped, such as `its verdict changed to Check first: using CPU now`.
+ */
+says: string | null, };
+
+export type StoppingState = "waiting" | "working" | "stopped" | "failed" | "skipped";

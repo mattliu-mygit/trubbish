@@ -1,7 +1,7 @@
 # Trubbish
 
 A [Prompting Time](https://github.com/mattliu-mygit/prompting-time) plugin that shows what uses the
-disk of the machine Prompting Time runs on.
+disk and the memory of the machine Prompting Time runs on.
 
 Trubbish scans your home folder and the temporary folder when you choose **Scan now** or ask its
 agent to, one scan at a time; it doesn't scan as it starts or on its own. The `scan_every_hours`
@@ -286,6 +286,66 @@ answer gives free space before and after. The agent has no other way to delete.
 
 A clean's files are in the state folder's `clean/`: the request being worked through, the agent's
 request until Trubbish takes it (`agent.json`), and its progress.
+
+## Memory
+
+On macOS, `trubbish run` reads memory every 10 s (`src/memory/`): macOS's memory pressure
+(`kern.memorystatus_vm_pressure_level`: normal, warning, critical), memory used as Activity
+Monitor's Memory Used counts it (app memory, wired, and compressed), compressed, swap, and for each
+of your processes its parent, start time, program, arguments, folder, footprint (what Activity
+Monitor shows as Memory), and CPU time. Other users' processes count as the system's, without
+details. Linux isn't supported yet.
+
+Each process joins a **group** by what started it:
+
+| Group | What | Label |
+| --- | --- | --- |
+| app | an app with all its helpers: the outermost `.app` in its program's path, and what its shells run that isn't a build | the app's name, such as Google Chrome |
+| agent | an agent CLI (`claude`, `codex`, `devin`, `cursor-agent`) and everything it started | the CLI and its folder from `~` |
+| build | the topmost build tool (`cargo`, `rustc`, `cc`, `ld`, `node`, `go`, `python`, ...) not under an agent, and everything it started | the command, such as `cargo test`, and its folder |
+| server | the same, when one of them is a dev or language server (`vite`, `next`, `rust-analyzer`, `gopls`, `tsserver`, `http.server`, ...) | the command and its folder |
+| docker | OrbStack's or Docker Desktop's app, its VM included | its name |
+| system | other users' processes, `/System`, `/usr/libexec`, `/usr/sbin`, launchd | macOS and other users |
+| other | anything else of yours, by the topmost process above it | its name |
+
+A group's ID is its kind, its first process's ID, and that process's start time, such as
+`build:41234:1798040000`, so it stays the same while that process runs and never names a later
+process that reuses the ID.
+
+Each group gets a verdict, in plain words:
+
+- **Can be stopped**, leftovers: a build or server whose agent session or terminal is gone (launchd
+  took its first process) that used under 1% CPU for 10 minutes; a build from an agent session that
+  ended; a dev or language server idle for more than an hour.
+- **Check first**: apps, agent sessions, builds using CPU, Docker's VM, anything else of yours.
+- **Never**: the system's and other users' processes, Prompting Time and anything it started,
+  Trubbish and the chat's own agent session.
+
+A group stops by **Stop**: SIGTERM to its first process and everything it started, and SIGKILL 10 s
+later to what still runs; or for an app by **Quit**: `tell application id "<bundle id>" to quit`
+through AppleScript, which lets it save, never a kill.
+
+The newest reading is `memory/now.json` in the state folder, and the last 24 hours
+`memory/samples.jsonl`, a ring of at most 1 MiB: every sample of the last hour with its 20 largest
+groups, then the worst sample of each 5 minutes with its 10 largest. `memory` prints both for the
+page's Memory tab, the history thinned to 300 points. Prompting Time's Needs you gets
+**Memory critical** (or **Memory pressure warning**) when pressure turns critical or stays at
+warning for 2 minutes, naming the largest group, such as `Memory critical: cargo test in
+~/repos/app, 6.1 GiB`.
+
+Two paths stop a process, and nothing else in Trubbish signals one:
+
+- `memory-stop <group id>… --print`, then `--expect <fingerprint>` once you confirm in Prompting
+  Time: the request lists each group, its footprint, verdict, and how it goes. A chat's agent can't
+  confirm it.
+- The agent's `memory_stop` tool, which stops only groups rated Can be stopped and skips the rest
+  saying why; it proposes the rest on a card whose target is `memory:` and a JSON array of
+  group IDs, which runs `memory-stop` for you to confirm.
+
+Both check each group again just before: its first process has the same ID and start time, and its
+verdict in the newest reading is the same; a group that changed is skipped, saying why. The stop's
+progress, and its summary for 10 minutes, is `memory/stopping.json`, which `memory` shows as
+`stopping`.
 
 ## On Prompting Time's cloud instance
 

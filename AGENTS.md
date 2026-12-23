@@ -1,6 +1,7 @@
 # Trubbish
 
-A Prompting Time plugin that shows what uses the disk of the machine Prompting Time runs on. One
+A Prompting Time plugin that shows what uses the disk and the memory of the machine Prompting Time
+runs on. One
 Rust binary (`bin/trubbish` runs `libexec/trubbish`): `trubbish run` is the start command, and each
 action in `prompting-time-plugin.json` is a subcommand. The page is Solid on `solid-ditto` in `page/`.
 
@@ -74,6 +75,14 @@ rewrites it, and `cargo test` fails while it is stale.
   (one plan in two groups and one card, then one go-ahead). `src/tools.rs`: the agent's tools,
   served by `trubbish mcp`, which gets the variables choosing its disk on its command line
   (`tools::FORWARDED`); `clean` is the one that deletes (`src/agent_clean.rs`).
+- `src/memory/`: memory, macOS only so far. `machine.rs` reads the pressure, page counts, swap, and
+  each process (libproc, reusing `disk/processes.rs`'s; a debug build reads the fixture
+  `TRUBBISH_TEST_PROCESSES` names); `groups.rs` puts each process in a group (app, agent, build,
+  server, Docker, system, other) by its tree; `verdict.rs` judges each (Can be stopped, Check first,
+  Never); `sample.rs`, a thread of `trubbish run`, samples every 10 s into `memory/now.json` and
+  `ring.rs`'s `memory/samples.jsonl` (24 h, at most 1 MiB); `stop.rs` is `memory-stop
+  --print`/`--expect` and the agent's `memory_stop`; `mod.rs` the `memory` action. `status.rs`
+  adds the memory item beside the low-disk one.
 - `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
   default), and `scan-now`; `src/status.rs`: status format 2
   with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
@@ -111,3 +120,14 @@ rewrites it, and `cargo test` fails while it is stale.
   else on a card whose Clean these runs the confirmed action, and is told never to delete with its
   shell. Keep every new path that could delete behind one of these two, and never widen what
   `agent_clean::may` allows without Matt's decision.
+- **Only a confirmed `memory-stop`, or the agent's stop of Can be stopped groups, signals a
+  process.** Matt decided on 2026-12-23 that the chat's agent may stop leftovers by itself. Nothing
+  in Trubbish sends a signal or quits an app except `memory/stop.rs`, on two paths: the
+  `memory-stop` action after Prompting Time's confirmation (`--print`, then `--expect
+  <fingerprint>`, refused from a process the agent started), and the agent's `memory_stop` tool,
+  which takes only groups the newest reading rates Can be stopped. Both check each group again just
+  before (the same first process ID and start time, the same verdict) and never signal a group
+  rated Never: the system's, other users', Prompting Time and what it started, Trubbish and the
+  chat's own agent. The agent's shell is refused `kill`, `pkill`, `killall`, and `osascript`
+  (`chat.rs`'s `deletes::STOPS`). Keep every new path that could signal a process behind one of
+  these two, and never widen what the agent may stop without Matt's decision.
