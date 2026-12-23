@@ -2,7 +2,9 @@
 //! named after the fact. The sampler appends a line every 10 s and rewrites the file every 5
 //! minutes (`compact`): the last hour keeps every sample with its 20 largest groups; before that,
 //! one sample in each 5 minutes, the worst (highest pressure, then most used), with its 10
-//! largest; nothing older than 24 hours; and at most `MOST_BYTES`, dropping the oldest first.
+//! largest; nothing older than 24 hours; and at most `MOST_BYTES`, dropping the first written
+//! first. The file keeps the order samples were written in, so a clock set back loses none: only
+//! a sample more than a day ahead of the clock goes, and each label keeps at most 200 characters.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -62,16 +64,13 @@ pub fn append(state: &Path, line: &Line) -> std::io::Result<()> {
     file.write_all(format!("{}\n", serde_json::to_string(line).expect("a line is JSON")).as_bytes())
 }
 
-/// Every sample in the file, oldest first; a line that isn't one, such as a half-written last
-/// line, is left out.
+/// Every sample in the file, in the order written; a line that isn't one, such as a half-written
+/// last line, is left out.
 pub fn read(state: &Path) -> Vec<Line> {
     let text = fs::read_to_string(path(state)).unwrap_or_default();
-    let mut lines: Vec<Line> = text
-        .lines()
+    text.lines()
         .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    lines.sort_by_key(|line| line.at);
-    lines
+        .collect()
 }
 
 /// Rewrites the file as `compact` keeps it.
@@ -92,30 +91,34 @@ fn worse(line: &Line) -> (Pressure, u64) {
     (line.pressure, line.used)
 }
 
-/// What the ring keeps of `lines` at `now`.
+/// What the ring keeps of `lines`, in the order written, at `now`.
 pub fn compact(lines: Vec<Line>, now: i64) -> Vec<Line> {
-    let mut older: BTreeMap<i64, Line> = BTreeMap::new();
-    let mut recent = Vec::new();
+    // Each 5 minutes' place in `kept`, at its first sample.
+    let mut older: BTreeMap<i64, usize> = BTreeMap::new();
+    let mut kept: Vec<Line> = Vec::new();
     for mut line in lines {
-        if line.at < now - KEEP || line.at > now + 60 {
+        if line.at < now - KEEP || line.at > now + KEEP {
             continue;
+        }
+        for top in &mut line.top {
+            top.label = super::cap(std::mem::take(&mut top.label));
         }
         if line.at >= now - RECENT {
             line.top.truncate(TOP_RECENT);
-            recent.push(line);
+            kept.push(line);
             continue;
         }
         line.top.truncate(TOP_OLDER);
         let bucket = line.at.div_euclid(BUCKET);
         match older.get(&bucket) {
-            Some(kept) if worse(kept) >= worse(&line) => {}
-            _ => {
-                older.insert(bucket, line);
+            Some(&at) if worse(&kept[at]) >= worse(&line) => {}
+            Some(&at) => kept[at] = line,
+            None => {
+                older.insert(bucket, kept.len());
+                kept.push(line);
             }
         }
     }
-    let mut kept: Vec<Line> = older.into_values().chain(recent).collect();
-    kept.sort_by_key(|line| line.at);
     let mut bytes = render(&kept).len();
     let mut drop = 0;
     while bytes > MOST_BYTES && drop < kept.len() {
@@ -147,6 +150,8 @@ pub fn history(lines: &[Line], now: i64) -> Vec<MemoryPoint> {
         }
         spans.into_values().collect()
     };
+    let mut chosen = chosen;
+    chosen.sort_by_key(|line| line.at);
     chosen
         .into_iter()
         .map(|line| MemoryPoint {
@@ -234,10 +239,10 @@ mod tests {
             "cargo test in ~/repos/a-long-worktree-name-0"
         );
 
-        // A ring over its bytes drops its oldest samples first.
-        let huge: Vec<Line> = (0..360)
+        // A ring over its bytes drops its first written samples first; a long label is cut.
+        let huge: Vec<Line> = (0..1200)
             .map(|n| {
-                let mut line = sample(now - n * 10, Pressure::Normal, 1);
+                let mut line = sample(now - 3597 + n * 3, Pressure::Normal, 1);
                 line.top[0].label = "x".repeat(4000);
                 line
             })
@@ -245,6 +250,51 @@ mod tests {
         let kept = compact(huge, now);
         assert!(render(&kept).len() <= MOST_BYTES);
         assert_eq!(kept.last().unwrap().at, now);
-        assert!(kept.len() < 360);
+        assert!(kept.len() < 1200);
+        assert_eq!(kept[0].top[0].label.chars().count(), 200);
+    }
+
+    fn short(at: i64, label: &str) -> Line {
+        Line {
+            at,
+            pressure: Pressure::Normal,
+            used: 1,
+            compressed: 0,
+            swap_used: 0,
+            top: vec![Top {
+                label: label.into(),
+                footprint: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_long_label_is_shortened_rather_than_emptying_the_ring() {
+        let now = 1_798_050_000;
+        let lines: Vec<Line> = (0..360)
+            .rev()
+            .map(|n| short(now - n * 10, &"x".repeat(300 << 10)))
+            .collect();
+        let kept = compact(lines, now);
+        assert_eq!(kept.len(), 360);
+        assert!(
+            kept.iter()
+                .all(|line| line.top[0].label.chars().count() <= 200)
+        );
+    }
+
+    #[test]
+    fn the_clock_set_back_keeps_the_samples_written_before_in_their_order() {
+        let then = 1_798_050_000;
+        // An hour of samples, then the clock goes back 2 hours and 3 more are written.
+        let mut lines: Vec<Line> = (0..360).rev().map(|n| short(then - n * 10, "a")).collect();
+        let now = then - 7200 + 20;
+        lines.extend((0..3).map(|n| short(then - 7200 + n * 10, "b")));
+        let kept = compact(lines, now);
+        assert_eq!(kept.len(), 363);
+        assert_eq!(kept.last().unwrap().top[0].label, "b");
+        assert_eq!(kept[0].at, then - 3590);
+        // More than a day ahead is a mistake, and goes.
+        assert!(compact(vec![short(now + KEEP + 61, "c")], now).is_empty());
     }
 }

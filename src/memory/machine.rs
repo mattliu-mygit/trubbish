@@ -94,14 +94,25 @@ pub fn processes() -> Result<Vec<Proc>> {
     }
 }
 
+/// `pid` as `kill` takes it, if it names one process: 0 names the caller's process group, and an
+/// ID above `i32::MAX` would turn negative, -1 naming every process the user may signal.
+pub fn pid_t(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|&pid| pid > 0)
+}
+
 /// When process `pid` started, seconds since 1970, if it runs; for a fixture, its start there
 /// while a process of that ID really runs, so a test's stand-in ends when it is signalled.
 pub fn started(pid: u32) -> Option<i64> {
-    if let Some(path) = fixture() {
-        let reading = read_fixture(&path).ok()?;
+    started_in(fixture().as_deref(), pid)
+}
+
+fn started_in(fixture: Option<&Path>, pid: u32) -> Option<i64> {
+    let named = pid_t(pid)?;
+    if let Some(path) = fixture {
+        let reading = read_fixture(path).ok()?;
         let found = reading.processes.into_iter().find(|proc| proc.pid == pid)?;
         // SAFETY: signal 0 only asks whether the process exists.
-        let exists = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+        let exists = unsafe { libc::kill(named, 0) } == 0
             || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
         return exists.then_some(found.start);
     }
@@ -418,5 +429,27 @@ mod mac {
             assert!(reading.total > 0 && reading.used > 0 && reading.used <= reading.total);
             assert!(reading.processes.iter().any(|proc| !proc.mine));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_id_kill_cant_name_as_one_process_never_runs() {
+        assert_eq!(pid_t(0), None);
+        assert_eq!(pid_t(u32::MAX), None);
+        assert_eq!(pid_t(i32::MAX as u32 + 1), None);
+        assert_eq!(pid_t(42), Some(42));
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("processes.json");
+        std::fs::write(
+            &file,
+            r#"{"processes":[{"pid":4294967295,"ppid":1,"start":5},{"pid":0,"start":6}]}"#,
+        )
+        .unwrap();
+        assert_eq!(started_in(Some(&file), 4_294_967_295), None);
+        assert_eq!(started_in(Some(&file), 0), None);
     }
 }

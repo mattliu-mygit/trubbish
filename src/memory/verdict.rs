@@ -1,11 +1,12 @@
 //! Each group's verdict, in plain words:
 //!
-//! - **Can be stopped**, leftovers: a build or server left behind (launchd took its first
-//!   process when what started it ended) that used under 1% CPU for 10 minutes; a build from an
-//!   agent session that ended; a server idle for more than an hour. The agent's `memory_stop`
-//!   stops these itself.
-//! - **Check first**: apps, agent sessions, builds using CPU, Docker's VM, anything else of the
-//!   user's. Only a `memory-stop` Matt confirms stops one.
+//! - **Can be stopped**, leftovers: a build or server left behind (Trubbish saw what started it,
+//!   then saw launchd take its first process when that ended) that used under 1% CPU for 10
+//!   minutes; a build from an agent session whose agent no longer runs; a server whose parent
+//!   lives idle for more than an hour. The agent's `memory_stop` stops these itself.
+//! - **Check first**: apps, agent sessions, builds using CPU, what launchd started (a login
+//!   item: Trubbish never saw another parent), a build an agent backgrounded while that agent
+//!   runs, Docker's VM, anything else of the user's. Only a `memory-stop` Matt confirms stops one.
 //! - **Never**: the system's and other users' processes, Prompting Time, Trubbish, the chat's own
 //!   agent session, and anything Prompting Time or Trubbish started.
 
@@ -27,8 +28,12 @@ pub struct Facts<'a> {
     pub kind: MemoryKind,
     /// Why it is never stopped, such as `Prompting Time started it`.
     pub protected: Option<String>,
-    /// launchd took its first process: what started it ended.
+    /// Trubbish saw its first process under another parent, then saw launchd take it: what
+    /// started it ended, and, for an agent's, the agent no longer runs.
     pub left_behind: bool,
+    /// launchd has been its first process's parent since Trubbish first saw it, such as a login
+    /// item's: nothing that started it ended.
+    pub from_launchd: bool,
     /// What its first process was started under while that lived.
     pub origin: Option<&'a Origin>,
     pub cpu_percent: f64,
@@ -51,15 +56,25 @@ pub fn judge(facts: &Facts) -> MemoryVerdict {
             StopVerdict::Never,
             vec!["macOS's own, or another user's".into()],
         ),
+        MemoryKind::Build | MemoryKind::Server if facts.from_launchd => verdict(
+            StopVerdict::CheckFirst,
+            vec![format!(
+                "{activity}, launchd started it, not a terminal or an agent"
+            )],
+        ),
         MemoryKind::Build | MemoryKind::Server if facts.left_behind => {
-            if let (MemoryKind::Build, Some(Origin::Agent(session))) = (facts.kind, facts.origin) {
+            if let (MemoryKind::Build, Some(Origin::Agent { session, .. })) =
+                (facts.kind, facts.origin)
+            {
                 return verdict(
                     StopVerdict::CanBeStopped,
                     vec![format!("{activity}, its agent session ({session}) ended")],
                 );
             }
             let gone = match facts.origin {
-                Some(Origin::Agent(session)) => format!("its agent session ({session}) ended"),
+                Some(Origin::Agent { session, .. }) => {
+                    format!("its agent session ({session}) ended")
+                }
                 Some(Origin::From(what)) => format!("{what}, which started it, is gone"),
                 None => "its terminal is gone".into(),
             };
@@ -81,9 +96,14 @@ pub fn judge(facts: &Facts) -> MemoryVerdict {
             vec![format!("a dev or language server, {activity}")],
         ),
         MemoryKind::Build => {
+            // An agent's build launchd took while the agent still runs: it may be the agent's
+            // work in progress.
             let under = match facts.origin {
                 Some(Origin::From(what)) => format!(", started from {what}"),
-                _ => String::new(),
+                Some(Origin::Agent { session, .. }) => {
+                    format!(", its agent session ({session}) still runs")
+                }
+                None => String::new(),
             };
             verdict(StopVerdict::CheckFirst, vec![format!("{activity}{under}")])
         }
@@ -171,6 +191,7 @@ mod tests {
             kind,
             protected: None,
             left_behind: false,
+            from_launchd: false,
             origin: None,
             cpu_percent: 0.0,
             idle_seconds: 0,
@@ -214,7 +235,11 @@ mod tests {
         };
         assert_eq!(is(&busy), StopVerdict::CheckFirst);
         // Its agent session ended: a leftover even while it runs.
-        let session = Origin::Agent("claude in ~/repos/app".into());
+        let session = Origin::Agent {
+            session: "claude in ~/repos/app".into(),
+            pid: 40,
+            start: 400,
+        };
         let orphan = Facts {
             origin: Some(&session),
             ..busy

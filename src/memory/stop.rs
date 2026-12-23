@@ -2,6 +2,13 @@
 //! confirms in Prompting Time, and the agent's `memory_stop`, which stops only groups rated Can be
 //! stopped. Nothing else in Trubbish signals a process.
 //!
+//! The agent's `memory_stop` runs in `trubbish mcp`, which the agent's CLI starts, so it stops
+//! nothing itself and never reads a verdict from a file: the agent's shell could rewrite
+//! `now.json`. It writes `memory/agent-stop.json` naming the groups and waits (`ask`); `trubbish
+//! run`'s sampler takes it (`take`), samples at once, and stops only the groups that sample and
+//! the one before rate Can be stopped (`for_agent`), from its own state, then answers in
+//! `memory/agent-stopped.json`.
+//!
 //! `--print` builds the request from the newest reading (each group, its footprint, verdict, and
 //! how it goes), saves it as `memory/stop-request.json` with the fingerprint of its text, and
 //! prints that text for Prompting Time to show. `--expect` takes the saved request only when its
@@ -27,7 +34,10 @@ use prompting_time_plugin::confirm::{self, Mode, Outcome, Refusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Current, machine};
+use jiff::Timestamp;
+use prompting_time_plugin::run_lock;
+
+use super::{Current, groups, machine, verdict};
 use crate::clean::{self, Error};
 use crate::page_types::{
     MemoryStopping, Pressure, StopHow, StopVerdict, StoppingGroup, StoppingState,
@@ -47,6 +57,30 @@ pub const WAIT: Duration = Duration::from_secs(10);
 const SHOW_FOR: i64 = 10 * 60;
 /// The most groups one stop takes.
 pub const MOST: usize = 50;
+/// The agent's request, until `trubbish run` takes it.
+const ASK: &str = "agent-stop.json";
+/// `trubbish run`'s answer to it.
+const ANSWER: &str = "agent-stopped.json";
+/// How long the agent's `memory_stop` waits for `trubbish run` to take its request.
+const TAKE_WAIT: Duration = Duration::from_secs(15);
+/// How long it waits for the answer: a sample, then the stop's `WAIT` and SIGKILL's 2 s.
+const ANSWER_WAIT: Duration = Duration::from_secs(45);
+
+/// The agent's request: the groups, and a token its answer repeats.
+#[derive(Serialize, Deserialize)]
+pub struct Ask {
+    pub token: String,
+    pub ids: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Answer {
+    token: String,
+    #[serde(default)]
+    reply: Option<Value>,
+    #[serde(default)]
+    error: Option<String>,
+}
 
 /// One group a stop takes, as the reading had it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -87,14 +121,12 @@ fn verdict_words(is: StopVerdict) -> &'static str {
 /// The request for the groups `ids` names in `current`; refused for a group the reading doesn't
 /// have, and for one never stopped.
 pub fn plan(current: &Current, ids: &[String]) -> Result<Request> {
+    let ids = once_each(ids);
     if ids.len() > MOST {
         return Err(format!("a stop takes at most {MOST} groups"));
     }
     let mut groups = Vec::new();
     for id in ids {
-        if groups.iter().any(|planned: &Planned| &planned.id == id) {
-            continue;
-        }
         let tracked = current.group(id).ok_or_else(|| {
             format!("{id} isn't a group in Trubbish's newest memory reading; the page shows the groups now")
         })?;
@@ -122,6 +154,12 @@ pub fn plan(current: &Current, ids: &[String]) -> Result<Request> {
         sampled_at: current.sampled_at,
         groups,
     })
+}
+
+/// `ids` without repeats, in their order.
+fn once_each(ids: &[String]) -> Vec<&String> {
+    let mut seen = HashSet::new();
+    ids.iter().filter(|id| seen.insert(id.as_str())).collect()
 }
 
 fn word(how: StopHow) -> &'static str {
@@ -237,7 +275,8 @@ pub fn confirmed(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> 
         }
         Ok(Outcome::Confirmed) => {
             let _ = fs::remove_file(&saved_file);
-            let stopping = stop(&state, &request.groups, false)?;
+            let current = super::fresh(&state, super::now())?;
+            let stopping = stop(&state, &current, &request.groups, false)?;
             println!("{}", summary(&stopping));
             Ok(())
         }
@@ -252,14 +291,133 @@ pub fn confirmed(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> 
     }
 }
 
-/// The agent's `memory_stop`: stops the groups `ids` names that the newest reading rates Can be
-/// stopped, and skips the rest saying why.
-pub fn by_agent(ids: &[String]) -> Result<Value> {
+/// The agent's `memory_stop`, in `trubbish mcp`: asks the running Trubbish to stop the groups
+/// `ids` names, waits for it to, and says what it stopped and skipped, and why.
+pub fn ask(ids: &[String]) -> Result<Value> {
+    let ids: Vec<String> = once_each(ids).into_iter().cloned().collect();
+    if ids.is_empty() {
+        return Err("name the groups to stop".into());
+    }
+    if ids.len() > MOST {
+        return Err(format!("a stop takes at most {MOST} groups"));
+    }
     let state = state::dir()?;
-    let current = super::fresh(&state, super::now())?;
+    if run_lock::holder(&state, state::NAME).is_none() {
+        return Err(
+            "Trubbish isn't running, so nothing would stop; the user starts it in Prompting Time"
+                .into(),
+        );
+    }
+    super::fresh(&state, super::now())?;
+    let folder = super::folder(&state);
+    let file = folder.join(ASK);
+    if file.exists() || running(&state).is_some() {
+        return Err("a stop is under way; wait for it to end and ask again".into());
+    }
+    let token = format!(
+        "{}-{}",
+        std::process::id(),
+        Timestamp::now().as_nanosecond()
+    );
+    let text = serde_json::to_string(&Ask {
+        token: token.clone(),
+        ids,
+    })
+    .expect("a request is JSON");
+    state::write_atomic(&file, &text)
+        .map_err(|error| format!("can't write {}: {error}", file.display()))?;
+    let started = Instant::now();
+    while file.exists() {
+        if started.elapsed() > TAKE_WAIT {
+            let _ = fs::remove_file(&file);
+            return Err(format!(
+                "Trubbish didn't take the stop within {} s, so nothing was stopped",
+                TAKE_WAIT.as_secs()
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let started = Instant::now();
+    loop {
+        let answer = fs::read_to_string(folder.join(ANSWER))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Answer>(&text).ok())
+            .filter(|answer| answer.token == token);
+        match answer {
+            Some(Answer {
+                error: Some(error), ..
+            }) => return Err(error),
+            Some(Answer {
+                reply: Some(reply), ..
+            }) => return Ok(reply),
+            _ if started.elapsed() > ANSWER_WAIT => {
+                return Err(
+                    "Trubbish took the stop but hasn't said how it went; the page shows it".into(),
+                );
+            }
+            _ => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// For `trubbish run`'s sampler: the agent's request, if it asked.
+pub fn take(state: &Path) -> Option<Ask> {
+    let file = super::folder(state).join(ASK);
+    let text = fs::read_to_string(&file).ok()?;
+    let _ = fs::remove_file(&file);
+    match serde_json::from_str(&text) {
+        Ok(ask) => Some(ask),
+        Err(error) => {
+            eprintln!(
+                "{} the agent's stop isn't a request: {error}",
+                Timestamp::now()
+            );
+            None
+        }
+    }
+}
+
+/// For `trubbish run` as it starts: drops a request the last run never took.
+pub fn recover(state: &Path) {
+    let _ = fs::remove_file(super::folder(state).join(ASK));
+}
+
+/// For `trubbish run`'s sampler: answers `ask`.
+pub fn answer(state: &Path, ask: &Ask, result: Result<Value>) {
+    let (reply, error) = match result {
+        Ok(reply) => (Some(reply), None),
+        Err(error) => (None, Some(error)),
+    };
+    let answer = Answer {
+        token: ask.token.clone(),
+        reply,
+        error,
+    };
+    let path = super::folder(state).join(ANSWER);
+    if let Err(error) = state::write_atomic(
+        &path,
+        &serde_json::to_string(&answer).expect("an answer is JSON"),
+    ) {
+        eprintln!(
+            "{} can't write {}: {error}",
+            Timestamp::now(),
+            path.display()
+        );
+    }
+}
+
+/// For `trubbish run`'s sampler: stops the groups `ids` names that `current`, its sample just
+/// now, rates Can be stopped, and `may_stop`, the sampler, says the samples before did too; skips
+/// the rest saying why.
+pub fn for_agent(
+    state: &Path,
+    current: &Current,
+    may_stop: impl Fn(&str) -> bool,
+    ids: &[String],
+) -> Result<Value> {
     let mut skipped = Vec::new();
     let mut take = Vec::new();
-    for id in ids {
+    for id in once_each(ids) {
         match current.group(id) {
             None => skipped.push(
                 json!({"id": id, "why": "no such group in the newest reading; call memory_list"}),
@@ -277,16 +435,20 @@ pub fn by_agent(ids: &[String]) -> Result<Value> {
                     "why": format!("{}: {}; {then}", verdict_words(verdict.is), verdict.reasons.join("; ")),
                 }));
             }
+            Some(tracked) if !may_stop(id) => skipped.push(json!({
+                "id": id,
+                "group": tracked.named(),
+                "why": "rated Can be stopped only in the newest reading; Trubbish stops a group \
+                        once two readings 10 s apart in a row rate it so: ask again in 10 s",
+            })),
             Some(_) => take.push(id.clone()),
         }
     }
-    let used_before = current.used;
     let stopping = if take.is_empty() {
         None
     } else {
-        Some(stop(&state, &plan(&current, &take)?.groups, true)?)
+        Some(stop(state, current, &plan(current, &take)?.groups, true)?)
     };
-    let after = super::read_current(&state).ok().flatten();
     let mut out = json!({"skipped": skipped});
     if let Some(stopping) = &stopping {
         out["stopped"] = (stopping.items.iter())
@@ -306,10 +468,7 @@ pub fn by_agent(ids: &[String]) -> Result<Value> {
             stopping.pressure_after.map_or("unknown", pressure_word)
         ));
     }
-    out["memory_used_before"] = json!(status::gib(used_before));
-    if let Some(after) = after {
-        out["memory_used_by_last_reading"] = json!(status::gib(after.used));
-    }
+    out["memory_used_before"] = json!(status::gib(current.used));
     Ok(out)
 }
 
@@ -352,8 +511,11 @@ fn write_stopping(state: &Path, stopping: &MemoryStopping) {
 }
 
 fn alive(pid: u32) -> bool {
+    let Some(pid) = machine::pid_t(pid) else {
+        return false;
+    };
     // SAFETY: signal 0 only asks whether the process exists.
-    let exists = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+    let exists = unsafe { libc::kill(pid, 0) } == 0;
     exists || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
@@ -408,25 +570,53 @@ fn runs(named: Named) -> bool {
     machine::started(named.0) == Some(named.1)
 }
 
-/// Sends `signal` to `named` if it is still the same process.
+/// Sends `signal` to `named` if it is still the same process: never to process 1 or below, one
+/// whose ID `kill` can't name as one process, or this one.
 fn signal(named: Named, signal: libc::c_int) {
-    if named.0 > 1 && named.0 != std::process::id() && runs(named) {
-        // SAFETY: kill only sends a signal.
-        unsafe { libc::kill(named.0 as libc::pid_t, signal) };
+    let Some(pid) = machine::pid_t(named.0) else {
+        return;
+    };
+    if pid > 1 && named.0 != std::process::id() && runs(named) {
+        // SAFETY: kill only sends a signal, to the one process `pid` names.
+        unsafe { libc::kill(pid, signal) };
     }
 }
 
-/// Stops `planned`, checking each again just before, and records the progress in
-/// `memory/stopping.json`.
-pub fn stop(state: &Path, planned: &[Planned], by_agent: bool) -> Result<MemoryStopping> {
+/// Why the group whose first process is `root` is never stopped, judged from the processes now,
+/// not from any file: the system's, another user's, Prompting Time's, Trubbish's, or what either
+/// started; also when `root` no longer starts a group of its own.
+fn never(procs: &[super::Proc], root: Named, me: u32) -> Option<String> {
+    let by_pid = groups::index(procs);
+    let found = groups::group(procs).into_iter().find(|group| {
+        group
+            .root
+            .is_some_and(|at| (procs[at].pid, procs[at].start) == root)
+    });
+    let Some(group) = found else {
+        return Some("its process no longer starts a group of its own".into());
+    };
+    if group.kind == crate::page_types::MemoryKind::System {
+        return Some("never stopped: macOS's own, or another user's".into());
+    }
+    verdict::protected(&group, procs, &by_pid, me).map(|why| format!("never stopped: {why}"))
+}
+
+/// Stops `planned`, checking each again just before against `current` and the processes then, and
+/// records the progress in `memory/stopping.json`.
+pub fn stop(
+    state: &Path,
+    current: &Current,
+    planned: &[Planned],
+    by_agent: bool,
+) -> Result<MemoryStopping> {
     if let Some(running) = running(state) {
         return Err(format!(
             "a stop is under way (process {}); wait for it to end",
             running.pid
         ));
     }
-    let now = super::now();
-    let current = super::fresh(state, now)?;
+    // `trubbish run`, whose chats' agents are never stopped.
+    let run = run_lock::holder(state, state::NAME).unwrap_or(std::process::id());
     let mut stopping = MemoryStopping {
         started_at: jiff::Timestamp::now().to_string(),
         finished_at: None,
@@ -474,7 +664,9 @@ pub fn stop(state: &Path, planned: &[Planned], by_agent: bool) -> Result<MemoryS
         let root = (planned.root_pid, planned.root_start);
         let skip = if !runs(root) {
             Some("it ended, or its process ID is now another program's".to_string())
-        } else if let Some(why) = changed(&current, planned) {
+        } else if let Some(why) = changed(current, planned) {
+            Some(why)
+        } else if let Some(why) = never(&procs, root, run) {
             Some(why)
         } else if mine.contains(&planned.root_pid) {
             Some("it runs this stop".into())
@@ -679,5 +871,73 @@ mod tests {
                 .unwrap_err()
                 .contains("isn't a group")
         );
+    }
+
+    #[test]
+    fn a_group_named_twice_counts_once_toward_the_most() {
+        let current = Current {
+            sampled_at: 1_798_050_000,
+            groups: vec![tracked(
+                "build:41234:1798040000",
+                StopVerdict::CheckFirst,
+                StopHow::Stop,
+            )],
+            ..Current::default()
+        };
+        let ids = vec!["build:41234:1798040000".to_string(); MOST + 1];
+        assert_eq!(plan(&current, &ids).unwrap().groups.len(), 1);
+    }
+
+    #[test]
+    fn what_prompting_time_trubbish_or_the_system_runs_is_never_stopped_by_the_processes_now() {
+        use crate::memory::groups::tests::proc;
+        let pt = "/Applications/Prompting Time.app/Contents/MacOS/prompting-time";
+        let mut logd = proc(5, 1, &["/usr/libexec/logd"], "/");
+        logd.mine = false;
+        let procs = [
+            logd,
+            proc(10, 1, &[pt], "/"),
+            proc(
+                11,
+                10,
+                &["/home/me/.cargo/bin/cargo", "build"],
+                "/home/me/repos/app",
+            ),
+            proc(
+                20,
+                1,
+                &["/home/me/plugins/trubbish/libexec/trubbish", "run"],
+                "/",
+            ),
+            proc(
+                21,
+                20,
+                &["/home/me/.local/bin/devin"],
+                "/home/me/.cache/trubbish/chats/1",
+            ),
+            proc(
+                30,
+                1,
+                &["/home/me/.cargo/bin/cargo", "test"],
+                "/home/me/repos/lib",
+            ),
+        ];
+        let never = |pid: u32| never(&procs, (pid, i64::from(pid) * 10), 20);
+        assert_eq!(
+            never(5).as_deref(),
+            Some("its process no longer starts a group of its own")
+        );
+        assert_eq!(
+            never(11).as_deref(),
+            Some("never stopped: Prompting Time started it")
+        );
+        assert_eq!(never(20).as_deref(), Some("never stopped: Trubbish itself"));
+        assert_eq!(
+            never(21).as_deref(),
+            Some("never stopped: this chat's own agent, which Trubbish runs")
+        );
+        assert_eq!(never(30), None);
+        // A reused process ID: another start time names no group.
+        assert!(super::never(&procs, (30, 1), 20).is_some());
     }
 }

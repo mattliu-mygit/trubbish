@@ -83,8 +83,9 @@ rewrites it, and `cargo test` fails while it is stale.
   `TRUBBISH_TEST_PROCESSES` names); `groups.rs` puts each process in a group (app, agent, build,
   server, Docker, system, other) by its tree; `verdict.rs` judges each (Can be stopped, Check first,
   Never); `sample.rs`, a thread of `trubbish run`, samples every 10 s into `memory/now.json` and
-  `ring.rs`'s `memory/samples.jsonl` (24 h, at most 1 MiB); `stop.rs` is `memory-stop
-  --print`/`--expect` and the agent's `memory_stop`; `mod.rs` the `memory` action. `status.rs`
+  `ring.rs`'s `memory/samples.jsonl` (24 h, at most 1 MiB), and carries out the agent's
+  `memory_stop`; `stop.rs` is `memory-stop --print`/`--expect` and the agent's `memory_stop`, which
+  asks `trubbish run` through `memory/agent-stop.json`; `mod.rs` the `memory` action. `status.rs`
   adds the memory item beside the low-disk one.
 - `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
   default), and `scan-now`; `src/status.rs`: status format 2
@@ -128,9 +129,12 @@ rewrites it, and `cargo test` fails while it is stale.
   in Trubbish sends a signal or quits an app except `memory/stop.rs`, on two paths: the
   `memory-stop` action after Prompting Time's confirmation (`--print`, then `--expect
   <fingerprint>`, refused from a process the agent started), and the agent's `memory_stop` tool,
-  which takes only groups the newest reading rates Can be stopped. Both check each group again just
-  before (the same first process ID and start time, the same verdict) and never signal a group
-  rated Never: the system's, other users', Prompting Time and what it started, Trubbish and the
-  chat's own agent. The agent's shell is refused `kill`, `pkill`, `killall`, and `osascript`
+  which `trubbish run` carries out from its sampler's in-memory verdicts, never from
+  `memory/now.json` or another file the agent's shell could rewrite: the tool only writes the
+  group IDs and waits, and the sampler samples at once and stops only groups that sample and the
+  one before rate Can be stopped (`stop::for_agent`, `Sampler::may_stop`). Both check each group
+  again just before (the same first process ID and start time, the same verdict) and, judged
+  from the processes then, never signal a group that is Never: the system's, other users',
+  Prompting Time and what it started, Trubbish and the chat's own agent. The agent's shell is refused `kill`, `pkill`, `killall`, and `osascript`
   (`chat.rs`'s `deletes::STOPS`). Keep every new path that could signal a process behind one of
   these two, and never widen what the agent may stop without Matt's decision.

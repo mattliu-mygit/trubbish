@@ -11,9 +11,11 @@
 //! ```
 //!
 //! Only two paths signal a process: a `memory-stop` Matt confirmed in Prompting Time, and the
-//! agent's `memory_stop` of groups rated Can be stopped (Matt decided on 2026-12-23). Each checks
-//! every group again just before: the same first process (its ID and start time, so a reused ID
-//! is never signalled) and the same verdict.
+//! agent's `memory_stop` of groups rated Can be stopped (Matt decided on 2026-12-23), which
+//! `trubbish run` carries out from the sampler's own verdicts, never from `now.json`, which the
+//! agent's shell could rewrite. Each checks every group again just before: the same first process
+//! (its ID and start time, so a reused ID is never signalled), the same verdict, and, from the
+//! processes then, not one never stopped.
 
 pub mod groups;
 pub mod machine;
@@ -100,8 +102,13 @@ pub struct Reading {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
-    /// An agent session, such as `claude in ~/repos/app`.
-    Agent(String),
+    /// An agent session, such as `claude in ~/repos/app`, and its process: the session ended
+    /// only once that process no longer runs.
+    Agent {
+        session: String,
+        pid: u32,
+        start: i64,
+    },
     /// Anything else, such as `Terminal`.
     From(String),
 }
@@ -213,6 +220,20 @@ pub fn write_current(state: &Path, current: &Current) -> io::Result<()> {
 /// Seconds since 1970 now.
 pub fn now() -> i64 {
     jiff::Timestamp::now().as_second()
+}
+
+/// The most characters a group's label or folder keeps: `exec -a` can make a program's name any
+/// length, and the ring's 1 MiB would hold only a few samples of it.
+pub const LONGEST: usize = 200;
+
+/// `text` cut to `LONGEST` characters, ending `…` where it was cut.
+pub fn cap(text: String) -> String {
+    if text.chars().count() <= LONGEST {
+        return text;
+    }
+    let mut cut: String = text.chars().take(LONGEST - 1).collect();
+    cut.push('…');
+    cut
 }
 
 /// Such as `40 s`, `12 min`, `3 h`, or `2 days`.

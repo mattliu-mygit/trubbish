@@ -5,6 +5,13 @@
 //! (each process's CPU time, when each group last used CPU, what each build was started under,
 //! since when pressure is up) it also finds in `now.json` when `trubbish run` starts again soon
 //! after.
+//!
+//! Idle time counts only across samples at most `GAP_MS` apart, by the wall clock: a Mac asleep, or
+//! `trubbish run` stopped, leaves a gap no CPU was seen in. The sample after one is a new baseline:
+//! no CPU is averaged over the gap, each group's idle time is what it was before, and each verdict
+//! is carried from before. The agent's `memory_stop` takes a group only once two samples in a row
+//! not after such a gap rate it Can be stopped (`may_stop`); `trubbish run` carries it out here,
+//! from these verdicts (`stop::for_agent`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -16,8 +23,10 @@ use jiff::Timestamp;
 use super::groups::{self, Group};
 use super::machine::Machine;
 use super::verdict::{self, BUSY_PERCENT, Facts};
-use super::{Current, Origin, Proc, Reading, Tracked, ring};
-use crate::page_types::{MemoryGroup, MemoryKind, MemoryProcess, Pressure};
+use super::{Current, Origin, Proc, Reading, Tracked, ring, stop};
+use crate::page_types::{
+    MemoryGroup, MemoryKind, MemoryProcess, MemoryVerdict, Pressure, StopVerdict,
+};
 use crate::signals;
 
 /// How often the sampler reads the machine.
@@ -28,6 +37,12 @@ const COMPACT_EVERY: Duration = Duration::from_secs(5 * 60);
 const RESUME_WITHIN: i64 = 5 * 60;
 /// The most processes a group lists.
 const LISTED: usize = 20;
+/// The longest time between two samples, by the wall clock, across which CPU is averaged and idle
+/// time counts; after a longer one, or a clock set back, the sample is a new baseline.
+const GAP_MS: i64 = 3 * EVERY.as_millis() as i64;
+/// How many samples in a row, none a baseline, must rate a group Can be stopped before the agent
+/// may stop it.
+const STOPPABLE_IN_A_ROW: u32 = 2;
 
 /// What the sampler carries from one sample to the next.
 pub struct Sampler {
@@ -41,6 +56,12 @@ pub struct Sampler {
     busy: HashMap<String, i64>,
     origins: BTreeMap<String, Origin>,
     elevated_since: Option<i64>,
+    /// When the sample before was taken, seconds, also one `resume` took on.
+    last_at: Option<i64>,
+    /// Each group's verdict and CPU at the sample before, which a baseline carries.
+    before: HashMap<String, (MemoryVerdict, f64)>,
+    /// How many samples in a row, none a baseline, have rated each group Can be stopped.
+    stoppable: HashMap<String, u32>,
 }
 
 impl Sampler {
@@ -53,7 +74,18 @@ impl Sampler {
             busy: HashMap::new(),
             origins: BTreeMap::new(),
             elevated_since: None,
+            last_at: None,
+            before: HashMap::new(),
+            stoppable: HashMap::new(),
         }
+    }
+
+    /// Whether the agent's `memory_stop` may stop group `id`: the last `STOPPABLE_IN_A_ROW`
+    /// samples, none a baseline, rated it Can be stopped.
+    pub fn may_stop(&self, id: &str) -> bool {
+        self.stoppable
+            .get(id)
+            .is_some_and(|&row| row >= STOPPABLE_IN_A_ROW)
     }
 
     /// Takes on what `previous` carried, if it was written within `RESUME_WITHIN` of `now`.
@@ -66,9 +98,14 @@ impl Sampler {
                 tracked.group.id.clone(),
                 previous.sampled_at - tracked.group.idle_seconds,
             );
+            (self.before).insert(
+                tracked.group.id.clone(),
+                (tracked.group.verdict.clone(), tracked.group.cpu_percent),
+            );
         }
         self.origins = previous.origins.clone();
         self.elevated_since = previous.elevated_since;
+        self.last_at = Some(previous.sampled_at);
     }
 
     /// One sample: `reading` at `now_ms`, milliseconds since 1970, with each app's bundle ID from
@@ -82,14 +119,33 @@ impl Sampler {
         let now = now_ms.div_euclid(1000);
         let procs = &reading.processes;
         let by_pid = groups::index(procs);
+        let baseline = self
+            .last_ms
+            .is_none_or(|last| now_ms < last || now_ms - last > GAP_MS);
+        if baseline {
+            // No idle time accrues across the gap: each group is as idle as it was before it.
+            if let Some(last_at) = self.last_at {
+                for since in self.busy.values_mut() {
+                    *since += now - last_at;
+                }
+            }
+            self.stoppable.clear();
+        }
         let cpu_percent: Vec<f64> = procs
             .iter()
-            .map(|proc| self.cpu_percent(proc, now_ms))
+            .map(|proc| {
+                if baseline {
+                    0.0
+                } else {
+                    self.cpu_percent(proc, now_ms)
+                }
+            })
             .collect();
         self.cpu = (procs.iter())
             .map(|proc| ((proc.pid, proc.start), proc.cpu_ns))
             .collect();
         self.last_ms = Some(now_ms);
+        self.last_at = Some(now);
         self.remember_origins(procs, &by_pid);
         self.elevated_since = match reading.pressure {
             Pressure::Normal => None,
@@ -98,7 +154,15 @@ impl Sampler {
 
         let mut tracked: Vec<Tracked> = groups::group(procs)
             .iter()
-            .map(|group| self.track(group, reading, &by_pid, &cpu_percent, now, &mut bundle_id))
+            .map(|group| {
+                let at = Sample {
+                    by_pid: &by_pid,
+                    cpu_percent: &cpu_percent,
+                    now,
+                    baseline,
+                };
+                self.track(group, reading, &at, &mut bundle_id)
+            })
             .collect();
         tracked.sort_by_key(|tracked| std::cmp::Reverse(tracked.group.footprint));
         let live: std::collections::HashSet<&str> = tracked
@@ -106,6 +170,23 @@ impl Sampler {
             .map(|tracked| tracked.group.id.as_str())
             .collect();
         self.busy.retain(|id, _| live.contains(id.as_str()));
+        if !baseline {
+            for tracked in &tracked {
+                let id = &tracked.group.id;
+                if tracked.group.verdict.is == StopVerdict::CanBeStopped {
+                    *self.stoppable.entry(id.clone()).or_default() += 1;
+                } else {
+                    self.stoppable.remove(id);
+                }
+            }
+            self.stoppable.retain(|id, _| live.contains(id.as_str()));
+        }
+        self.before = (tracked.iter())
+            .map(|tracked| {
+                let group = &tracked.group;
+                (group.id.clone(), (group.verdict.clone(), group.cpu_percent))
+            })
+            .collect();
         Current {
             sampled_at: now,
             pressure: reading.pressure,
@@ -150,10 +231,14 @@ impl Sampler {
                 let name = (groups::programs(agent).into_iter())
                     .find(|name| groups::AGENTS.contains(&name.as_str()))
                     .unwrap_or_else(|| agent.name.clone());
-                Some(Origin::Agent(match &agent.cwd {
-                    Some(cwd) => format!("{name} in {}", groups::from_home(cwd, &self.home)),
-                    None => name,
-                }))
+                Some(Origin::Agent {
+                    session: super::cap(match &agent.cwd {
+                        Some(cwd) => format!("{name} in {}", groups::from_home(cwd, &self.home)),
+                        None => name,
+                    }),
+                    pid: agent.pid,
+                    start: agent.start,
+                })
             } else {
                 let top = &procs[*above.last().expect("not empty")];
                 let from = (above.iter())
@@ -164,7 +249,7 @@ impl Sampler {
                             .map(|name| name.to_string_lossy().into_owned())
                     })
                     .unwrap_or_else(|| top.name.clone());
-                Some(Origin::From(from))
+                Some(Origin::From(super::cap(from)))
             };
             if let Some(origin) = origin {
                 origins.insert(key, origin);
@@ -177,11 +262,15 @@ impl Sampler {
         &mut self,
         group: &Group,
         reading: &Reading,
-        by_pid: &HashMap<u32, usize>,
-        cpu_percent: &[f64],
-        now: i64,
+        at: &Sample,
         bundle_id: &mut impl FnMut(&Path) -> Option<String>,
     ) -> Tracked {
+        let Sample {
+            by_pid,
+            cpu_percent,
+            now,
+            baseline,
+        } = *at;
         let procs = &reading.processes;
         let root = group.root.map(|at| &procs[at]);
         let id = match (group.kind, root) {
@@ -189,6 +278,7 @@ impl Sampler {
             (kind, Some(root)) => format!("{}:{}:{}", kind_word(kind), root.pid, root.start),
         };
         let (label, place) = groups::label(group, procs, &self.home);
+        let (label, place) = (super::cap(label), place.map(super::cap));
         let footprint = group.members.iter().map(|&at| procs[at].footprint).sum();
         let cpu: f64 = group.members.iter().map(|&at| cpu_percent[at]).sum();
         let last_busy = self.busy.entry(id.clone()).or_insert(now);
@@ -198,18 +288,34 @@ impl Sampler {
         let idle_seconds = if cpu >= BUSY_PERCENT {
             0
         } else {
-            now - *last_busy
+            (now - *last_busy).max(0)
         };
         let bundle_id = group.bundle.as_ref().and_then(|bundle| bundle_id(bundle));
         let origin =
             root.and_then(|root| self.origins.get(&format!("{}:{}", root.pid, root.start)));
+        // launchd took its first process: left behind only if Trubbish saw what started it, and
+        // that was no agent that still runs.
+        let moved = root.is_some_and(|root| root.ppid <= 1);
+        let agent_runs = match origin {
+            Some(Origin::Agent { pid, start, .. }) => {
+                (by_pid.get(pid)).is_some_and(|&at| procs[at].start == *start)
+            }
+            _ => false,
+        };
         let facts = Facts {
             kind: group.kind,
             protected: verdict::protected(group, procs, by_pid, self.me),
-            left_behind: root.is_some_and(|root| root.ppid <= 1),
+            left_behind: moved && origin.is_some() && !agent_runs,
+            from_launchd: moved && origin.is_none(),
             origin,
             cpu_percent: cpu,
             idle_seconds,
+        };
+        // A baseline carries the verdict from before the gap; a group new since is judged as idle
+        // only from now.
+        let (verdict, cpu) = match self.before.get(&id) {
+            Some((verdict, cpu)) if baseline => (verdict.clone(), *cpu),
+            _ => (verdict::judge(&facts), cpu),
         };
         let mut members = group.members.clone();
         members.sort_by(|&a, &b| procs[b].footprint.cmp(&procs[a].footprint));
@@ -234,7 +340,7 @@ impl Sampler {
                 cpu_percent: round(cpu),
                 idle_seconds,
                 processes,
-                verdict: verdict::judge(&facts),
+                verdict,
                 how: verdict::how(group.kind, bundle_id.as_deref()),
             },
             root_pid: root.map_or(0, |root| root.pid),
@@ -242,6 +348,16 @@ impl Sampler {
             bundle_id,
         }
     }
+}
+
+/// What every group of one sample is tracked from.
+#[derive(Clone, Copy)]
+struct Sample<'a> {
+    by_pid: &'a HashMap<u32, usize>,
+    cpu_percent: &'a [f64],
+    now: i64,
+    /// After a gap: no CPU, and each verdict carried from before.
+    baseline: bool,
 }
 
 fn round(percent: f64) -> f64 {
@@ -297,29 +413,50 @@ fn run(state: &Path, home: PathBuf) {
     let mut said = None::<String>;
     while !signals::stopping() {
         let started = Instant::now();
-        match machine.read() {
-            Ok(reading) => {
-                let now_ms = Timestamp::now().as_millisecond();
-                let current = sampler.step(&reading, now_ms, |bundle| machine.bundle_id(bundle));
-                let written = super::write_current(state, &current)
-                    .and_then(|()| ring::append(state, &line(&current)));
-                if let Err(error) = written {
-                    complain(&mut said, format!("can't save the memory reading: {error}"));
-                }
-                if compacted.elapsed() >= COMPACT_EVERY {
-                    compacted = Instant::now();
-                    let _ = ring::rewrite(state, super::now());
-                }
-            }
-            Err(error) => {
-                complain(&mut said, format!("can't read memory: {error}"));
-                if error == super::machine::UNSUPPORTED {
-                    return;
-                }
-            }
+        if let Err(error) = sample(state, &mut machine, &mut sampler, &mut said)
+            && error == super::machine::UNSUPPORTED
+        {
+            return;
+        }
+        if compacted.elapsed() >= COMPACT_EVERY {
+            compacted = Instant::now();
+            let _ = ring::rewrite(state, super::now());
         }
         while !signals::stopping() && started.elapsed() < EVERY {
+            // The agent's `memory_stop`: judged by a sample now, from this sampler's own state.
+            if let Some(ask) = stop::take(state) {
+                let answer =
+                    sample(state, &mut machine, &mut sampler, &mut said).and_then(|current| {
+                        stop::for_agent(state, &current, |id| sampler.may_stop(id), &ask.ids)
+                    });
+                stop::answer(state, &ask, answer);
+            }
             thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// One sample, written to `now.json` and the ring.
+fn sample(
+    state: &Path,
+    machine: &mut Machine,
+    sampler: &mut Sampler,
+    said: &mut Option<String>,
+) -> crate::Result<Current> {
+    match machine.read() {
+        Ok(reading) => {
+            let now_ms = Timestamp::now().as_millisecond();
+            let current = sampler.step(&reading, now_ms, |bundle| machine.bundle_id(bundle));
+            let written = super::write_current(state, &current)
+                .and_then(|()| ring::append(state, &line(&current)));
+            if let Err(error) = written {
+                complain(said, format!("can't save the memory reading: {error}"));
+            }
+            Ok(current)
+        }
+        Err(error) => {
+            complain(said, format!("can't read memory: {error}"));
+            Err(error)
         }
     }
 }
@@ -364,22 +501,24 @@ mod tests {
             &["/home/me/.cargo/bin/cargo", "test"],
             "/home/me/repos/app",
         );
-        let other = proc(
+        let terminal = proc(49, 1, &["/bin/zsh"], "/home/me/repos/lib");
+        let mut other = proc(
             50,
-            1,
+            49,
             &["/home/me/.cargo/bin/cargo", "build"],
             "/home/me/repos/lib",
         );
         let ms = |seconds: i64| (START + seconds) * 1000;
         let first = sampler.step(
-            &reading(vec![agent, cargo.clone(), other.clone()]),
+            &reading(vec![agent, cargo.clone(), terminal, other.clone()]),
             ms(0),
             |_| None,
         );
         assert_eq!(group(&first, "claude").verdict.is, StopVerdict::CheckFirst);
-        // The agent ends; launchd takes its cargo, which keeps compiling.
+        // The agent ends; launchd takes its cargo, which keeps compiling. The terminal closes.
         cargo.ppid = 1;
         cargo.cpu_ns = 5_000_000_000;
+        other.ppid = 1;
         let second = sampler.step(&reading(vec![cargo.clone(), other.clone()]), ms(10), |_| {
             None
         });
@@ -391,30 +530,210 @@ mod tests {
             ["using CPU now, its agent session (claude in ~/repos/app) ended"]
         );
         assert_eq!(left.verdict.is, StopVerdict::CanBeStopped);
+        // Once in a row: the agent may not stop it yet.
+        assert!(!sampler.may_stop("build:42:420"));
         // The other was left by a terminal: a leftover once idle 10 minutes.
         assert_eq!(
             group(&second, "cargo build").verdict.is,
             StopVerdict::CheckFirst
         );
-        let later = sampler.step(
-            &reading(vec![cargo.clone(), other.clone()]),
-            ms(10 + 600),
-            |_| None,
-        );
+        let later = every_10_s(&mut sampler, &[cargo.clone(), other.clone()], 20, 610);
+        assert!(sampler.may_stop("build:42:420"));
         let idle = group(&later, "cargo build");
         assert_eq!(idle.idle_seconds, 610);
         assert_eq!(idle.verdict.is, StopVerdict::CanBeStopped);
-        assert_eq!(idle.verdict.reasons, ["idle 10 min, its terminal is gone"]);
+        assert_eq!(
+            idle.verdict.reasons,
+            ["idle 10 min, zsh, which started it, is gone"]
+        );
 
-        // `trubbish run` starts again within 5 minutes: the same idle time and origin.
+        // `trubbish run` starts again within 5 minutes: the same idle time, without the minute
+        // it didn't watch, the same origin, and no stop by the agent until two samples rate it.
         let mut again = Sampler::new(PathBuf::from("/home/me"), 1);
-        again.resume(&later, START + 700);
-        let resumed = again.step(&reading(vec![cargo, other]), ms(700), |_| None);
-        assert_eq!(group(&resumed, "cargo build").idle_seconds, 700);
+        again.resume(&later, START + 670);
+        let resumed = again.step(
+            &reading(vec![cargo.clone(), other.clone()]),
+            ms(670),
+            |_| None,
+        );
+        assert_eq!(group(&resumed, "cargo build").idle_seconds, 610);
         assert_eq!(
             group(&resumed, "cargo test").verdict.is,
             StopVerdict::CanBeStopped
         );
+        assert!(!again.may_stop("build:42:420"));
+        every_10_s(&mut again, &[cargo, other], 680, 690);
+        assert!(again.may_stop("build:42:420"));
+    }
+
+    /// Samples `procs` every 10 s from `from` to `to` seconds after `START`, and returns the last.
+    fn every_10_s(sampler: &mut Sampler, procs: &[Proc], from: i64, to: i64) -> Current {
+        let mut last = None;
+        for at in (from..=to).step_by(10) {
+            last = Some(sampler.step(&reading(procs.to_vec()), (START + at) * 1000, |_| None));
+        }
+        last.expect("at least one sample")
+    }
+
+    #[test]
+    fn a_build_a_running_agent_backgrounded_is_no_leftover_until_the_agent_ends() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        let agent = proc(40, 1, &["/home/me/.local/bin/claude"], "/home/me/repos/app");
+        let shell = proc(
+            41,
+            40,
+            &["/bin/zsh", "-c", "node server.js &"],
+            "/home/me/repos/app",
+        );
+        let mut node = proc(
+            42,
+            41,
+            &["/opt/homebrew/bin/node", "build.js"],
+            "/home/me/repos/app",
+        );
+        sampler.step(
+            &reading(vec![agent.clone(), shell, node.clone()]),
+            START * 1000,
+            |_| None,
+        );
+        // The shell exits and launchd takes node; the agent works on.
+        node.ppid = 1;
+        let running = every_10_s(&mut sampler, &[agent.clone(), node.clone()], 10, 910);
+        let build = group(&running, "build");
+        assert_eq!(build.verdict.is, StopVerdict::CheckFirst, "{build:?}");
+        assert_eq!(
+            build.verdict.reasons,
+            ["idle 15 min, its agent session (claude in ~/repos/app) still runs"]
+        );
+        // The agent ends: now its session did.
+        let ended = every_10_s(&mut sampler, &[node], 920, 920);
+        let build = group(&ended, "build");
+        assert_eq!(build.verdict.is, StopVerdict::CanBeStopped, "{build:?}");
+        assert_eq!(
+            build.verdict.reasons,
+            ["idle 15 min, its agent session (claude in ~/repos/app) ended"]
+        );
+    }
+
+    #[test]
+    fn what_launchd_started_from_the_first_sample_is_never_a_leftover() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        // Started at login: launchd was always their parent, so nothing that started them ended.
+        let procs = [
+            proc(
+                60,
+                1,
+                &[
+                    "/opt/homebrew/bin/node",
+                    "/home/me/.local/share/sync/daemon.js",
+                ],
+                "/",
+            ),
+            proc(
+                61,
+                1,
+                &["/opt/homebrew/bin/python3", "-m", "homeassistant"],
+                "/home/me",
+            ),
+            proc(62, 1, &["/home/me/.cargo/bin/rust-analyzer"], "/home/me"),
+        ];
+        let later = every_10_s(&mut sampler, &procs, 0, 2 * 3600);
+        for label in ["daemon", "homeassistant", "rust-analyzer"] {
+            let group = group(&later, label);
+            assert_eq!(group.idle_seconds, 2 * 3600, "{group:?}");
+            assert_eq!(group.verdict.is, StopVerdict::CheckFirst, "{group:?}");
+            assert!(
+                group.verdict.reasons[0]
+                    .ends_with("launchd started it, not a terminal or an agent"),
+                "{group:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gap_between_samples_such_as_sleep_makes_nothing_idle_and_carries_the_verdicts() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        let shell = proc(30, 1, &["/bin/zsh"], "/home/me/repos/app");
+        let mut vite = proc(
+            31,
+            30,
+            &["node", "/home/me/repos/app/node_modules/.bin/vite"],
+            "/home/me/repos/app",
+        );
+        let mut cargo = proc(
+            42,
+            1,
+            &["/home/me/.cargo/bin/cargo", "build"],
+            "/home/me/repos/lib",
+        );
+        let terminal = proc(43, 1, &["/bin/zsh"], "/home/me/repos/lib");
+        let mut cargo_seen = cargo.clone();
+        cargo_seen.ppid = 43;
+        let ms = |seconds: i64| (START + seconds) * 1000;
+        sampler.step(
+            &reading(vec![shell.clone(), vite.clone(), terminal, cargo_seen]),
+            ms(0),
+            |_| None,
+        );
+        vite.cpu_ns += 10_000_000_000;
+        cargo.cpu_ns += 10_000_000_000;
+        let before = sampler.step(
+            &reading(vec![shell.clone(), vite.clone(), cargo.clone()]),
+            ms(10),
+            |_| None,
+        );
+        assert_eq!(group(&before, "vite").verdict.is, StopVerdict::CheckFirst);
+        assert_eq!(
+            group(&before, "cargo build").verdict.is,
+            StopVerdict::CheckFirst
+        );
+        // The Mac sleeps 2 hours; each used 5 s of CPU in the 10 s after it woke.
+        vite.cpu_ns += 5_000_000_000;
+        cargo.cpu_ns += 5_000_000_000;
+        let woke = sampler.step(
+            &reading(vec![shell.clone(), vite.clone(), cargo.clone()]),
+            ms(10 + 7200),
+            |_| None,
+        );
+        for label in ["vite", "cargo build"] {
+            let group = group(&woke, label);
+            assert_eq!(
+                group.verdict,
+                before
+                    .groups
+                    .iter()
+                    .find(|t| t.group.label == label)
+                    .unwrap()
+                    .group
+                    .verdict
+            );
+            assert_eq!(group.idle_seconds, 0, "{group:?}");
+        }
+        // Idle counts again only across samples 10 s apart.
+        let idle = every_10_s(&mut sampler, &[shell, vite, cargo], 7220, 7220 + 590);
+        assert_eq!(group(&idle, "vite").idle_seconds, 600);
+        assert_eq!(
+            group(&idle, "cargo build").verdict.is,
+            StopVerdict::CanBeStopped
+        );
+    }
+
+    #[test]
+    fn a_label_or_folder_is_at_most_200_characters() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        let long = format!("/home/me/{}", "x".repeat(300 << 10));
+        let cargo = proc(
+            42,
+            1,
+            &[&format!("{long}/cargo{}", "y".repeat(300 << 10)), "build"],
+            &long,
+        );
+        let current = sampler.step(&reading(vec![cargo]), START * 1000, |_| None);
+        let group = &current.groups[0].group;
+        assert!(group.label.chars().count() <= 200, "{}", group.label.len());
+        assert!(group.label.ends_with('…'));
+        assert!(group.where_.as_ref().unwrap().chars().count() <= 200);
+        assert!(line(&current).top[0].label.len() < 1000);
     }
 
     #[test]

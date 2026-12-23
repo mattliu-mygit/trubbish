@@ -85,13 +85,13 @@ fn memory_prints_each_group_with_its_verdict_and_the_day_so_far() {
     assert_eq!(build["footprint"], 6 * GIB);
     assert_eq!(build["processes"].as_array().unwrap().len(), 2);
     assert_eq!(build["how"], "stop");
-    // Its terminal is gone, but it hasn't been idle 10 minutes yet.
+    // launchd was its parent from the first reading: a login item's, perhaps, not a leftover.
     assert_eq!(build["verdict"]["is"], "check_first");
     assert!(
         build["verdict"]["reasons"][0]
             .as_str()
             .unwrap()
-            .ends_with("its terminal is gone"),
+            .ends_with("launchd started it, not a terminal or an agent"),
         "{build}"
     );
 
@@ -219,36 +219,8 @@ fn the_agents_memory_stop_refuses_what_is_check_first_and_says_to_propose_it() {
         ),
     ]));
     let _running = sampled(&trubbish);
-    let mut mcp = std::process::Command::new(env!("CARGO_BIN_EXE_trubbish"))
-        .args(["mcp", "--state-home"])
-        .arg(&trubbish.root)
-        .arg("--home")
-        .arg(&trubbish.home)
-        .arg("--config-home")
-        .arg(trubbish.root.join("config"))
-        .arg("--env")
-        .arg(format!(
-            "TRUBBISH_TEST_PROCESSES={}",
-            trubbish.root.join("processes.json").display()
-        ))
-        .env("EEVEE_CHAT_ID", "0123456789abcdef0123456789abcdef")
-        .env_remove("TRUBBISH_TEST_PROCESSES")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = mcp.stdin.take().unwrap();
-    let mut output = BufReader::new(mcp.stdout.take().unwrap());
-    let mut call = |id: u32, name: &str, arguments: Value| -> Value {
-        let request = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-                             "params": {"name": name, "arguments": arguments}});
-        writeln!(input, "{request}").unwrap();
-        let mut line = String::new();
-        output.read_line(&mut line).unwrap();
-        let reply: Value = serde_json::from_str(&line).unwrap();
-        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-        serde_json::from_str(text).unwrap_or_else(|_| panic!("{text}"))
-    };
+    let mut mcp = Mcp::start(&trubbish);
+    let mut call = |id: u32, name: &str, arguments: Value| mcp.call(id, name, arguments);
 
     let listed = call(1, "memory_list", json!({}));
     assert_eq!(listed["pressure"], "warning");
@@ -266,8 +238,166 @@ fn the_agents_memory_stop_refuses_what_is_check_first_and_says_to_propose_it() {
     let why = stopped["skipped"][0]["why"].as_str().unwrap();
     assert!(why.starts_with("Check first: an app"), "{why}");
     assert!(why.contains("memory:["), "{why}");
-    drop(input);
-    mcp.wait().unwrap();
+    drop(mcp);
     // Nothing was stopped, so no stop shows.
     assert_eq!(trubbish.json(&["memory"])["stopping"], Value::Null);
+}
+
+/// `trubbish mcp`, the agent's tools, as the agent's CLI starts it.
+struct Mcp {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    output: BufReader<std::process::ChildStdout>,
+}
+
+impl Mcp {
+    fn start(trubbish: &Trubbish) -> Mcp {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_trubbish"))
+            .args(["mcp", "--state-home"])
+            .arg(&trubbish.root)
+            .arg("--home")
+            .arg(&trubbish.home)
+            .arg("--config-home")
+            .arg(trubbish.root.join("config"))
+            .arg("--env")
+            .arg(format!(
+                "TRUBBISH_TEST_PROCESSES={}",
+                trubbish.root.join("processes.json").display()
+            ))
+            .env("EEVEE_CHAT_ID", "0123456789abcdef0123456789abcdef")
+            .env_remove("TRUBBISH_TEST_PROCESSES")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Mcp {
+            input: child.stdin.take(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            child,
+        }
+    }
+
+    /// Calls tool `name` and returns its JSON answer.
+    fn call(&mut self, id: u32, name: &str, arguments: Value) -> Value {
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                             "params": {"name": name, "arguments": arguments}});
+        writeln!(self.input.as_ref().unwrap(), "{request}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap_or_else(|_| panic!("{text}"))
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let _ = self.child.wait();
+    }
+}
+
+/// The newest reading's group `id`, once `trubbish run` has written one with it.
+fn reading_group(trubbish: &Trubbish, id: &str) -> Option<Value> {
+    let text = fs::read_to_string(trubbish.state.join("memory/now.json")).ok()?;
+    let current: Value = serde_json::from_str(&text).ok()?;
+    current["groups"]
+        .as_array()?
+        .iter()
+        .find(|group| group["id"] == id)
+        .cloned()
+}
+
+#[test]
+fn the_agents_memory_stop_takes_trubbish_runs_own_verdicts_not_a_rewritten_now_json() {
+    let trubbish = Trubbish::new();
+    let (leftover, editor) = (left_behind_sleep(), left_behind_sleep());
+    let agent = proc(9_000_040, 1, &["~/.local/bin/claude"], "~/repos/app", GIB);
+    let browser = proc(9_000_010, 1, &[BROWSER], "/", 2 * GIB);
+    let from_browser = proc(
+        editor,
+        9_000_010,
+        &["~/.cargo/bin/cargo", "build"],
+        "~/repos/lib",
+        GIB,
+    );
+    trubbish.processes(reading(vec![
+        agent,
+        browser.clone(),
+        proc(
+            leftover,
+            9_000_040,
+            &["~/.cargo/bin/cargo", "build"],
+            "~/repos/app",
+            GIB,
+        ),
+        from_browser.clone(),
+    ]));
+    let _running = sampled(&trubbish);
+    // The agent ends, and launchd takes its build: a leftover from the next reading on.
+    trubbish.processes(reading(vec![
+        browser,
+        proc(
+            leftover,
+            1,
+            &["~/.cargo/bin/cargo", "build"],
+            "~/repos/app",
+            GIB,
+        ),
+        from_browser,
+    ]));
+    let (leftover_id, editor_id) = (
+        format!("build:{leftover}:1798040000"),
+        format!("build:{editor}:1798040000"),
+    );
+    let started = std::time::Instant::now();
+    while reading_group(&trubbish, &leftover_id).is_none() {
+        assert!(started.elapsed().as_secs() < 30, "no second reading");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let left = reading_group(&trubbish, &leftover_id).unwrap();
+    assert_eq!(left["verdict"]["is"], "can_be_stopped", "{left}");
+
+    // The agent's shell rewrites now.json to rate the build the browser started Can be stopped.
+    let now_json = trubbish.state.join("memory/now.json");
+    let mut current: Value = serde_json::from_str(&fs::read_to_string(&now_json).unwrap()).unwrap();
+    for group in current["groups"].as_array_mut().unwrap() {
+        if group["id"] == editor_id.as_str() {
+            assert_eq!(group["verdict"]["is"], "check_first", "{group}");
+            group["verdict"]["is"] = "can_be_stopped".into();
+        }
+    }
+    fs::write(&now_json, current.to_string()).unwrap();
+
+    let mut mcp = Mcp::start(&trubbish);
+    let stopped = mcp.call(
+        1,
+        "memory_stop",
+        json!({"groups": [leftover_id, editor_id]}),
+    );
+    drop(mcp);
+    let editor_ran = runs(editor);
+    // SAFETY: the test's own sleeps.
+    unsafe {
+        libc::kill(editor as i32, libc::SIGKILL);
+        libc::kill(leftover as i32, libc::SIGKILL);
+    }
+    assert!(
+        editor_ran,
+        "the agent stopped a Check first group: {stopped}"
+    );
+    assert_eq!(
+        stopped["stopped"],
+        json!([{"group": "cargo build in ~/repos/app", "footprint": "1.0 GiB"}]),
+        "{stopped}"
+    );
+    assert_eq!(stopped["skipped"][0]["id"], editor_id.as_str());
+    let why = stopped["skipped"][0]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("Check first: idle ") && why.contains(", started from Example Browser;"),
+        "{why}"
+    );
+    let stopping = &trubbish.json(&["memory"])["stopping"];
+    assert_eq!(stopping["by_agent"], true);
+    assert_eq!(stopping["items"][0]["state"], "stopped");
 }

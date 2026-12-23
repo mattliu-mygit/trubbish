@@ -658,7 +658,7 @@ fn memory_list(_: &Value) -> std::result::Result<Value, String> {
 fn memory_stop(input: &Value) -> std::result::Result<Value, String> {
     let ids: Vec<String> =
         serde_json::from_value(input["groups"].clone()).map_err(|error| error.to_string())?;
-    memory::stop::by_agent(&ids)
+    memory::stop::ask(&ids)
 }
 
 fn clean_progress(_: &Value) -> std::result::Result<Value, String> {
@@ -833,9 +833,10 @@ pub fn served() -> Vec<Tool> {
             description: "Stops groups yourself, given their IDs as memory_list gives them: \
                 only leftovers rated can_be_stopped, such as a build an ended agent session \
                 left running or a dev server idle for hours. Each gets SIGTERM, with every \
-                process it started, and SIGKILL after 10 s if it still runs. Trubbish checks \
-                each again just before (the same process, the same verdict) and skips one that \
-                changed. It skips, saying why, anything check_first or never: propose \
+                process it started, and SIGKILL after 10 s if it still runs. Trubbish reads \
+                memory again first and stops only groups that reading and the one before rate \
+                can_be_stopped; it checks each again just before (the same process, the same \
+                verdict) and skips one that changed. It skips, saying why, anything check_first or never: propose \
                 check_first groups instead, for the user to confirm. Returns once the stop \
                 ends, within about 15 s: what stopped, what was skipped and why, the memory \
                 freed, and pressure before → after.",

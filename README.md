@@ -314,10 +314,14 @@ process that reuses the ID.
 
 Each group gets a verdict, in plain words:
 
-- **Can be stopped**, leftovers: a build or server whose agent session or terminal is gone (launchd
-  took its first process) that used under 1% CPU for 10 minutes; a build from an agent session that
-  ended; a dev or language server idle for more than an hour.
-- **Check first**: apps, agent sessions, builds using CPU, Docker's VM, anything else of yours.
+- **Can be stopped**, leftovers: a build or server whose agent session or terminal is gone (Trubbish
+  saw what started it, then saw launchd take its first process) that used under 1% CPU for 10
+  minutes; a build from an agent session whose agent no longer runs; a dev or language server
+  whose parent lives, idle for more than an hour. Idle time counts only across readings 10 s
+  apart: after a gap, such as the Mac asleep, each group is as idle as before it.
+- **Check first**: apps, agent sessions, builds using CPU, what launchd started from the first
+  reading (a login item's), a build an agent backgrounded while that agent runs, Docker's VM,
+  anything else of yours.
 - **Never**: the system's and other users' processes, Prompting Time and anything it started,
   Trubbish and the chat's own agent session.
 

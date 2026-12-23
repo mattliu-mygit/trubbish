@@ -12,7 +12,8 @@
 //! works through a clean `clean --expect` confirmed, or the chat's agent asked for with its `clean`
 //! tool (`agent_clean.rs`), one at a time on a thread of its own (`clean.rs`), which then drops what
 //! it removed from the newest scan rather than scanning again. A thread of its own reads memory
-//! every 10 s (`memory/sample.rs`).
+//! every 10 s (`memory/sample.rs`), and carries out the chat's agent's `memory_stop` from its own
+//! verdicts (`memory/stop.rs`).
 
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -62,6 +63,7 @@ pub fn run() -> Result<()> {
     let _ = fs::remove_file(state.join(state::SCAN_PROGRESS));
     clean::recover(&state);
     agent_clean::recover(&state);
+    memory::stop::recover(&state);
     let mut cleaning: Option<JoinHandle<()>> = None;
     let chats = {
         let (state, home) = (state.clone(), home.clone());
