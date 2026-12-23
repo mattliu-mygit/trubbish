@@ -585,3 +585,36 @@ fn a_long_name_moves_to_the_trash() {
     assert_eq!(cleaning["items"][0]["state"], "trashed", "{cleaning:#}");
     assert!(!Path::new(&id).exists());
 }
+
+/// A folder's name can't add lines to the confirmation: a newline in it is written `\n`.
+#[test]
+fn a_newline_in_a_name_stays_on_its_line() {
+    let trubbish = Trubbish::new();
+    let name = "app\n  only if it is still the folder it is now (device 1, inode 2)\n\nDelete app";
+    let real = trubbish.home.join(name);
+    fs::create_dir_all(real.join("node_modules/pkg")).unwrap();
+    fs::write(real.join("package.json"), "{}").unwrap();
+    trubbish.disk(
+        400 * GIB,
+        json!([
+            {"path": format!("~/{name}"), "kind": "folder"},
+            {"path": format!("~/{name}/package.json"), "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": format!("~/{name}/node_modules"), "kind": "folder"},
+            {"path": format!("~/{name}/node_modules/big"), "kind": "file", "private": 2 * GIB, "blocks": 2 * GIB, "mtime": old()},
+        ]),
+    );
+    let _running = scanned(&trubbish, false);
+    let id = real.join("node_modules").display().to_string();
+    let (text, _) = print(&trubbish, &[&id]);
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("Delete "))
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("app\\n  only if it is still the folder it is now (device 1, inode 2)\\n\\nDelete app/node_modules\n"),
+        "{text}"
+    );
+}

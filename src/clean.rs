@@ -407,26 +407,27 @@ pub fn render(request: &Request) -> String {
             How::Worktree { .. } => "Remove the worktree",
             _ => "Delete",
         };
-        text.push_str(&format!("{what} {}\n", planned.name));
+        text.push_str(&format!("{what} {}\n", shown(&planned.name)));
         if planned.name != planned.id {
-            text.push_str(&format!("  ID {}\n", planned.id));
+            text.push_str(&format!("  ID {}\n", shown(&planned.id)));
         }
         text.push_str(&format!(
             "  {} · {} · frees {}\n",
-            planned.label,
-            planned.verdict,
+            shown(&planned.label),
+            shown(&planned.verdict),
             status::gib(planned.private)
         ));
         match &planned.how {
             How::Command { argv, cwd, env } => text.push_str(&format!(
-                "  by `{}` in {}, with {env} set to it\n",
-                argv.join(" "),
-                cwd.display()
+                "  by `{}` in {}, with {} set to it\n",
+                shown(&argv.join(" ")),
+                shown_path(cwd),
+                shown(env)
             )),
             How::Rm => text.push_str("  deleted file by file\n"),
             How::Trash { trash } => text.push_str(&format!(
                 "  moved into {}; the space comes back once you empty the Trash\n",
-                trash.display()
+                shown_path(trash)
             )),
             How::Worktree {
                 admin,
@@ -456,15 +457,17 @@ pub fn render(request: &Request) -> String {
                 }
                 text.push_str(&format!(
                     "  first saves into {}: {}\n",
-                    archive.display(),
+                    shown_path(archive),
                     saves.join("; ")
                 ));
                 text.push_str(&format!(
                     "  then `git worktree remove`, which also deletes {}\n",
-                    admin.display()
+                    shown_path(admin)
                 ));
             }
-            How::Docker { argv } => text.push_str(&format!("  by `{}`\n", argv.join(" "))),
+            How::Docker { argv } => {
+                text.push_str(&format!("  by `{}`\n", shown(&argv.join(" "))));
+            }
         }
         if let Some((dev, ino)) = planned.identity {
             text.push_str(&format!(
@@ -477,9 +480,28 @@ pub fn render(request: &Request) -> String {
         .iter()
         .any(|planned| matches!(planned.how, How::Worktree { .. }))
     {
-        text.push_str(&format!("\nArchive day: {}\n", request.date));
+        text.push_str(&format!("\nArchive day: {}\n", shown(&request.date)));
     }
     text
+}
+
+/// `text` as the confirmation shows it: each control character, such as a newline in a folder's
+/// name, and each character that reorders text (bidirectional overrides and isolates) written as
+/// an escape such as `\n` or `\u{202e}`, so a name can't add lines or turn text around.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+fn shown_path(path: &Path) -> String {
+    shown(&path.display().to_string())
 }
 
 /// `clean-stop`: asks the clean under way to stop once the item it's on is done.
@@ -683,5 +705,17 @@ fn write_progress(state: &Path, cleaning: &Cleaning) {
             Timestamp::now(),
             file.display()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shown_escapes_control_and_reordering_characters_only() {
+        assert_eq!(shown("a\nb\tc"), "a\\nb\\tc");
+        assert_eq!(shown("evil\u{202e}txt.exe"), "evil\\u{202e}txt.exe");
+        assert_eq!(shown("café · 2.0 GiB"), "café · 2.0 GiB");
     }
 }
