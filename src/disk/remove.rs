@@ -122,7 +122,8 @@ pub fn trash_folder(home: &Path) -> PathBuf {
 }
 
 /// The worktree's folder in its main checkout's `.git`, `<.git>/worktrees/<name>`, as its `.git`
-/// file names it.
+/// file names it, with `..` and links resolved: git 2.48's relative worktrees name it such as
+/// `../main/.git/worktrees/wt`, which stops resolving once the worktree is gone.
 pub fn worktree_admin(worktree: &Path) -> Result<PathBuf> {
     let file = worktree.join(".git");
     let metadata = fs::symlink_metadata(&file)
@@ -136,7 +137,14 @@ pub fn worktree_admin(worktree: &Path) -> Result<PathBuf> {
         .lines()
         .find_map(|line| line.strip_prefix("gitdir: "))
         .ok_or_else(|| format!("{} names no gitdir", file.display()))?;
-    let admin = worktree.join(named.trim());
+    let named = worktree.join(named.trim());
+    let admin = fs::canonicalize(&named).map_err(|error| {
+        format!(
+            "{} names {}, which Trubbish can't find: {error}",
+            file.display(),
+            named.display()
+        )
+    })?;
     if admin
         .parent()
         .and_then(Path::file_name)
@@ -1203,14 +1211,20 @@ mod tests {
     #[test]
     fn a_worktree_s_admin_folder_is_read_from_its_git_file() {
         let folder = tempfile::tempdir().unwrap();
-        let wt = folder.path().join("wt");
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let admin = root.join("app/.git/worktrees/wt");
+        fs::create_dir_all(&admin).unwrap();
+        let wt = root.join("wt");
         fs::create_dir(&wt).unwrap();
-        fs::write(wt.join(".git"), "gitdir: /home/me/app/.git/worktrees/wt\n").unwrap();
-        assert_eq!(
-            worktree_admin(&wt).unwrap(),
-            Path::new("/home/me/app/.git/worktrees/wt")
-        );
-        fs::write(wt.join(".git"), "gitdir: /home/me/elsewhere\n").unwrap();
+        fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        assert_eq!(worktree_admin(&wt).unwrap(), admin);
+        // A relative worktree's, as git 2.48 writes with --relative-paths.
+        fs::write(wt.join(".git"), "gitdir: ../app/.git/worktrees/wt\n").unwrap();
+        assert_eq!(worktree_admin(&wt).unwrap(), admin);
+        fs::create_dir(root.join("elsewhere")).unwrap();
+        fs::write(wt.join(".git"), "gitdir: ../elsewhere\n").unwrap();
+        assert!(worktree_admin(&wt).is_err());
+        fs::write(wt.join(".git"), "gitdir: ../app/.git/worktrees/gone\n").unwrap();
         assert!(worktree_admin(&wt).is_err());
     }
 

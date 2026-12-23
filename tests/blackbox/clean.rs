@@ -419,3 +419,113 @@ fn a_worktree_s_notes_uncommitted_work_and_unheld_commits_are_saved_first() {
     assert!(!main.join(".git/worktrees/wt").exists());
     assert!(main.join(".git/HEAD").exists());
 }
+
+/// Git's version at `program`, such as (2, 48), or None when it doesn't run.
+fn git_version(program: &str) -> Option<(u32, u32)> {
+    let out = Command::new(program).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut numbers = text.split_whitespace().nth(2)?.split('.');
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
+}
+
+/// A main checkout `~/repos/main` with one commit, and a worktree `~/repos/wt` of it made with
+/// `extra` arguments, which the fake disk offers as nothing unsaved.
+fn worktree(trubbish: &Trubbish, extra: &[&str]) -> (PathBuf, PathBuf) {
+    let home = &trubbish.home;
+    let main = home.join("repos/main");
+    fs::create_dir_all(&main).unwrap();
+    git(home, &main, &["init", "-q", "-b", "main"]);
+    fs::write(main.join("app.txt"), "one\n").unwrap();
+    git(home, &main, &["add", "app.txt"]);
+    git(home, &main, &["commit", "-q", "-m", "one"]);
+    let wt = home.join("repos/wt");
+    let mut args = vec!["worktree", "add", "-q", "--detach"];
+    args.extend(extra);
+    args.push(wt.to_str().unwrap());
+    git(home, &main, &args);
+    trubbish.machine(
+        400 * GIB,
+        json!([
+            {"path": "~/repos", "kind": "folder"},
+            {"path": "~/repos/wt", "kind": "folder"},
+            {"path": "~/repos/wt/.git", "kind": "file", "private": 1, "blocks": 1, "mtime": old()},
+            {"path": "~/repos/wt/data", "kind": "file", "private": GIB, "blocks": GIB, "mtime": old()},
+        ]),
+        json!({"git": {"~/repos/wt": {}}}),
+    );
+    (main, wt)
+}
+
+/// Git 2.48's `--relative-paths` worktree names its folder in the main `.git` as
+/// `../main/.git/worktrees/wt`, which stops resolving once the worktree is gone; the clean must
+/// still remove that folder. Skipped where the test's git or the remover's (`/usr/bin/git`, the
+/// test PATH's) is older.
+#[test]
+fn a_worktree_with_a_relative_gitdir_is_removed() {
+    if [git_version("git"), git_version("/usr/bin/git")]
+        .iter()
+        .any(|version| version.is_none_or(|version| version < (2, 48)))
+    {
+        eprintln!("skipped: git 2.48 or later makes relative worktrees");
+        return;
+    }
+    let trubbish = Trubbish::new();
+    let (main, wt) = worktree(&trubbish, &["--relative-paths"]);
+    assert!(
+        fs::read_to_string(wt.join(".git"))
+            .unwrap()
+            .contains("gitdir: ../")
+    );
+    let _running = scanned(&trubbish, false);
+    let id = wt.display().to_string();
+    let text = confirm(&trubbish, &[&id]);
+    assert!(!text.contains("/.."), "{text}");
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+    assert!(!wt.exists());
+    assert!(!main.join(".git/worktrees/wt").exists());
+}
+
+/// A git too old for the repository, such as one before 2.48 on a relative worktree ("unknown
+/// repository extension found: relativeworktrees"), fails the worktree before anything is saved
+/// or removed.
+#[test]
+fn a_git_that_cant_read_the_worktree_fails_it_and_removes_nothing() {
+    let trubbish = Trubbish::new();
+    let (main, wt) = worktree(&trubbish, &[]);
+    let programs = trubbish.root.join("old-git");
+    fs::create_dir_all(&programs).unwrap();
+    let fake = programs.join("git");
+    fs::write(
+        &fake,
+        "#!/bin/sh\necho 'fatal: unknown repository extension found: relativeworktrees' >&2\nexit 128\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", programs.display()));
+    let _running = trubbish.start_with(&[("PATH", Path::new(&path))]);
+    wait_for("the first scan", || !trubbish.scans().is_empty());
+    wait_for("the scan to end", || {
+        !trubbish.state.join("scanning").exists()
+    });
+    let id = wt.display().to_string();
+    confirm(&trubbish, &[&id]);
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(id.clone(), "failed".into())],
+        "{cleaning:#}"
+    );
+    let says = cleaning["items"][0]["says"].as_str().unwrap();
+    assert!(says.contains("unknown repository extension"), "{says}");
+    assert!(wt.join("app.txt").exists());
+    assert!(main.join(".git/worktrees/wt").exists());
+    // Its archive day folder is made before the remover starts; nothing is saved in it.
+    for day in fs::read_dir(trubbish.home.join("archive/trubbish")).unwrap() {
+        assert_eq!(fs::read_dir(day.unwrap().path()).unwrap().count(), 0);
+    }
+}
