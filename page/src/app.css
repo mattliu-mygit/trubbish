@@ -71,3 +71,27 @@ ul {
   display: inline-block;
   inline-size: 1em;
 }
+
+.t-items {
+  display: grid;
+  gap: var(--s-space-8);
+}
+
+.t-items [role="tabpanel"] {
+  display: grid;
+  gap: var(--s-space-8);
+  padding-block-start: var(--s-space-8);
+}
+
+/* A row's checks and its Keep form, stepped in under the row. */
+.t-detail {
+  display: grid;
+  gap: var(--s-space-8);
+  padding: var(--s-space-4) var(--s-space-8) var(--s-space-8) var(--s-space-24);
+}
+
+.t-keep {
+  display: flex;
+  align-items: end;
+  gap: var(--s-space-8);
+}

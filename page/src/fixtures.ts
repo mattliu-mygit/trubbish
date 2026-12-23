@@ -1,4 +1,4 @@
-import type { Node, Scan, ViewResponse } from "./api.gen";
+import type { Item, Node, Scan, ViewResponse } from "./api.gen";
 
 export const MIB = 2 ** 20;
 export const GIB = 2 ** 30;
@@ -46,3 +46,54 @@ export function scanOf(roots: Node[], extra: Partial<Scan> = {}): Scan {
 export function viewOf(scan: Scan | null, extra: Partial<ViewResponse> = {}): ViewResponse {
   return { format: 1, scan, running: true, scanning_since: null, ...extra };
 }
+
+export function item(id: string, extra: Partial<Item> = {}): Item {
+  return {
+    id,
+    name: id,
+    kind: "cargo-target",
+    label: "Rust build output",
+    private: 2 * GIB,
+    blocks: 2 * GIB,
+    modified: 1_766_000_000,
+    temporary: true,
+    why: "cargo build makes it again",
+    verdict: { is: "can_be_deleted" },
+    checks: [
+      { check: "processes", in_use: false, says: "no process works in it or holds a file in it" },
+      { check: "recent_writes", in_use: false, says: "last written 5 days ago" },
+    ],
+    ...extra,
+  };
+}
+
+/** Build output nothing uses, build output cargo works in, a worktree with nothing in use, a kept
+ * worktree, and a Docker volume a container left. */
+export const items: Item[] = [
+  item("/home/me/repos/app/target", { private: 150 * GIB, blocks: 150 * GIB }),
+  item("/home/me/repos/busy/target", {
+    verdict: { is: "in_use", reasons: ["cargo (process 41) works in its project"] },
+  }),
+  item("/home/me/repos/app-merged", {
+    kind: "git-worktree",
+    label: "Git worktree",
+    private: 3 * GIB,
+    temporary: false,
+    why: "a checkout holds notes and files git doesn't track",
+    verdict: { is: "check_first" },
+  }),
+  item("/private/tmp/review", {
+    kind: "git-worktree",
+    label: "Git worktree",
+    temporary: false,
+    why: "a checkout holds notes and files git doesn't track",
+    verdict: { is: "kept", why: "another session reviews here" },
+  }),
+  item(`docker:volume:${"a".repeat(64)}`, {
+    name: "Docker volume aaaa",
+    kind: "docker-volume-unnamed",
+    label: "Docker volume, unnamed",
+    private: 20 * GIB,
+    why: "a container left it behind, and nothing can name it to use it again",
+  }),
+];

@@ -2,6 +2,9 @@ import { createStore } from "solid-js";
 import { connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { ViewResponse } from "./api.gen";
 
+/** The views of the items, filters over one list (Items.tsx). */
+export type View = "can_be_deleted" | "check_first" | "unused" | "temporary" | "in_use";
+
 export interface PageState {
   /** The newest scan and whether Trubbish runs, or null until first read. */
   view: ViewResponse | null;
@@ -9,8 +12,12 @@ export interface PageState {
   loadError: string | null;
   /** The folders shown open, by path; each root starts open. */
   open: Record<string, boolean>;
-  /** What became of the last Scan now or Start, or null. */
+  /** What became of the last Scan now, Start, Keep, or Stop keeping, or null. */
   action: { state: "running" | "failed"; words: string } | null;
+  /** The view of the items shown. */
+  itemView: View;
+  /** The item whose checks show, by ID, or null. */
+  openItem: string | null;
 }
 
 export type PageStore = ReturnType<typeof createPageStore>;
@@ -24,7 +31,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null });
   let started = 0;
   let shown = 0;
 
@@ -76,6 +83,17 @@ export function createPageStore(link: HostLink) {
         s.open[path] = next;
       });
     },
+    setItemView: (view: View) =>
+      setState((s) => {
+        s.itemView = view;
+      }),
+    openItem: (id: string | null) =>
+      setState((s) => {
+        s.openItem = id;
+      }),
+    /** Puts the item on the Keep list; its row reads Kept once Trubbish's files change. */
+    keep: (id: string, why: string) => act("Keeping it…", () => host.call("keep", [id, "--why", why])),
+    unkeep: (id: string) => act("Taking it off the Keep list…", () => host.call("unkeep", [id])),
     /** Asks the running Trubbish to scan now; the new scan shows once its file is written. */
     scanNow: () => act("Asking Trubbish to scan…", () => host.call("scan-now")),
     /** Asks Prompting Time to start Trubbish, which scans as it starts. */

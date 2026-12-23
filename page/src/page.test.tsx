@@ -1,16 +1,19 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { describe, expect, it } from "vitest";
 import type { ViewResponse } from "./api.gen";
-import { GIB, home, scanOf, temporary, viewOf } from "./fixtures";
+import { GIB, home, items, scanOf, temporary, viewOf } from "./fixtures";
 import { localTime } from "./format";
 import { renderWithFakeHost } from "./test/host";
 
-/** A fake Trubbish whose `view` answers `views.current`, counting its calls. */
+/** A fake Trubbish whose `view` answers `views.current`, counting its calls and keeping each
+ * keep and unkeep's arguments. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0 };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][] };
   const actions = {
     view: () => (fake.views++, fake.current),
     "scan-now": () => (fake.scans++, "Trubbish is scanning now.\n"),
+    keep: (args: string[]) => (fake.kept.push(args), `Trubbish keeps ${args[0]}`),
+    unkeep: (args: string[]) => (fake.unkept.push(args), `Trubbish no longer keeps ${args[0]}`),
   };
   return { fake, actions };
 }
@@ -95,5 +98,67 @@ describe("the size list", () => {
     expect(fake.views).toBe(before + 1);
     expect(container.textContent).toContain("120 GiB free");
     expect(within(container).queryByText("/home/me")).toBeNull();
+  });
+});
+
+describe("the items", () => {
+  const titles = (container: HTMLElement) =>
+    within(within(container).getByRole("region", { name: "Items" }))
+      .queryAllByRole("button", { expanded: false })
+      .concat(within(within(container).getByRole("region", { name: "Items" })).queryAllByRole("button", { expanded: true }))
+      .map((button) => button.textContent ?? "");
+
+  it("shows Can be deleted first, each row with its kind, size, and why", async () => {
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    const region = await within(container).findByRole("region", { name: "Items" });
+    expect(within(region).getByRole("tab", { name: "Can be deleted · 2" })).toHaveAttribute("aria-selected", "true");
+    expect(region.textContent).toContain("2 items · frees 170 GiB");
+    const rows = titles(container);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.startsWith("/home/me/repos/app/target"))).toContain("Rust build output · frees 150 GiB · Can be deleted: nothing uses it; cargo build makes it again");
+    expect(region.textContent).toContain("Docker's items live in Docker's own disk image");
+  });
+
+  it("filters one list by view, so an item can show in several", async () => {
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    const region = await within(container).findByRole("region", { name: "Items" });
+    expect(within(region).getByRole("tab", { name: "Check first · 1" })).toBeInTheDocument();
+    expect(within(region).getByRole("tab", { name: "Unused · 3" })).toBeInTheDocument();
+    expect(within(region).getByRole("tab", { name: "Temporary · 3" })).toBeInTheDocument();
+    fireEvent.click(within(region).getByRole("tab", { name: "Temporary · 3" }));
+    await waitFor(() => expect(titles(container)).toHaveLength(3));
+    expect(titles(container).find((row) => row.startsWith("/home/me/repos/busy/target"))).toContain("In use: cargo (process 41) works in its project");
+    fireEvent.click(within(region).getByRole("tab", { name: "Check first · 1" }));
+    await waitFor(() => expect(titles(container)).toHaveLength(1));
+    expect(titles(container)[0]).toContain("Check first: nothing uses it; a checkout holds notes and files git doesn't track");
+  });
+
+  it("opens a row to its checks, and Keep sends the reason", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    fireEvent.click(await within(container).findByRole("button", { name: /^\/home\/me\/repos\/app\/target/ }));
+    const checks = await within(container).findByRole("list", { name: "Checks" });
+    expect(checks.textContent).toContain("Unused · last written 5 days ago");
+    const keep = within(container).getByRole("button", { name: "Keep" });
+    expect(keep).toBeDisabled();
+    fireEvent.input(within(container).getByLabelText("Why keep it"), { target: { value: "benchmark baseline" } });
+    await waitFor(() => expect(keep).toBeEnabled());
+    fireEvent.click(keep);
+    await waitFor(() => expect(fake.kept).toEqual([["/home/me/repos/app/target", "--why", "benchmark baseline"]]));
+  });
+
+  it("shows what's in use or kept with why, and Stop keeping takes an item off the Keep list", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    const region = await within(container).findByRole("region", { name: "Items" });
+    fireEvent.click(within(region).getByRole("tab", { name: "In use or kept · 2" }));
+    await waitFor(() => expect(titles(container)).toHaveLength(2));
+    const kept = titles(container).find((row) => row.startsWith("/private/tmp/review"));
+    expect(kept).toContain("Kept: another session reviews here");
+    fireEvent.click(within(region).getByRole("button", { name: /^\/private\/tmp\/review/ }));
+    fireEvent.click(await within(region).findByRole("button", { name: "Stop keeping" }));
+    await waitFor(() => expect(fake.unkept).toEqual([["/private/tmp/review"]]));
   });
 });
