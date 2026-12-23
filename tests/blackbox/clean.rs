@@ -230,6 +230,41 @@ fn only_the_confirmed_items_go_and_check_first_goes_to_the_trash() {
     assert_eq!(trubbish.log().matches("scanned into").count(), 1);
 }
 
+/// Something cleaned elsewhere since the scan is left out of the request and named there, and the
+/// rest still goes; when everything chosen is gone, the request says so.
+#[test]
+fn an_item_gone_since_the_scan_is_left_out_and_the_rest_goes() {
+    let trubbish = Trubbish::new();
+    let mut entries = project(&trubbish, "a");
+    entries.extend(project(&trubbish, "b"));
+    trubbish.disk(400 * GIB, json!(entries));
+    let _running = scanned(&trubbish, false);
+    let (a, b) = (
+        trubbish.path("~/a/node_modules"),
+        trubbish.path("~/b/node_modules"),
+    );
+    fs::remove_dir_all(&a).unwrap();
+
+    let text = confirm(&trubbish, &[&a, &b]);
+    assert!(text.starts_with("Clean 1 item, "), "{text}");
+    assert!(
+        text.contains(&format!("Already gone since the scan, so left out: {a}\n")),
+        "{text}"
+    );
+    let cleaning = finished(&trubbish);
+    assert_eq!(
+        states(&cleaning),
+        [(b.clone(), "deleted".into())],
+        "{cleaning:#}"
+    );
+
+    let error = trubbish.refused(&["clean", &a, "--print"]);
+    assert!(
+        error.contains("everything chosen is already gone"),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_item_that_became_busy_is_skipped_and_reported() {
     became_busy(Trubbish::new());
@@ -363,6 +398,7 @@ fn in_documents_only_build_output_is_offered_and_cleaned() {
             "~/Desktop/wt": {},
         }}),
     );
+    fs::create_dir_all(trubbish.home.join("Desktop/wt")).unwrap();
     let _running = scanned(&trubbish, false);
     let scan = trubbish.json(&["view"])["scan"].clone();
     for (id, says) in [

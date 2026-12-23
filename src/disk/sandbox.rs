@@ -317,6 +317,7 @@ mod tests {
         let request = Request {
             date: "2026-12-23".into(),
             by_agent: false,
+            gone: Vec::new(),
             items: vec![Planned {
                 id: item.display().to_string(),
                 name: item.display().to_string(),

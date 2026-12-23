@@ -277,6 +277,7 @@ pub fn work(state: &Path, home: &Path, ids: Vec<String>) {
                 date,
                 items: allowed,
                 by_agent: true,
+                gone: Vec::new(),
             };
             match clean::save_for_agent(state, &request) {
                 Ok(()) => return clean::work_with(state, home, true, skipped),

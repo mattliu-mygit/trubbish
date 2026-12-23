@@ -70,6 +70,10 @@ pub struct Request {
     /// in the remover too.
     #[serde(default)]
     pub by_agent: bool,
+    /// What was chosen but is no longer there, such as something cleaned elsewhere since the
+    /// scan: left out, and named in the request.
+    #[serde(default)]
+    pub gone: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -479,7 +483,19 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
         .to_string();
     let mut items: Vec<Planned> = Vec::new();
     let mut archives: Vec<PathBuf> = Vec::new();
+    let mut gone: Vec<String> = Vec::new();
     for id in ids {
+        let at = id.strip_prefix(OLD_FILES).unwrap_or(id);
+        if !on_helper
+            && at.starts_with('/')
+            && std::fs::symlink_metadata(at)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            if !gone.iter().any(|known| known == at) {
+                gone.push(at.to_owned());
+            }
+            continue;
+        }
         if let Some(path) = id.strip_prefix(OLD_FILES) {
             // A whole item or folder chosen at or above it takes its old files with it, as do the
             // old files of one above it.
@@ -648,10 +664,18 @@ pub fn plan(state: &Path, home: &Path, disk: &dyn Disk, ids: &[String]) -> Resul
             0
         })
     });
+    if items.is_empty() && !gone.is_empty() {
+        return Err(format!(
+            "everything chosen is already gone, so there's nothing to clean: {}; scan again to \
+             see the disk as it is now",
+            gone.join(", ")
+        ));
+    }
     Ok(Request {
         date,
         items,
         by_agent: false,
+        gone,
     })
 }
 
@@ -982,6 +1006,17 @@ pub fn render(request: &Request) -> String {
             shown(&planned.name),
             size_words(planned),
             (planned.cost.as_ref()).map_or_else(String::new, |cost| format!("; {}", shown(cost)))
+        ));
+    }
+    if !request.gone.is_empty() {
+        text.push_str(&format!(
+            "Already gone since the scan, so left out: {}\n",
+            request
+                .gone
+                .iter()
+                .map(|id| shown(id))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     text.push_str(
@@ -1550,6 +1585,7 @@ mod tests {
         let request = Request {
             date: "2026-12-23".into(),
             by_agent: false,
+            gone: Vec::new(),
             items: vec![Planned {
                 id: item.display().to_string(),
                 name: item.display().to_string(),
@@ -1591,6 +1627,7 @@ mod tests {
         let request = Request {
             date: "2026-12-23".into(),
             by_agent: false,
+            gone: Vec::new(),
             items: vec![
                 planned("/home/me/app/node_modules", 41 << 20, How::Rm),
                 planned(
