@@ -1226,6 +1226,7 @@ dependencies = [
  "tempfile",
  "toml_edit",
  "ts-rs",
+ "unicode-general-category",
 ]
 
 [[package]]

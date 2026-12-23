@@ -19,6 +19,9 @@ jsonschema = { version = "0.63", default-features = false }
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
+# Unicode's General Category, for the characters the confirmation escapes (`clean::shown`); already
+# built for jsonschema.
+unicode-general-category = "1"
 serde_json = "1"
 toml_edit = "0.25"
 # The TypeScript types of the JSON the page's actions print, rendered into page/src/api.gen.ts

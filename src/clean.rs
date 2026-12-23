@@ -663,24 +663,34 @@ pub fn render(request: &Request) -> String {
     text
 }
 
-/// `text` as the confirmation shows it: each control character, such as a newline in a folder's
-/// name, each line or paragraph separator, each character that reorders text (bidirectional
-/// marks, overrides, and isolates), and each invisible format character (zero-width ones and the
-/// byte-order mark) written as an escape such as `\n` or `\u{202e}`, so a name can't add lines,
-/// turn text around, or hide characters.
+/// `text` as the confirmation shows it, each character that shows as nothing or changes how the
+/// rest shows written as an escape such as `\n` or `\u{202e}`, so a name can't add lines, turn
+/// text around, or hide characters: Unicode's control characters (Cc), format characters (Cf:
+/// zero-width ones, bidirectional marks, overrides, and isolates, the soft hyphen, tags, the
+/// byte-order mark), line and paragraph separators (Zl, Zp), and code points Unicode hasn't
+/// assigned (Cn) yet, by `unicode-general-category`'s tables; and the variation selectors and
+/// Hangul fillers, which are marks and letters that show as nothing.
 fn shown(text: &str) -> String {
+    use unicode_general_category::{GeneralCategory as Category, get_general_category};
     text.chars()
         .map(|c| {
-            if c.is_control()
-                || matches!(
-                    c,
-                    '\u{061c}'
-                        | '\u{200b}'..='\u{200f}'
-                        | '\u{2028}'..='\u{202e}'
-                        | '\u{2060}'..='\u{2069}'
-                        | '\u{feff}'
-                )
-            {
+            let invisible = matches!(
+                get_general_category(c),
+                Category::Control
+                    | Category::Format
+                    | Category::LineSeparator
+                    | Category::ParagraphSeparator
+                    | Category::Unassigned
+            ) || matches!(
+                c,
+                '\u{fe00}'..='\u{fe0f}'
+                    | '\u{e0100}'..='\u{e01ef}'
+                    | '\u{115f}'
+                    | '\u{1160}'
+                    | '\u{3164}'
+                    | '\u{ffa0}'
+            );
+            if invisible {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -1001,5 +1011,50 @@ mod tests {
             "a\\u{200b}\\u{feff}\\u{61c}b"
         );
         assert_eq!(shown("café · 2.0 GiB"), "café · 2.0 GiB");
+    }
+
+    /// Characters that show as nothing: Unicode's format characters (Cf), the variation
+    /// selectors, the Hangul fillers, and unassigned code points such as U+E0000.
+    #[test]
+    fn shown_escapes_every_invisible_character() {
+        let invisible = [
+            '\u{00ad}',
+            '\u{180e}',
+            '\u{206a}',
+            '\u{206b}',
+            '\u{206c}',
+            '\u{206d}',
+            '\u{206e}',
+            '\u{206f}',
+            '\u{fff9}',
+            '\u{fffa}',
+            '\u{fffb}',
+            '\u{e0000}',
+            '\u{e0001}',
+            '\u{e0020}',
+            '\u{e0041}',
+            '\u{e007f}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{e0100}',
+            '\u{e01ef}',
+            '\u{3164}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{ffa0}',
+        ];
+        for c in invisible {
+            let name = format!("node{c}_modules");
+            assert_eq!(
+                shown(&name),
+                format!("node{}_modules", c.escape_default()),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        // Visible text, emoji, and other scripts stay as they are.
+        for text in ["日本語", "한글", "🙂", "e\u{301}", "Ω≈ç"] {
+            assert_eq!(shown(text), text);
+        }
     }
 }
