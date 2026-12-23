@@ -72,7 +72,10 @@ scan is. `item_tree` shows the folders inside one item, each judged on its own. 
 why for one item. `free_space` reads the free space now. `history` shows growth over 30 days. \
 `scan_now` starts a scan and `scan_progress` waits for it. `filter_view` switches the page's list. \
 `keep` puts something on the Keep list. `clean` deletes. Read-only commands such as `du`, `ls`, \
-`ps`, and `lsof` run without asking; anything else waits for the user.
+`ps`, and `lsof` run without asking; anything else waits for the user. Never run `sleep` or \
+any other command to wait: `scan_progress` and `clean_progress` wait for you, so call them \
+again until they say it ended. Prefer Trubbish's tools to `du`: the scan already measured \
+everything.
 
 When the user asks for a cleanup, an audit, or space (\"Clean up\", \"What can I delete?\", \"Free \
 100 GiB\"):
