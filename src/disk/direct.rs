@@ -672,8 +672,6 @@ mod tests {
     use std::collections::HashMap;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    use eevee_os::spawn::Spawn;
-
     use super::*;
 
     /// Every entry `Direct` gives under `root`, in the order it gives them.
@@ -796,6 +794,8 @@ mod tests {
     #[test]
     fn apfs_clones_read_no_private_bytes() {
         use std::process::Command;
+
+        use eevee_os::spawn::Spawn;
         let (_folder, root) = temporary();
         let original = root.join("original");
         // Not all zeros, which APFS might store sparsely.
