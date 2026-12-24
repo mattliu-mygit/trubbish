@@ -4,10 +4,11 @@
 //!   then saw launchd take its first process when that ended) that used under 1% CPU for 10
 //!   minutes; a build from an agent session whose agent no longer runs; a server whose parent
 //!   lives idle for more than an hour; and a build, server, or other process of the user's that
-//!   launchd holds, whose folder (where it works, or its script's) was deleted, seen so 10 minutes under 10% CPU,
-//!   whether or not Trubbish saw it reparented, such as a test's stand-in script looping on
-//!   `sleep` after its test and temporary folder ended. The agent's `memory_stop` stops these
-//!   itself.
+//!   launchd holds, whose folder (where it works, or its script's) was deleted, seen so 10 minutes
+//!   at any CPU (Matt, 2026-12-23: whatever it builds or serves is for nothing once its folder is
+//!   gone), whether or not Trubbish saw it reparented, such as a test's stand-in script looping on
+//!   `sleep` after its test and temporary folder ended, or a watcher left at a full core in a
+//!   deleted worktree. The agent's `memory_stop` stops these itself.
 //! - **Check first**: apps, agent sessions, builds using CPU, what launchd started (a login
 //!   item: Trubbish never saw another parent) whose folder still exists, a build an agent backgrounded while that agent
 //!   runs, Docker's VM, anything else of the user's. Only a `memory-stop` Matt confirms stops one.
@@ -20,8 +21,8 @@ use super::groups::{self, Group};
 use super::{Origin, Proc, duration_words};
 use crate::page_types::{MemoryKind, MemoryVerdict, StopHow, StopVerdict};
 
-/// How long a left-behind build or server, or a process whose folder was deleted, must use under
-/// 1% CPU to be a leftover.
+/// How long a left-behind build or server must use under 1% CPU, or a process whose folder was
+/// deleted must be seen so at any CPU, to be a leftover.
 pub const LEFT_IDLE: i64 = 10 * 60;
 
 /// `LEFT_IDLE`; a debug build takes it from `TRUBBISH_TEST_LEFT_IDLE_SECONDS` instead, so a
@@ -39,9 +40,6 @@ pub const SERVER_IDLE: i64 = 60 * 60;
 pub const BUSY_PERCENT: f64 = 1.0;
 /// At least this much CPU, 100 a core, in every sample makes a group busy (`MemoryGroup::busy_seconds`).
 pub const FULL_CORE_PERCENT: f64 = 80.0;
-/// Under this much CPU, a group whose folder was deleted and whose starter exited is a leftover
-/// once seen that way `LEFT_IDLE`: a loop such as `while sleep 1` uses a little, a real build more.
-pub const ABANDONED_BUSY_PERCENT: f64 = 10.0;
 
 /// What a verdict reads of a group.
 pub struct Facts<'a> {
@@ -83,9 +81,7 @@ pub fn judge(facts: &Facts) -> MemoryVerdict {
             vec!["macOS's own, or another user's".into()],
         ),
         MemoryKind::Build | MemoryKind::Server | MemoryKind::Other
-            if facts.abandoned
-                && facts.cpu_percent < ABANDONED_BUSY_PERCENT
-                && facts.abandoned_seconds >= left_idle() =>
+            if facts.abandoned && facts.abandoned_seconds >= left_idle() =>
         {
             verdict(
                 StopVerdict::CanBeStopped,
@@ -327,17 +323,18 @@ mod tests {
             ..abandoned(MemoryKind::Other)
         };
         assert_eq!(is(&looping), StopVerdict::CanBeStopped);
-        // Not seen so 10 minutes yet, or as busy as a build: launchd started it, as before.
+        // Not seen so 10 minutes yet: launchd started it, as before.
         let recent = Facts {
             abandoned_seconds: 5 * 60,
             ..abandoned(MemoryKind::Other)
         };
         assert_eq!(is(&recent), StopVerdict::CheckFirst);
+        // As busy as a build: its folder is gone, so whatever it makes is for nothing.
         let busy = Facts {
             cpu_percent: 40.0,
             ..abandoned(MemoryKind::Build)
         };
-        assert_eq!(is(&busy), StopVerdict::CheckFirst);
+        assert_eq!(is(&busy), StopVerdict::CanBeStopped);
         // An app, an agent session, or Docker's VM is never a leftover by its folder, and what
         // is protected never stops.
         for kind in [MemoryKind::App, MemoryKind::Agent, MemoryKind::Docker] {
@@ -348,6 +345,36 @@ mod tests {
             ..abandoned(MemoryKind::Other)
         };
         assert_eq!(is(&protected), StopVerdict::Never);
+    }
+
+    /// A watcher left in a deleted worktree, launchd holding it, at a full core.
+    fn busy_leftover(abandoned_seconds: i64) -> Facts<'static> {
+        Facts {
+            abandoned: true,
+            abandoned_seconds,
+            from_launchd: true,
+            cpu_percent: 100.0,
+            ..facts(MemoryKind::Other)
+        }
+    }
+
+    #[test]
+    fn a_deleted_folder_leftover_is_stoppable_at_full_cpu() {
+        assert_eq!(
+            judge(&busy_leftover(LEFT_IDLE)),
+            MemoryVerdict {
+                is: StopVerdict::CanBeStopped,
+                reasons: vec![
+                    "its folder was deleted and whatever started it has exited, for 10 min; using CPU now"
+                        .into()
+                ]
+            }
+        );
+    }
+
+    #[test]
+    fn a_deleted_folder_leftover_at_full_cpu_is_not_stoppable_before_10_minutes() {
+        assert_eq!(is(&busy_leftover(9 * 60)), StopVerdict::CheckFirst);
     }
 
     #[test]
