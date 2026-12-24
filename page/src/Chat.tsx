@@ -26,7 +26,7 @@ const AIS = [
 export const STARTER = "Let's do a disk audit and cleanup.";
 
 /** The questions the empty chat suggests, each sent as it reads. */
-export const SUGGESTED = ["What can I delete?", "Free 100 GiB", "What's using memory?"] as const;
+export const SUGGESTED = ["What can I delete?", "Free 100 GiB", "What's using memory?", "Why is my Mac slow?"] as const;
 
 /** What a fresh install's first chat runs. */
 
@@ -191,7 +191,7 @@ export function Chat(props: { store: PageStore }) {
       <AgentChat
         state={shown()?.chat ?? NONE}
         label="Message Trubbish"
-        placeholder="Ask about your disk or memory…"
+        placeholder="Ask about your disk, memory, or CPU…"
         header={
           <>
             <h2 id="chat-heading">Ask Trubbish</h2>

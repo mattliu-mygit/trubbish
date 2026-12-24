@@ -53,11 +53,12 @@ export function busyFor(seconds: number): string {
 /** Whether a group has held a full core long enough for its row to say so. */
 const busyLong = (group: MemoryGroup) => group.busy_seconds >= BUSY_NOTICE_SECONDS;
 
-/** The group the notice names: of those busy `BUSY_NOTICE_SECONDS` or more that Trubbish may stop,
- * the one using the most CPU, then the one busy longest; none when no group qualifies. A group
- * rated Never, such as the system's, is never named, though its row still says it's busy. */
+/** The group the notice names, by the rule status.rs's busy warning follows too: of those busy
+ * `BUSY_NOTICE_SECONDS` or more that aren't rated Never, the one busy longest, ties to the higher
+ * CPU; none when no group qualifies. A group rated Never, such as the system's, is never named,
+ * though its row still says it's busy. */
 export function busyGroup(groups: MemoryGroup[]): MemoryGroup | undefined {
-  return groups.filter((group) => busyLong(group) && group.verdict.is !== "never").sort((a, b) => b.cpu_percent - a.cpu_percent || b.busy_seconds - a.busy_seconds)[0];
+  return groups.filter((group) => busyLong(group) && group.verdict.is !== "never").sort((a, b) => b.busy_seconds - a.busy_seconds || b.cpu_percent - a.cpu_percent)[0];
 }
 
 /** The group the notice names now, leaving out those the stop shown stopped. */
@@ -105,88 +106,144 @@ export function pressureRuns(history: MemoryHistoryLine[]): PressureRun[] {
 export const peakOf = (history: MemoryHistoryLine[]) => history.reduce<MemoryHistoryLine | null>((peak, line) => (peak === null || line.used > peak.used ? line : peak), null);
 
 /**
- * Ditto's series view of memory used, as a share of the Mac's `total`, and the Mac's CPU, both 0 to
- * 100 on one axis, by sample time. Its summary names the memory peak and the largest group then,
- * when pressure was a warning or critical, and the CPU peak, such as "Peak 44 GiB at 9:57 AM, most
- * in cargo test (6.1 GiB). Warning 9:23–9:35 AM; critical 9:57–9:58 AM. CPU peaked at 64% at
- * 9:40 AM."
+ * Ditto's series view of memory used and swap used, in GiB, by sample time. Its summary names the
+ * peak and the largest group then, and when pressure was a warning or critical, such as "Peak 44
+ * GiB at 9:57 AM, most in cargo test (6.1 GiB). Warning 9:23–9:35 AM; critical 9:57–9:58 AM."
  */
-export function memoryView(history: MemoryHistoryLine[], total: number): SeriesView {
+export function memoryView(history: MemoryHistoryLine[]): SeriesView {
   const peak = peakOf(history)!;
-  const cpuPeak = history.reduce((top, line) => (line.cpu_percent > top.cpu_percent ? line : top));
   const span = history.at(-1)!.at - history[0].at;
   const runs = pressureRuns(history);
   const strain = runs.map((run) => `${run.pressure} ${run.from === run.to ? clock(run.from) : `${clock(run.from)}–${clock(run.to)}`}`).join("; ");
   const summary = [
     `Peak ${gibNumber(peak.used)} GiB at ${clock(peak.at)}${peak.top ? `, most in ${peak.top.label} (${size(peak.top.footprint)})` : ""}.`,
     strain ? `${strain[0].toUpperCase()}${strain.slice(1)}.` : "No memory pressure.",
-    `CPU peaked at ${Math.round(cpuPeak.cpu_percent)}% at ${clock(cpuPeak.at)}.`,
   ].join(" ");
-  const tenth = (value: number) => Math.round(value * 10) / 10;
+  const gib = (bytes: number) => Math.round((bytes / GIB) * 10) / 10;
   const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
   return {
     ditto_view: 2,
     kind: "series",
-    title: span < 23 * 3600 ? `Memory and CPU since ${clock(history[0].at)}` : "Memory and CPU, last 24 h",
+    title: span < 23 * 3600 ? `Memory since ${clock(history[0].at)}` : "Memory, last 24 h",
     summary,
-    metric: { label: "used", unit: "%", min: 0, max: 100 },
+    metric: { label: "used", unit: "GiB", min: 0 },
     data: {
       x: { label: "time", kind: "time" },
       lines: [
-        { id: "used", label: "memory used %", points: history.map((line) => [iso(line.at), total > 0 ? tenth((100 * line.used) / total) : 0]) },
-        { id: "cpu", label: "CPU %", points: history.map((line) => [iso(line.at), tenth(line.cpu_percent)]) },
+        { id: "used", label: "memory used", points: history.map((line) => [iso(line.at), gib(line.used)]) },
+        { id: "swap", label: "swap used", points: history.map((line) => [iso(line.at), gib(line.swap_used)]) },
       ],
     },
   };
 }
 
-/** Under the chart, bands across the same hours: pressure, each warning or critical stretch marked
- * in its color, which the chart's summary says in words; and the busy group's stretch, which the
- * notice above says. */
-function ChartBands(props: { history: MemoryHistoryLine[]; busy: MemoryGroup | undefined; sampledAt: number }) {
-  const first = () => props.history[0].at;
-  const last = () => props.history.at(-1)!.at;
-  const span = () => Math.max(1, last() - first());
-  /** A stretch's place on the band, clamped to the chart's hours. */
-  const place = (from: number, to: number) => {
-    const start = Math.max(first(), Math.min(from, last()));
-    const end = Math.max(start, Math.min(to, last()));
-    return { "inset-inline-start": `${(100 * (start - first())) / span()}%`, "inline-size": `max(3px, ${(100 * (end - start)) / span()}%)` };
-  };
+/** Where a stretch of the chart's hours sits on a band under it, clamped to those hours. */
+function place(history: MemoryHistoryLine[], from: number, to: number) {
+  const first = history[0].at;
+  const last = history.at(-1)!.at;
+  const span = Math.max(1, last - first);
+  const start = Math.max(first, Math.min(from, last));
+  const end = Math.max(start, Math.min(to, last));
+  return { "inset-inline-start": `${(100 * (start - first)) / span}%`, "inline-size": `max(3px, ${(100 * (end - start)) / span}%)` };
+}
+
+/** Under the memory chart, its hours' pressure: each warning or critical stretch marked in its
+ * color, which the chart's summary says in words. */
+function PressureBand(props: { history: MemoryHistoryLine[] }) {
   return (
     <div class="t-pressure-band" aria-hidden="true">
-      <Show when={pressureRuns(props.history).length > 0}>
-        <span class="t-quiet">pressure</span>
-        <div class="t-pressure-track">
-          {/* Keyed by where each run starts: each read of memory makes new runs, and a run goes on
-              growing at its end. */}
-          <For each={pressureRuns(props.history)} keyed={(run: PressureRun) => `${run.pressure} ${run.from}`}>
-            {(run) => (
-              <span
-                class="t-pressure-run"
-                data-pressure={run().pressure}
-                title={`${run().pressure} ${clock(run().from)}–${clock(run().to)}`}
-                style={place(run().from, run().to)}
-              />
-            )}
-          </For>
-        </div>
-      </Show>
-      <Show when={props.busy}>
-        {(group) => (
-          <>
-            <span class="t-quiet">busy</span>
-            <div class="t-pressure-track">
-              <span
-                class="t-busy-run"
-                title={`${group().label}, ${Math.round(group().cpu_percent)}% CPU since ${clock(props.sampledAt - group().busy_seconds)}`}
-                style={place(props.sampledAt - group().busy_seconds, props.sampledAt)}
-              />
-            </div>
-          </>
-        )}
-      </Show>
+      <span class="t-quiet">pressure</span>
+      <div class="t-pressure-track">
+        {/* Keyed by where each run starts: each read of memory makes new runs, and a run goes on
+            growing at its end. */}
+        <For each={pressureRuns(props.history)} keyed={(run: PressureRun) => `${run.pressure} ${run.from}`}>
+          {(run) => <span class="t-pressure-run" data-pressure={run().pressure} title={`${run().pressure} ${clock(run().from)}–${clock(run().to)}`} style={place(props.history, run().from, run().to)} />}
+        </For>
+      </div>
     </div>
+  );
+}
+
+/** The CPU chart's title and summary: "CPU since 9:57 AM" or "CPU, last 24 h", and "Peaked at 64% at
+ * 9:40 AM.", or "Not measured yet." while no sample knew it. */
+export function cpuView(history: MemoryHistoryLine[]): { title: string; summary: string } {
+  const span = history.at(-1)!.at - history[0].at;
+  const peak = history.reduce<MemoryHistoryLine | null>((top, line) => (line.cpu_percent !== null && (top === null || line.cpu_percent > top.cpu_percent!) ? line : top), null);
+  return {
+    title: span < 23 * 3600 ? `CPU since ${clock(history[0].at)}` : "CPU, last 24 h",
+    summary: peak ? `Peaked at ${Math.round(peak.cpu_percent!)}% at ${clock(peak.at)}.` : "Not measured yet.",
+  };
+}
+
+/** The CPU chart's line in a `width` by `height` box, 0% at the bottom and 100% at the top: one
+ * stretch per run of samples that knew the CPU, so a sample that didn't, such as the first after
+ * sleep, leaves a gap rather than a drop to 0%. */
+export function cpuPath(history: MemoryHistoryLine[], width: number, height: number): string {
+  const first = history[0].at;
+  const span = Math.max(1, history.at(-1)!.at - first);
+  let path = "";
+  let drawing = false;
+  for (const line of history) {
+    if (line.cpu_percent === null) {
+      drawing = false;
+      continue;
+    }
+    const x = (width * (line.at - first)) / span;
+    const y = height - (height * Math.min(100, Math.max(0, line.cpu_percent))) / 100;
+    path += `${drawing ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
+    drawing = true;
+  }
+  return path;
+}
+
+/** The SVG box the CPU line is drawn in, stretched to the chart's width. */
+const CPU_BOX = { width: 1000, height: 100 };
+
+/** The CPU chart, under the memory chart's hours: the Mac's CPU 0–100%, with gaps where it wasn't
+ * known, and under it the busy group's stretch, which the notice above says. */
+function CpuChart(props: { history: MemoryHistoryLine[]; busy: MemoryGroup | undefined; sampledAt: number }) {
+  const view = () => cpuView(props.history);
+  // One path per stretch; a stretch of one sample draws as a dot, its line's round end.
+  const stretches = () =>
+    cpuPath(props.history, CPU_BOX.width, CPU_BOX.height)
+      .split(/(?=M)/)
+      .filter(Boolean)
+      .map((d) => (d.includes("L") ? d : `${d}h0`));
+  return (
+    <section class="t-cpu-chart" aria-label="CPU">
+      <p class="t-cpu-title">{view().title}</p>
+      <p class="t-quiet t-cpu-summary">{view().summary}</p>
+      <div class="t-cpu-plot">
+        <div class="t-cpu-axis t-quiet" aria-hidden="true">
+          <span>100%</span>
+          <span>0%</span>
+        </div>
+        <svg class="t-cpu-svg" viewBox={`0 0 ${CPU_BOX.width} ${CPU_BOX.height}`} preserveAspectRatio="none" role="img" aria-label={`${view().title}. ${view().summary}`}>
+          <line class="t-cpu-grid" x1="0" x2={CPU_BOX.width} y1="0" y2="0" vector-effect="non-scaling-stroke" />
+          <line class="t-cpu-grid" x1="0" x2={CPU_BOX.width} y1={CPU_BOX.height / 2} y2={CPU_BOX.height / 2} vector-effect="non-scaling-stroke" />
+          <line class="t-cpu-grid" x1="0" x2={CPU_BOX.width} y1={CPU_BOX.height} y2={CPU_BOX.height} vector-effect="non-scaling-stroke" />
+          <For each={stretches()} keyed={(d: string) => d}>
+            {(d) => <path class="t-cpu-line" d={d()} vector-effect="non-scaling-stroke" />}
+          </For>
+        </svg>
+        <Show when={props.busy}>
+          {(group) => (
+            <>
+              <span class="t-quiet t-cpu-busy-label" aria-hidden="true">
+                busy
+              </span>
+              <div class="t-pressure-track" aria-hidden="true">
+                <span
+                  class="t-busy-run"
+                  title={`${group().label}, ${Math.round(group().cpu_percent)}% CPU since ${clock(props.sampledAt - group().busy_seconds)}`}
+                  style={place(props.history, props.sampledAt - group().busy_seconds, props.sampledAt)}
+                />
+              </div>
+            </>
+          )}
+        </Show>
+      </div>
+    </section>
   );
 }
 
@@ -512,11 +569,12 @@ export function Memory(props: { store: PageStore }) {
             </section>
             <Show when={memory().history.length >= 2}>
               <div class="t-memory-chart">
-                <ViewBlock source={JSON.stringify(memoryView(memory().history, memory().total))} chartHeight={120} />
-                <Show when={pressureRuns(memory().history).length > 0 || busyNow(memory())}>
-                  <ChartBands history={memory().history} busy={busyNow(memory())} sampledAt={memory().sampled_at} />
+                <ViewBlock source={JSON.stringify(memoryView(memory().history))} chartHeight={120} />
+                <Show when={pressureRuns(memory().history).length > 0}>
+                  <PressureBand history={memory().history} />
                 </Show>
               </div>
+              <CpuChart history={memory().history} busy={busyNow(memory())} sampledAt={memory().sampled_at} />
             </Show>
             <MemoryMap store={props.store} memory={memory()} />
             <Show when={memory().stopping}>

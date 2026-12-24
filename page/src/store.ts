@@ -257,7 +257,9 @@ export function createPageStore(link: HostLink) {
       // Memory's samples and its stop's progress, which the page reads on its own timer.
       const isMemory = (file: string) => file.startsWith("memory");
       if (files === null || files.length === 0 || files.some((file) => !isClean(file) && !isChat(file) && !isScanProgress(file) && !isMemory(file))) read();
-      if (files === null) readMemory();
+      // Memory's files change every 10 s, so the timer reads them; but after a read failed, as when
+      // now.json is from a build before this one, the sampler's next write reads it again.
+      if (files === null || (state.memoryError !== null && files.some(isMemory))) readMemory();
       if (files === null || files.some(isClean)) readCleaning();
       // settings.toml holds chat_level, which the chat's chip shows.
       if (files === null || files.some((file) => isChat(file) || file === "settings.toml")) readChat();

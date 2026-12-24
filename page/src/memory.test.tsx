@@ -2,9 +2,10 @@ import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatResponse } from "./api.gen";
 import { AT, cargo, devin, GIB, home, items, kernel, memoryGroup as group, memoryOf, scanOf, viewOf, vite, watcher } from "./fixtures";
-import { memoryLine, memoryTiles, memoryView, pressureRuns, stopLabel } from "./Memory";
+import { busyGroup, cpuPath, cpuView, memoryLine, memoryTiles, memoryView, pressureRuns, stopLabel } from "./Memory";
 import type { MemoryResponse, MemoryStopping } from "./memoryTypes";
 import { SUGGESTED } from "./Chat";
+import { CallError } from "solid-ditto/plugin-page";
 import { TAB_KEY } from "./store";
 import { renderWithFakeHost } from "./test/host";
 import appCss from "./app.css?raw";
@@ -71,9 +72,12 @@ describe("the Memory tab", () => {
   });
 
   it("the chart names the peak's largest group and when pressure was high", () => {
-    const view = memoryView(memoryOf().history, 48 * GIB);
-    expect(view.title).toBe("Memory and CPU since " + new Date((AT - 5 * 3600) * 1000).toLocaleTimeString(undefined, { timeStyle: "short" }));
-    expect(view.summary).toMatch(/^Peak 46 GiB at .*, most in cargo test \(6\.1 GiB\)\. Warning .*–.*; critical .*\. CPU peaked at 31% at .*\.$/);
+    const view = memoryView(memoryOf().history);
+    expect(view.title).toBe("Memory since " + new Date((AT - 5 * 3600) * 1000).toLocaleTimeString(undefined, { timeStyle: "short" }));
+    expect(view.summary).toMatch(/^Peak 46 GiB at .*, most in cargo test \(6\.1 GiB\)\. Warning .*–.*; critical .*\.$/);
+    // Memory used and swap, in GiB, as before the CPU had a chart of its own.
+    expect(view.metric).toMatchObject({ unit: "GiB", min: 0 });
+    expect(view.data.lines.map((line) => line.id)).toEqual(["used", "swap"]);
     expect(pressureRuns(memoryOf().history).map((run) => [run.pressure, run.to - run.from])).toEqual([
       ["warning", 3600],
       ["critical", 0],
@@ -181,6 +185,9 @@ describe("the Memory tab", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Stop these" }));
     await waitFor(() => expect(fake.stopped).toEqual([[vite.id, cargo.id]]));
     expect(SUGGESTED).toContain("What's using memory?");
+    // The CPU's question sits beside memory's.
+    expect(SUGGESTED.slice(SUGGESTED.indexOf("What's using memory?"))).toEqual(["What's using memory?", "Why is my Mac slow?"]);
+    expect(container.querySelector(".t-chat textarea")).toHaveAttribute("placeholder", "Ask about your disk, memory, or CPU…");
   });
 
   it("the agent's memory card names a group by a process in it, such as one holding a folder", async () => {
@@ -239,20 +246,33 @@ describe("the Memory tab", () => {
     await waitFor(() => expect(summary.querySelector(".t-cpu-line")).toHaveTextContent(/^CPU –$/));
   });
 
-  it("the 24-hour chart has a CPU series and shades the busy stretch", async () => {
-    const view = memoryView(memoryOf().history, 48 * GIB);
-    expect(view.metric).toMatchObject({ unit: "%", min: 0, max: 100 });
-    expect(view.data.lines.map((line) => line.id)).toEqual(["used", "cpu"]);
-    // Memory used as a share of the Mac's 48 GiB, CPU as the share of all cores.
-    expect(view.data.lines[0].points.at(-1)?.[1]).toBe(62.5);
-    expect(view.data.lines[1].points.at(-1)?.[1]).toBe(31);
+  it("a second chart draws the CPU, 0–100%, a gap where it wasn't known, and the busy stretch under it", async () => {
+    // Known, known, unknown (as after sleep), known, known, known.
+    const history = memoryOf().history.map((line, index) => ({ ...line, cpu_percent: index === 2 ? null : line.cpu_percent }));
+    const view = cpuView(history);
+    const clock = (at: number) => new Date(at * 1000).toLocaleTimeString(undefined, { timeStyle: "short" });
+    expect(view.title).toBe(`CPU since ${clock(AT - 5 * 3600)}`);
+    expect(view.summary).toBe(`Peaked at 31% at ${clock(AT)}.`);
+    // Two lines: the two samples before the gap, the three after; none drawn at 0%.
+    const path = cpuPath(history, 1000, 100);
+    expect(path.match(/M/g)).toHaveLength(2);
+    expect(path).toBe("M0.0,88.0L200.0,88.0M600.0,88.0L800.0,88.0L1000.0,69.0");
+    expect(cpuView(memoryOf().history.map((line) => ({ ...line, cpu_percent: null }))).summary).toBe("Not measured yet.");
 
     kept.set(TAB_KEY, "memory");
-    const { actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher] }));
+    const { actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher], history }));
     const { container } = renderWithFakeHost({ actions });
     await within(container).findByRole("region", { name: "Memory map" });
-    // The history spans 5 h up to the sample; the watcher's 42 min are its last 14%.
-    const run = container.querySelector<HTMLElement>(".t-busy-run")!;
+    const chart = within(container).getByRole("img", { name: `CPU since ${clock(AT - 5 * 3600)}. Peaked at 31% at ${clock(AT)}.` });
+    expect(chart.querySelectorAll("path.t-cpu-line")).toHaveLength(2);
+    // It sits under the memory chart, whose pressure band stays under it.
+    const memoryChart = container.querySelector(".t-memory-chart")!;
+    expect(memoryChart).toHaveTextContent(`Memory since ${clock(AT - 5 * 3600)}`);
+    expect(memoryChart.querySelector(".t-pressure-run")).not.toBeNull();
+    expect(memoryChart.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The busy strip is under the CPU chart. The history spans 5 h up to the sample; the
+    // watcher's 42 min are its last 14%.
+    const run = container.querySelector<HTMLElement>(".t-cpu-chart .t-busy-run")!;
     expect(run).not.toBeNull();
     expect(run.style.insetInlineStart).toBe(`${(100 * (5 * 3600 - 42 * 60)) / (5 * 3600)}%`);
     expect(run.title).toMatch(/^node watch\.js, 100% CPU since /);
@@ -260,6 +280,18 @@ describe("the Memory tab", () => {
     const calm = renderWithFakeHost({ actions: trubbish(memoryOf({ pressure: "normal", history: memoryOf().history.map((line) => ({ ...line, pressure: "normal" as const })) })).actions }).container;
     await within(calm).findByRole("region", { name: "Memory map" });
     expect(calm.querySelector(".t-busy-run")).toBeNull();
+    expect(calm.querySelector(".t-cpu-chart")).not.toBeNull();
+  });
+
+  it("names the group busy longest, ties to the higher CPU, as status's warning does", () => {
+    const busy = (id: string, cpu_percent: number, busy_seconds: number, is: "can_be_stopped" | "check_first" | "never" = "check_first") => group(id, id, GIB, is, { cpu_percent, busy_seconds, idle_seconds: 0 });
+    const build = busy("cargo build", 400, 20 * 60);
+    const watch = busy("node watch.js", 90, 42 * 60, "can_be_stopped");
+    expect(busyGroup([build, watch])?.id).toBe("node watch.js");
+    const serve = busy("node serve.js", 100, 42 * 60);
+    expect(busyGroup([build, watch, serve])?.id).toBe("node serve.js");
+    // Never named, however long; under 15 minutes, not yet.
+    expect(busyGroup([busy("kernel_task", 300, 3 * 3600, "never"), busy("vite", 100, 15 * 60 - 10)])).toBeUndefined();
   });
 
   it("sorts the groups by CPU", async () => {
@@ -321,6 +353,56 @@ describe("the Memory tab", () => {
     fireEvent.click(within(notice).getByRole("button", { name: "Ask the agent" }));
     await waitFor(() => expect(fake.sent).toHaveLength(1));
     expect(fake.sent[0].at(-1)).toBe("Why is node watch.js in ~/repos/app-old using a full core, and should it stop?");
+  });
+
+  it("after New chat, Ask the agent starts a chat and the panel shows it", async () => {
+    kept.set(TAB_KEY, "memory");
+    const { fake, actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher] }));
+    const said = (id: string, text: string): ChatResponse => ({
+      format: 1,
+      chat_id: id,
+      ai: "devin",
+      model: null,
+      effort: null,
+      context_budget: null,
+      next: { ai: "devin" },
+      level: "auto",
+      chat: { format: 1, id, status: "idle", items: [{ kind: "user", id: "u1", text, at: 1 }], queue: [], queue_held: false, context: null },
+    });
+    fake.chat = said("a".repeat(32), "Is the pnpm store safe to delete?");
+    const { container } = renderWithFakeHost({ actions: { ...actions, "chat-send": (args: string[]) => (fake.sent.push(args), (fake.chat = said("b".repeat(32), args.at(-1)!))) } });
+    const chat = container.querySelector(".t-chat") as HTMLElement;
+    await within(chat).findByText("Is the pnpm store safe to delete?");
+    fireEvent.click(within(chat).getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(within(chat).queryByText("Is the pnpm store safe to delete?")).toBeNull());
+
+    const notice = await within(container).findByRole("region", { name: "Busy" });
+    fireEvent.click(within(notice).getByRole("button", { name: "Ask the agent" }));
+    await waitFor(() => expect(fake.sent).toEqual([["--new", "--ai=devin", "Why is node watch.js in ~/repos/app-old using a full core, and should it stop?"]]));
+    await within(chat).findByText("Why is node watch.js in ~/repos/app-old using a full core, and should it stop?");
+  });
+
+  it("a memory reading Trubbish can't read says why, and the next change to memory's files reads it again", async () => {
+    kept.set(TAB_KEY, "memory");
+    const { actions } = trubbish(memoryOf());
+    let fails = true;
+    const why = "/state/memory/now.json isn't Trubbish's memory reading: missing field `cpu_percent`";
+    const { host, container } = renderWithFakeHost({
+      actions: {
+        ...actions,
+        memory: () => {
+          if (fails) throw new CallError(why, { stage: "run", exit_code: 1, stderr: why });
+          return actions.memory();
+        },
+      },
+    });
+    expect((await within(container).findByRole("alert")).textContent).toContain("missing field `cpu_percent`");
+    expect(within(container).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    // The sampler rewrites now.json within 10 s.
+    fails = false;
+    host.send({ type: "changed", files: ["memory/now.json"] });
+    await within(container).findByRole("region", { name: "Memory map" });
+    expect(within(container).queryByRole("alert")).toBeNull();
   });
 
   it("no notice for a group rated Never or under 15 minutes", async () => {

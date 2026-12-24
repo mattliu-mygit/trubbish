@@ -824,9 +824,67 @@ ol {
   background: var(--s-error);
 }
 
-/* The busy group's stretch on the band under the chart. */
+/* The busy group's stretch on the band under the CPU chart. */
 .t-busy-run {
   position: absolute;
   inset-block: 0;
   background: var(--s-warning);
+}
+
+/* The CPU chart under the memory chart: a title and summary, then the axis's 100% and 0% beside the
+   line, and the busy band under it, its track lined up with the line. */
+.t-cpu-chart {
+  display: grid;
+  gap: 2px;
+}
+
+.t-cpu-title {
+  font-size: var(--s-size-sm);
+  font-weight: var(--s-weight-semibold);
+}
+
+.t-cpu-summary {
+  font-size: var(--s-size-xs);
+}
+
+.t-cpu-plot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--s-space-8);
+  row-gap: var(--s-space-4);
+  margin-block-start: var(--s-space-4);
+  font-size: var(--s-size-xs);
+}
+
+.t-cpu-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-self: stretch;
+  text-align: end;
+}
+
+.t-cpu-svg {
+  display: block;
+  inline-size: 100%;
+  block-size: 3.5rem;
+  overflow: visible;
+}
+
+.t-cpu-grid {
+  stroke: var(--s-border);
+  stroke-width: 1;
+}
+
+.t-cpu-line {
+  fill: none;
+  stroke: var(--s-chart-series-3);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.t-cpu-busy-label {
+  text-align: end;
 }

@@ -40,8 +40,9 @@ export type MemoryHistoryLine = {
   pressure: MemoryPressure;
   used: number;
   swap_used: number;
-  /** The Mac's CPU then, 0–100 of all its cores. */
-  cpu_percent: number;
+  /** The Mac's CPU then, 0–100 of all its cores; null when the sample didn't know it, as the first
+   * after sleep, where the CPU chart leaves a gap. */
+  cpu_percent: number | null;
   /** The largest group then; null when none was recorded. */
   top: { label: string; footprint: number } | null;
 };
