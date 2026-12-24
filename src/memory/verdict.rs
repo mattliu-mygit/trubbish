@@ -40,6 +40,8 @@ pub const SERVER_IDLE: i64 = 60 * 60;
 pub const BUSY_PERCENT: f64 = 1.0;
 /// At least this much CPU, 100 a core, in every sample makes a group busy (`MemoryGroup::busy_seconds`).
 pub const FULL_CORE_PERCENT: f64 = 80.0;
+/// How long a group must be busy before the warning and the page's notice name it.
+pub const BUSY_WARN: i64 = 15 * 60;
 
 /// What a verdict reads of a group.
 pub struct Facts<'a> {

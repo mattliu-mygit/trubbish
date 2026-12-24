@@ -2,7 +2,8 @@
 //! much its newest scan found can be deleted, such as `358 GiB free · 150 GiB can be deleted`,
 //! which the menu bar shows. Below the `low_disk_gib` setting (50 GiB by default) it adds one item
 //! to Needs you, `Disk almost full: 41 GiB free · 150 GiB can be deleted`, which goes once there is
-//! more free again. Free space is read from the volume each time, one `statfs`, so the warning
+//! more free again; beside it, the memory item, for memory pressure or a group that has used a full
+//! core for 15 minutes. Free space is read from the volume each time, one `statfs`, so the warning
 //! doesn't wait for a scan; the rest is read from files, since Prompting Time runs `status` often.
 
 use std::path::Path;
@@ -12,7 +13,8 @@ use jiff::tz::TimeZone;
 use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, Status};
 use prompting_time_plugin::{RUN_LOCK, run_lock};
 
-use crate::page_types::{Pressure, ScanStep, Totals};
+use crate::memory::verdict::BUSY_WARN;
+use crate::page_types::{Pressure, ScanStep, StopVerdict, Totals};
 use crate::settings::Settings;
 use crate::{Result, disk, history, memory, run, scan, scan_progress, settings, state};
 
@@ -117,13 +119,19 @@ fn status(state: &Path, home: &Path) -> Status {
     Status::new(Some(Agent { words, dot }), blockers, items, false)
 }
 
-/// The memory item while a fresh reading's pressure is critical, or has been at warning or above
-/// for 2 minutes, naming the largest group, such as
-/// `Memory critical: cargo test in ~/repos/app, 6.1 GiB`.
+/// The memory item of a fresh reading: while its pressure is critical, or has been at warning or
+/// above for 2 minutes, naming the largest group, such as
+/// `Memory critical: cargo test in ~/repos/app, 6.1 GiB`; else, while a group Trubbish may name
+/// (not one rated Never) has used a full core for 15 minutes, the one busy longest, such as
+/// `Busy for 42 min: node watch.js in ~/repos/app-old, 100% CPU`.
 fn memory_item(current: &memory::Current, now: i64) -> Option<Item> {
     if now - current.sampled_at > memory::FRESH_SECONDS {
         return None;
     }
+    pressure_item(current, now).or_else(|| busy_item(current))
+}
+
+fn pressure_item(current: &memory::Current, now: i64) -> Option<Item> {
     let since = current.elevated_since?;
     let title = match current.pressure {
         Pressure::Critical => "Memory critical",
@@ -153,6 +161,48 @@ fn memory_item(current: &memory::Current, now: i64) -> Option<Item> {
         project: None,
         // Hide keeps the item out of Needs you until pressure rises again.
         updated_at: Timestamp::from_second(since)
+            .unwrap_or_else(|_| Timestamp::now())
+            .to_string(),
+        route: "/".into(),
+        actions: Vec::new(),
+    })
+}
+
+fn busy_item(current: &memory::Current) -> Option<Item> {
+    let busiest = (current.groups.iter())
+        .filter(|tracked| {
+            tracked.group.busy_seconds >= BUSY_WARN
+                && tracked.group.verdict.is != StopVerdict::Never
+        })
+        .max_by(|a, b| {
+            (a.group.busy_seconds.cmp(&b.group.busy_seconds))
+                .then(a.group.cpu_percent.total_cmp(&b.group.cpu_percent))
+        })?;
+    let group = &busiest.group;
+    let machine = if current.cpu_known {
+        format!(
+            "The Mac's CPU is {:.0}% of {} cores. ",
+            current.cpu_percent, current.cores
+        )
+    } else {
+        String::new()
+    };
+    Some(Item {
+        id: MEMORY.into(),
+        group: MEMORY.into(),
+        title: format!(
+            "Busy for {}: {}, {:.0}% CPU",
+            memory::duration_words(group.busy_seconds),
+            busiest.named(),
+            group.cpu_percent
+        ),
+        detail: Some(format!(
+            "{machine}Trubbish warns when one group uses a full core for 15 minutes."
+        )),
+        dot: Dot::Attention,
+        project: None,
+        // Hide keeps the item out of Needs you until a group is busy again.
+        updated_at: Timestamp::from_second(current.sampled_at - group.busy_seconds)
             .unwrap_or_else(|_| Timestamp::now())
             .to_string(),
         route: "/".into(),
@@ -211,7 +261,7 @@ pub fn gib(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::memory::{Current, Tracked};
-    use crate::page_types::{MemoryGroup, MemoryKind, MemoryVerdict, StopHow, StopVerdict};
+    use crate::page_types::{MemoryGroup, MemoryKind, MemoryVerdict, StopHow};
 
     #[test]
     fn memory_warns_after_2_minutes_at_warning_or_at_once_when_critical_naming_the_largest_group() {
@@ -266,6 +316,146 @@ mod tests {
         assert!(memory_item(&current, now + 120).is_none());
         current.pressure = Pressure::Normal;
         current.elevated_since = None;
+        assert!(memory_item(&current, now).is_none());
+    }
+
+    /// A group of `label` in `~/repos/app-old` at `cpu_percent`, busy `busy_seconds`.
+    fn busy(label: &str, cpu_percent: f64, busy_seconds: i64, is: StopVerdict) -> Tracked {
+        Tracked {
+            group: MemoryGroup {
+                id: format!("other:{busy_seconds}:1"),
+                kind: MemoryKind::Other,
+                label: label.into(),
+                where_: Some("~/repos/app-old".into()),
+                footprint: 80 << 20,
+                cpu_percent,
+                idle_seconds: 0,
+                busy_seconds,
+                processes: Vec::new(),
+                verdict: MemoryVerdict {
+                    is,
+                    reasons: Vec::new(),
+                },
+                how: StopHow::Stop,
+            },
+            root_pid: 1,
+            root_start: 1,
+            bundle_id: None,
+        }
+    }
+
+    fn calm(now: i64, groups: Vec<Tracked>) -> Current {
+        Current {
+            sampled_at: now - 5,
+            cpu_percent: 31.0,
+            cpu_known: true,
+            cores: 12,
+            groups,
+            ..Current::default()
+        }
+    }
+
+    #[test]
+    fn warns_of_a_group_busy_15_minutes() {
+        let now = 1_798_050_000;
+        let current = calm(
+            now,
+            vec![
+                busy("node vite", 85.0, 16 * 60, StopVerdict::CheckFirst),
+                busy("node watch.js", 100.0, 42 * 60, StopVerdict::CanBeStopped),
+            ],
+        );
+        let item = memory_item(&current, now).unwrap();
+        assert_eq!(
+            item.title,
+            "Busy for 42 min: node watch.js in ~/repos/app-old, 100% CPU"
+        );
+        assert_eq!(item.dot, Dot::Attention);
+        assert_eq!(item.group, "memory");
+        assert_eq!(
+            item.detail.as_deref(),
+            Some(
+                "The Mac's CPU is 31% of 12 cores. Trubbish warns when one group uses a full core for 15 minutes."
+            )
+        );
+        // Hide keeps it out of Needs you until the group is busy again.
+        assert_eq!(
+            item.updated_at,
+            Timestamp::from_second(now - 5 - 42 * 60)
+                .unwrap()
+                .to_string()
+        );
+        // A stale reading warns of nothing: Trubbish isn't sampling.
+        assert!(memory_item(&current, now + 120).is_none());
+    }
+
+    #[test]
+    fn pressure_warning_wins_over_a_busy_group() {
+        let now = 1_798_050_000;
+        let mut current = calm(
+            now,
+            vec![busy(
+                "node watch.js",
+                100.0,
+                42 * 60,
+                StopVerdict::CanBeStopped,
+            )],
+        );
+        current.pressure = Pressure::Critical;
+        current.elevated_since = Some(now - 10);
+        let item = memory_item(&current, now).unwrap();
+        assert!(
+            item.title.starts_with("Memory critical: "),
+            "{}",
+            item.title
+        );
+        // Pressure at warning, not yet for 2 minutes: the busy group, as without pressure.
+        current.pressure = Pressure::Warning;
+        let item = memory_item(&current, now).unwrap();
+        assert!(
+            item.title.starts_with("Busy for 42 min: "),
+            "{}",
+            item.title
+        );
+    }
+
+    #[test]
+    fn never_names_a_group_rated_never() {
+        let now = 1_798_050_000;
+        let current = calm(
+            now,
+            vec![
+                busy("kernel_task", 300.0, 3 * 3600, StopVerdict::Never),
+                busy("WindowServer", 100.0, 2 * 3600, StopVerdict::Never),
+            ],
+        );
+        assert!(memory_item(&current, now).is_none());
+        // With another busy group beside them, that one is named.
+        let mut current = current;
+        current.groups.push(busy(
+            "node watch.js",
+            100.0,
+            20 * 60,
+            StopVerdict::CheckFirst,
+        ));
+        assert_eq!(
+            memory_item(&current, now).unwrap().title,
+            "Busy for 20 min: node watch.js in ~/repos/app-old, 100% CPU"
+        );
+    }
+
+    #[test]
+    fn no_busy_warning_under_15_minutes() {
+        let now = 1_798_050_000;
+        let current = calm(
+            now,
+            vec![busy(
+                "node watch.js",
+                100.0,
+                15 * 60 - 10,
+                StopVerdict::CanBeStopped,
+            )],
+        );
         assert!(memory_item(&current, now).is_none());
     }
 
