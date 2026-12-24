@@ -3,7 +3,7 @@
 //! runs without asking. Most read: the newest scan and the history, the folders inside one item
 //! (`item_tree`), the free space, and how far a scan is; or ask for what the page's own buttons do:
 //! Scan now, a view of the list, and Keep, which only keeps an item from being offered.
-//! `memory_list` reads what uses memory; `memory_stop`, which Matt decided on 2026-12-23 the
+//! `memory_list` reads what uses memory and CPU; `memory_stop`, which Matt decided on 2026-12-23 the
 //! agent may run by itself, stops only groups rated Can be stopped (`memory/stop.rs`), and the
 //! agent proposes the rest with target `memory:<JSON array of group IDs>`, whose card runs
 //! the `memory-stop` action Matt confirms. Either takes `pid:<pid>` for the group a process is in,
@@ -705,20 +705,24 @@ fn age_breakdown(input: &Value) -> std::result::Result<Value, String> {
     Ok(answer)
 }
 
-/// The newest memory reading for the agent: pressure, memory and swap, and each group with its
-/// verdict and what may stop it.
+/// The newest memory reading for the agent: pressure, memory and swap, the Mac's CPU, and each
+/// group with its CPU, how long it has used a full core, its verdict, and what may stop it.
 fn memory_list(_: &Value) -> std::result::Result<Value, String> {
     let state = state::dir()?;
-    let current = memory::fresh(&state, memory::now())?;
-    let lines = memory::ring::read(&state);
-    let day = memory::ring::history(&lines, memory::now());
+    let now = memory::now();
+    let current = memory::fresh(&state, now)?;
+    Ok(memory_report(&current, &memory::ring::read(&state), now))
+}
+
+fn memory_report(current: &memory::Current, lines: &[memory::ring::Line], now: i64) -> Value {
+    let day = memory::ring::history(lines, now);
     let worst = day.iter().max_by_key(|point| (point.pressure, point.used));
     let groups: Vec<Value> = (current.groups.iter())
         .filter(|tracked| tracked.group.kind != MemoryKind::System || tracked.group.footprint > 0)
         .take(MEMORY_LIST)
         .map(|tracked| {
             let group = &tracked.group;
-            json!({
+            let mut out = json!({
                 "id": group.id,
                 "kind": group.kind,
                 "group": tracked.named(),
@@ -734,12 +738,25 @@ fn memory_list(_: &Value) -> std::result::Result<Value, String> {
                     "footprint": status::gib(process.footprint),
                     "cpu_percent": process.cpu_percent,
                 })).collect::<Vec<_>>(),
-            })
+            });
+            if group.busy_seconds > 0 {
+                out["busy"] = json!(format!(
+                    "{:.0}% CPU for {}",
+                    group.cpu_percent,
+                    memory::duration_words(group.busy_seconds)
+                ));
+            }
+            out
         })
         .collect();
-    Ok(json!({
+    json!({
         "read": status::local_seconds(current.sampled_at),
         "pressure": memory::stop::pressure_word(current.pressure),
+        "cpu": if current.cpu_known {
+            format!("{:.0}% of {} cores", current.cpu_percent, current.cores)
+        } else {
+            "unknown".to_string()
+        },
         "used": status::gib(current.used),
         "total": status::gib(current.total),
         "compressed": status::gib(current.compressed),
@@ -751,7 +768,7 @@ fn memory_list(_: &Value) -> std::result::Result<Value, String> {
             "largest": point.top.as_ref().map(|top| format!("{}, {}", top.label, status::gib(top.footprint))),
         })),
         "groups": groups,
-    }))
+    })
 }
 
 /// Who may stop a group rated `is`: the agent's `memory_stop`, the user on a card, or no one.
@@ -956,11 +973,13 @@ pub fn served() -> Vec<Tool> {
         Tool {
             name: "memory_list",
             description: "What uses memory now, from Trubbish's reading of the last 10 s: \
-                pressure (normal, warning, critical), memory used and swap, the worst moment of \
-                the last 24 hours, and each group of processes (an app with its helpers, an \
-                agent session, a build or test, a dev or language server, Docker's VM, the \
-                system), largest first: its ID, footprint, CPU, how long it has been idle, \
-                verdict (can_be_stopped, check_first, never) with why, how it goes (stop or \
+                pressure (normal, warning, critical), memory used and swap, the Mac's CPU (cpu, \
+                such as 31% of 12 cores, 100% a whole Mac), the worst moment of the last 24 \
+                hours, and each group of processes (an app with its helpers, an agent session, \
+                a build or test, a dev or language server, Docker's VM, the system), largest \
+                first: its ID, footprint, CPU (100 a core), how long it has been idle, busy \
+                (such as 100% CPU for 42 min) while it has used at least 80% of a core in every \
+                sample, verdict (can_be_stopped, check_first, never) with why, how it goes (stop or \
                 quit), and may: memory_stop (your memory_stop takes it), propose (the user \
                 confirms it on a card), or null. Stops nothing.",
             input_schema: json!({"type": "object", "additionalProperties": false}),
@@ -1021,6 +1040,52 @@ mod tests {
         for tool in served() {
             jsonschema::validator_for(&tool.input_schema).unwrap();
         }
+    }
+
+    #[test]
+    fn memory_list_reports_cpu_and_busy_time() {
+        use crate::memory::{Current, Tracked};
+        use crate::page_types::{MemoryGroup, MemoryVerdict, StopHow};
+        let now = 1_798_050_000;
+        let tracked = |label: &str, cpu_percent, busy_seconds| Tracked {
+            group: MemoryGroup {
+                id: format!("other:{busy_seconds}:1"),
+                kind: MemoryKind::Other,
+                label: label.into(),
+                where_: Some("~/repos/app-old".into()),
+                footprint: 80 << 20,
+                cpu_percent,
+                idle_seconds: 0,
+                busy_seconds,
+                processes: Vec::new(),
+                verdict: MemoryVerdict {
+                    is: StopVerdict::CanBeStopped,
+                    reasons: Vec::new(),
+                },
+                how: StopHow::Stop,
+            },
+            root_pid: 1,
+            root_start: 1,
+            bundle_id: None,
+        };
+        let mut current = Current {
+            sampled_at: now - 5,
+            cpu_percent: 31.0,
+            cpu_known: true,
+            cores: 12,
+            groups: vec![
+                tracked("node watch.js", 100.0, 42 * 60),
+                tracked("node vite", 3.0, 0),
+            ],
+            ..Current::default()
+        };
+        let listed = memory_report(&current, &[], now);
+        assert_eq!(listed["cpu"], "31% of 12 cores");
+        assert_eq!(listed["groups"][0]["busy"], "100% CPU for 42 min");
+        assert!(listed["groups"][1].get("busy").is_none(), "{listed}");
+        current.cpu_known = false;
+        current.cpu_percent = 0.0;
+        assert_eq!(memory_report(&current, &[], now)["cpu"], "unknown");
     }
 
     /// A file last written `days` ago in `folder`, of `bytes` bytes.

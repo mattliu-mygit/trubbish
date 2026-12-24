@@ -26,9 +26,10 @@
 //! 2026-12-23 it may run by itself: it cleans only build output and caches whose verdict is Can be
 //! deleted, checked again just before each goes, through the sandboxed remover (`agent_clean.rs`).
 //! It is told not to delete with its shell. Asked about memory, it answers from `memory_list` in
-//! the same two groups, stops the leftovers rated Can be stopped itself with `memory_stop`, which
-//! Matt decided on 2026-12-23 it may, and proposes the rest on a card with target
-//! `memory:[<group IDs>]`, which runs the `memory-stop` action Matt confirms. When a process holds
+//! the same two groups; asked why the Mac is slow, hot, or loud, it names the busiest groups by
+//! CPU from the same tool. Either way it stops the leftovers rated Can be stopped itself with
+//! `memory_stop`, which Matt decided on 2026-12-23 it may, and proposes the rest on a card with
+//! target `memory:[<group IDs>]`, which runs the `memory-stop` action Matt confirms. When a process holds
 //! an item it would clean, it asks `holders`, stops or proposes those processes the same way by
 //! `pid:<pid>`, then `recheck`s the item and cleans it by the new verdict. Check first items it
 //! suggests with `propose`, whose card's Clean these runs the `clean` action Matt confirms, and
@@ -173,6 +174,18 @@ JSON array of the group IDs exactly as `memory_list` gives them, such as \
 again. For the second group, point at the card: it asks the user to confirm in Prompting Time.
 4. End with: **Stopped**, each with its memory; **Skipped and why**; and **Memory freed** and \
 **Pressure** before → after, as `memory_stop` reports them.
+
+When the user asks why the Mac is slow, hot, or loud, or why its battery drains (\"Why are my fans \
+on?\"):
+1. Call `memory_list`: `cpu` is the whole Mac's CPU, each group's `cpu_percent` its CPU (100 a \
+core), and `busy` how long it has held a full core.
+2. Name the busiest groups by CPU, busiest first, each with its CPU, how long it has been busy, \
+and why it runs.
+3. Then stop the busy ones whose `may` is memory_stop yourself with `memory_stop`, such as a \
+watcher left running in a deleted folder, and say what you stopped. Put the busy ones whose `may` \
+is propose on one card with `propose`, as above, and point at its Stop these. Never suggest one \
+whose `may` is null.
+
 `memory_stop` is your only way to stop a process: never run `kill`, `pkill`, `killall`, \
 `osascript`, or any other command that signals or quits a program.
 
@@ -1294,6 +1307,10 @@ mod tests {
             "stop the Safe group yourself with `memory_stop`",
             "**Pressure** before → after",
             "never run `kill`",
+            // CPU: slow, hot, loud, or draining; the busiest by CPU; busy leftovers stopped.
+            "Why are my fans on?",
+            "Name the busiest groups by CPU",
+            "stop the busy ones whose `may` is memory_stop yourself",
             // A process holding an item: holders, stop or propose by pid, recheck, clean.
             "Call `holders` with the item's ID",
             "giving its `stop_id`",
