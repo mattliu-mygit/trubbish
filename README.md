@@ -415,6 +415,16 @@ Time's storage helper, part of its server, which runs as root, works for Trubbis
   agent needs its AI's, which the instance's `--egress` must allow: `api.anthropic.com` for Claude
   Code, `api.devin.ai` and `app.devin.ai` for Devin, `api.openai.com` and `chatgpt.com` for Codex.
 
+## Configuration examples
+
+Scrubbed examples, which the tests load with Trubbish's own loaders; [`examples/README.md`](examples/README.md)
+also lists the environment variables Trubbish reads:
+
+- [`examples/settings.toml`](examples/settings.toml) → `settings.toml` in the state folder: the
+  scan schedule, the size floor, the recent-write window, the low-disk warning, and what the chat's
+  agent runs without asking.
+- [`examples/keep`](examples/keep) → `~/.config/trubbish/keep`: the shared Keep list.
+
 ## Install a release
 
 `scripts/build-release` builds `release/trubbish-<version>-macos.tar.gz`, for a Mac with either

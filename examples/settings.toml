@@ -1,0 +1,30 @@
+# Trubbish's settings: an example of <state>/settings.toml, where <state> is
+# $XDG_STATE_HOME/trubbish (default ~/.local/state/trubbish). Prompting Time's Settings tab edits
+# this file and keeps your comments. Every key may be left out, and then takes the default shown
+# in its commented line. schemas/settings.json checks the file; a change applies from the next
+# scan, and the schedule and the low-disk warning take it within a minute.
+
+# What the chat's agent runs without asking you. "auto": its AI's own judgment runs what it judges
+# safe (Claude Code's auto mode, Devin's smart mode, or Codex's sandbox), and Claude Code and Devin
+# are refused every shell command that deletes. "ask": it runs Trubbish's tools and read-only
+# commands on its own and asks you in the chat before anything else. Either way its one tool that
+# deletes, clean, removes only build output and caches rated Can be deleted. Applies from the
+# chat's next message; new chats start at it.
+chat_level = "auto"
+
+# How often Trubbish scans on its own, in hours, counted in clock time from the last scan's start.
+# 0 is off: it scans only when you choose Scan now or ask its agent to. From 0 to 168 (a week).
+# scan_every_hours = 0
+
+# Folders and files smaller than this many MiB are counted in their folder's total rather than
+# listed on their own, which keeps each scan small; a git checkout is always listed. From 16 to
+# 10240.
+# smallest_mib = 100
+
+# Anything written to in this many hours counts as in use, so it is never Can be deleted or Check
+# first. From 1 to 720 (30 days).
+# recent_hours = 24
+
+# When the disk has less free than this many GiB, Prompting Time's Needs you shows Disk almost
+# full until it has more again. From 1 to 10000.
+# low_disk_gib = 50

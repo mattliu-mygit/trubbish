@@ -236,4 +236,42 @@ mod tests {
         fs::write(state.join(state::SETTINGS), "smallest_mib = 100.5\n").unwrap();
         assert!(load(state).is_err());
     }
+
+    const EXAMPLE: &str = include_str!("../examples/settings.toml");
+
+    /// examples/settings.toml loads as Trubbish's settings, names every setting the schema has,
+    /// and shows each it leaves commented out with the schema's default.
+    #[test]
+    fn the_example_settings_load_and_show_every_setting_with_its_default() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path();
+        fs::write(state.join(state::SETTINGS), EXAMPLE).unwrap();
+        assert_eq!(load(state).unwrap().chat_level, Level::Auto);
+
+        // The commented-out settings, uncommented, are the defaults.
+        let commented: Vec<&str> = (EXAMPLE.lines())
+            .filter_map(|line| line.strip_prefix("# "))
+            .filter(|line| {
+                line.split_once(" = ")
+                    .is_some_and(|(key, _)| !key.contains(' '))
+            })
+            .collect();
+        let path = state.join("commented.toml");
+        fs::write(&path, commented.join("\n")).unwrap();
+        let commented = settings::Settings::read(&path).unwrap().json();
+        let defaults = with_defaults(&Value::Null);
+        for (key, value) in commented.as_object().unwrap() {
+            assert_eq!(Some(value), defaults.get(key), "{key}");
+        }
+
+        let set = settings::Settings::read(&state.join(state::SETTINGS))
+            .unwrap()
+            .json();
+        for key in schema()["properties"].as_object().unwrap().keys() {
+            assert!(
+                set.get(key).is_some() || commented.get(key).is_some(),
+                "examples/settings.toml doesn't show {key}"
+            );
+        }
+    }
 }

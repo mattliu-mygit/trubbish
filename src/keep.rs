@@ -260,6 +260,33 @@ mod tests {
         );
     }
 
+    /// examples/keep, the shared file's example, reads with no problem: each entry, a `~/` path
+    /// and a Docker item among them, with its reason.
+    #[test]
+    fn the_example_keep_file_reads_every_entry() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (state, home) = (root.join("state"), root.join("home"));
+        let shared = root.join("keep");
+        fs::write(&shared, include_str!("../examples/keep")).unwrap();
+        let keep = load(&state, &home, &shared).unwrap();
+        assert_eq!(keep.problems, Vec::<String>::new());
+        assert_eq!(keep.entries.len(), 4, "{:?}", keep.entries);
+        assert!(
+            keep.entries
+                .iter()
+                .all(|entry| !entry.why.starts_with("on "))
+        );
+        assert_eq!(
+            keep.why(&format!("{}/scratch/benchmarks", home.display())),
+            Some("baseline results")
+        );
+        assert_eq!(
+            keep.why("docker:volume:app_db"),
+            Some("local database for the app's tests")
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_tmp_path_reads_as_the_scan_finds_it() {

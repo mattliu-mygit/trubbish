@@ -683,3 +683,60 @@ fn explain(item: &str) -> Result<String> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    /// The variables eevee-os reads for Trubbish, whose names Trubbish's code never spells.
+    const READ_BY_EEVEE_OS: [&str; 2] = ["XDG_STATE_HOME", "XDG_CACHE_HOME"];
+
+    /// Each `.rs` file under `folder`, read.
+    fn sources(folder: &Path) -> Vec<String> {
+        let mut texts = Vec::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                texts.extend(sources(&path));
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                texts.push(fs::read_to_string(&path).unwrap());
+            }
+        }
+        texts
+    }
+
+    /// examples/README.md's Environment table names every variable Trubbish reads by name but its
+    /// tests' `TRUBBISH_…` ones, and each it names is one Trubbish, or eevee-os for it, reads.
+    #[test]
+    fn the_examples_name_every_variable_trubbish_reads() {
+        let readme = include_str!("../examples/README.md");
+        let table: Vec<&str> = (readme.split("## Environment").nth(1).unwrap().lines())
+            .skip_while(|line| !line.starts_with("| `"))
+            .take_while(|line| line.starts_with('|'))
+            .flat_map(|row| row.split('|').nth(1).unwrap().split(','))
+            .map(|name| name.trim().trim_matches('`'))
+            .collect();
+        let src = sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).join("\n");
+        let mut read: Vec<&str> = (src.split("var_os(\"").skip(1))
+            .chain(src.split("var(\"").skip(1))
+            .filter_map(|after| after.split_once('"').map(|(name, _)| name))
+            .chain(crate::tools::FORWARDED)
+            .filter(|name| !name.starts_with("TRUBBISH_"))
+            .collect();
+        read.sort_unstable();
+        read.dedup();
+        for name in &read {
+            assert!(
+                table.contains(name),
+                "examples/README.md doesn't name {name}"
+            );
+        }
+        for name in &table {
+            assert!(
+                read.contains(name) || READ_BY_EEVEE_OS.contains(name),
+                "Trubbish doesn't read {name}, which examples/README.md names"
+            );
+        }
+    }
+}

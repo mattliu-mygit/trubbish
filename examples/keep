@@ -1,0 +1,21 @@
+# Trubbish's shared Keep list: an example of $XDG_CONFIG_HOME/trubbish/keep (default
+# ~/.config/trubbish/keep). Trubbish never offers to clean anything on this list, nor anything
+# inside an entry or holding one. Trubbish only reads this file; you, other agents, and scripts
+# append to it. The page's Keep button writes the other part of the list, keep.json in the state
+# folder.
+#
+# One entry per line: a path, then " # " and why. A path is absolute, or starts at the home folder
+# with ~/. A Docker item is named by its ID as `trubbish explain` shows it, such as
+# docker:volume:<name>. Lines starting with # and empty lines are skipped.
+
+# A worktree another agent session reviews in, kept until its pull request merges.
+/tmp/review-pr-12 # session x reviews PR 12 here; keep until it merges
+
+# Benchmark results with no other copy.
+~/scratch/benchmarks # baseline results
+
+# A build folder that takes an hour to make again.
+/home/me/repos/app/target/release # release build for the demo on Friday
+
+# The database volume the app's tests use.
+docker:volume:app_db # local database for the app's tests

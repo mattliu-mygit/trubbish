@@ -110,6 +110,9 @@ Every product moves to the same eevee commit and Ditto version in one pass.
 - Every child process starts under eevee-os's spawn lock (`eevee_os::spawn::Spawn`), which eevee
   takes for the agents it starts in `trubbish run`; `clippy.toml` refuses std's own `spawn`,
   `output`, and `status`.
+- `examples/`: scrubbed examples of `settings.toml` and the shared Keep file, and the environment
+  variables Trubbish reads (`examples/README.md`), which `settings.rs`'s, `keep.rs`'s, and
+  `main.rs`'s tests check, so a change to a format or a variable changes its example too.
 - `scripts/build-release`: the release archives, one for macOS and one for `linux-x86_64`
   (Prompting Time's cloud instance, built in Docker on its image's Debian), each one folder with
   the manifest, `libexec/trubbish`, and the built page.
