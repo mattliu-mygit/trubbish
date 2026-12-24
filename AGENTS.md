@@ -139,7 +139,9 @@ Every product moves to the same eevee commit and Ditto version in one pass.
   - the `clean` action after Prompting Time's confirmation (`--print`, then `--expect
     <fingerprint>`), or on the cloud instance through Prompting Time's storage helper, which takes
     that fingerprint; every confirmed action refuses `--expect` from a process the agent started
-    (prompting-time-plugin's `confirm::confirm`, by `eevee_os::agent::started_by_agent`);
+    (prompting-time-plugin's `confirm::confirm`, by `eevee_os::agent::started_by_agent`) and from
+    one whose parent isn't Prompting Time (the black-box tests stand in for it with
+    `PROMPTING_TIME_PLUGIN_TEST_CONFIRM=1`, which only a debug build reads);
   - the agent's `clean` tool (`src/agent_clean.rs`), which `trubbish run` carries out: only items
     the newest scan offers (`clean::offered`), or folders in one that go on their own
     (`clean::plan`'s parts), or the old files `clean::old_files_offer` offers, whose verdict is Can

@@ -14,8 +14,10 @@ the user deletes by confirming a clean in Prompting Time.
 
 - **Never run a confirm action with `--expect`**: `clean`, `memory-stop`, `put-back`,
   `chat-level`, `chat-answer`. Prompting Time adds `--expect <fingerprint>` itself after the user
-  confirms. Trubbish refuses `--expect` only when `EEVEE_CHAT_AGENT` is set, which your shell may
-  not set, so the refusal may not protect you: this rule does. Never unset that variable.
+  confirms. Trubbish refuses `--expect` unless Prompting Time runs it ("only Prompting Time's
+  confirmation runs this; nothing ran") and when `EEVEE_CHAT_AGENT` is set. Those refusals stop a
+  mistake, not you: this rule does. Never unset that variable or set
+  `PROMPTING_TIME_PLUGIN_TEST_CONFIRM`.
 - **Never delete with your shell** (`rm`, `git clean`, `git worktree remove`, `cargo clean`,
   `docker prune`, `mv` to the Trash, ...), even for an item Trubbish rates Can be deleted. A clean
   checks each item again just before it goes, archives a worktree's work, and runs in a sandbox;

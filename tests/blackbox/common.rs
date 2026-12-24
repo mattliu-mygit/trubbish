@@ -13,6 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use eevee_os::spawn::Spawn;
+use prompting_time_plugin::confirm::TEST_CONFIRM_VAR;
 use serde_json::{Value, json};
 
 use crate::fake_helper::FakeHelper;
@@ -168,6 +169,9 @@ impl Trubbish {
             .env("TRUBBISH_TEST_DISK", self.root.join("disk.json"))
             .env("TRUBBISH_TEST_PROCESSES", self.root.join("processes.json"))
             .env_remove("EEVEE_CHAT_AGENT")
+            // Lets a confirmed action's `--expect` run with the test as its parent, where Prompting
+            // Time would be; a test of the refusal from a shell removes it.
+            .env(TEST_CONFIRM_VAR, "1")
             // A clean's tools are found on PATH, in the home folder, and here, never the machine's.
             .env("TRUBBISH_TEST_PROGRAMS", self.root.join("programs"))
             .env_remove("PROMPTING_TIME_PROGRESS")

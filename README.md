@@ -210,9 +210,11 @@ itself (see The agent's clean, below). **Clean**, or **Clean these** on the agen
 Prompting Time confirms: it shows the request, first the items and their total, then how each goes
 and the folder's device and inode, and runs it only if the request built again is the one you saw.
 `clean --expect` also refuses a run the chat's agent started, which it knows by eevee-chat's
-`EEVEE_CHAT_AGENT` variable. That stops an agent that runs it by mistake or because text it read
-told it to, but it isn't a boundary: an agent with a shell can run `env -u EEVEE_CHAT_AGENT trubbish
-clean … --expect <fingerprint>`. What keeps the agent from running that, or from deleting with its
+`EEVEE_CHAT_AGENT` variable, and any run whose parent process isn't Prompting Time, such as one
+from an agent's shell in a terminal (`bin/trubbish` `exec`s the binary, so Prompting Time stays its
+parent). That stops an agent that runs it by mistake or because text it read told it to, but it
+isn't a boundary: an agent with a shell runs as you, so it could build Trubbish without the check.
+What keeps the agent from running that, or from deleting with its
 shell at all, is the deny list: eevee-chat's, and the shell's deletes by name for Claude Code and
 Devin (see The chat), which hold at its level (`chat_level`, `auto` by default; at `ask` every
 command but Trubbish's tools and read-only ones waits for your answer), and Codex's sandbox. The running Trubbish then removes the items one at a time, inner

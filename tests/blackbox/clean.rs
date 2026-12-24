@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use eevee_os::spawn::Spawn;
+use prompting_time_plugin::confirm::TEST_CONFIRM_VAR;
 use serde_json::{Value, json};
 
 use crate::common::*;
@@ -482,6 +483,30 @@ fn the_agent_marker_refuses_the_confirmed_run() {
         String::from_utf8_lossy(&out.stderr)
     );
     std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
+    assert!(trubbish.json(&["clean-progress"])["cleaning"].is_null());
+}
+
+#[test]
+fn a_confirmed_run_from_a_shell_rather_than_prompting_time_is_refused() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(project(&trubbish, "a")));
+    let _running = scanned(&trubbish, false);
+    let a = trubbish.path("~/a/node_modules");
+    let (_, fingerprint) = print(&trubbish, &[&a]);
+    // An agent in a terminal carries no EEVEE_CHAT_AGENT, but its shell isn't Prompting Time.
+    let out = trubbish
+        .command(&expect_args(&[&a], &fingerprint))
+        .env_remove(TEST_CONFIRM_VAR)
+        .output_locked()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("only Prompting Time's confirmation runs this; nothing ran"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
     assert!(trubbish.json(&["clean-progress"])["cleaning"].is_null());
 }

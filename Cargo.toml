@@ -7,7 +7,7 @@ description = "Trubbish's single binary: Prompting Time's start command (trubbis
 
 [dependencies]
 # The plugin side of Prompting Time's plugin contract, pinned by rev; bump the rev to take a new one.
-prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "6f33b55a03bd822dca681147e499a0a184ad6937" }
+prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "37198a5b8879541dcaffd49917d02e717b568d85" }
 clap = { version = "4", features = ["derive"] }
 # The chat's agent: eevee runs Claude Code, Devin, or Codex, and eevee-chat keeps the chat, runs its
 # host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
