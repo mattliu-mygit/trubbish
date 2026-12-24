@@ -207,6 +207,41 @@ describe("the summary", () => {
     expect(within(container).getByRole("button", { name: "Scan now" })).toBeEnabled();
   });
 
+  it("keeps what Matt opened open while a scan's progress comes in every second", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items }), { scanning_since: "2026-12-23T10:00:00Z", history: [] }));
+    fake.progress = progressOf({ folders: 12, files: 48_210, bytes: 3 * GIB, elapsed_seconds: 130, tiles: [tileOf("~/repos", 60)] });
+    const { host, container } = renderWithFakeHost({ actions });
+    const now = await within(container).findByRole("region", { name: "Now" });
+    const details = (await within(now).findByRole("group", { name: "Scan in progress" })) as HTMLDetailsElement;
+    const all = within(container).getByText(/^All items/).closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    all.open = true;
+    fireEvent(all, new Event("toggle"));
+    for (let second = 1; second <= 3; second++) {
+      fake.progress = { ...fake.progress!, files: 48_210 + second * 1000, elapsed_seconds: 130 + second };
+      host.send({ type: "changed", files: ["scan-progress.json"] });
+      fake.current = { ...fake.current };
+      host.send({ type: "changed", files: ["scans/history.jsonl"] });
+      await within(now).findByText(new RegExp(`^${(48_210 + second * 1000).toLocaleString("en-US")} files`));
+    }
+    expect(within(container).getByRole("group", { name: "Scan in progress" })).toBe(details);
+    expect(details.open).toBe(true);
+    expect(within(container).getByText(/^All items/).closest("details")).toBe(all);
+    expect(all.open).toBe(true);
+
+    fireEvent.click(within(container).getByRole("tab", { name: /Memory/ }));
+    await waitFor(() => expect(within(container).getByRole("tab", { name: /Memory/ })).toHaveAttribute("aria-selected", "true"));
+    for (let second = 4; second <= 6; second++) {
+      fake.progress = { ...fake.progress!, files: 48_210 + second * 1000, elapsed_seconds: 130 + second };
+      host.send({ type: "changed", files: ["scan-progress.json"] });
+      fake.current = { ...fake.current };
+      host.send({ type: "changed", files: ["scans/history.jsonl"] });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(within(container).getByRole("tab", { name: /Memory/ })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("shows a clean's progress, with Stop, under the map while it runs, in place of what can be deleted", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items }), { totals: { can_be_deleted: 170 * GIB, check_first: 3 * GIB } }));
     fake.cleaning = cleaningOf([cleaningItem("/home/me/repos/app/target", 150 * GIB, { state: "working" }), cleaningItem("/home/me/.cache/uv", 20 * GIB)]);

@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { formatElapsed } from "solid-ditto";
 import { Treemap } from "solid-ditto/viz";
 import type { ScanProgress, ScanStep, ScanTile } from "./api.gen";
@@ -64,6 +64,9 @@ function timeOfDay(at: string): string {
 export function Scanning(props: { store: PageStore; progress: ScanProgress; open: boolean }) {
   // Trubbish writes its progress at most once a second, so the time goes on from when the page
   // read it.
+  // `open` only picks how Details starts: the view behind it refreshes while the scan runs, and
+  // each refresh must not close what Matt opened.
+  const [open, setOpen] = createSignal(untrack(() => props.open));
   const [now, setNow] = createSignal(Date.now());
   const timer = setInterval(() => setNow(Date.now()), 1000);
   onCleanup(() => clearInterval(timer));
@@ -72,7 +75,7 @@ export function Scanning(props: { store: PageStore; progress: ScanProgress; open
   const tiles = () => liveTiles(props.progress.tiles);
   const paths = () => pathsByName(tiles(), size);
   return (
-    <details class="t-scan-live" aria-label="Scan in progress" open={props.open}>
+    <details class="t-scan-live" aria-label="Scan in progress" open={open()} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Details: the map so far and what the scan has seen</summary>
       <section class="t-map" aria-label="Disk map so far" onMouseOver={showPath(paths)} onFocusIn={showPath(paths)}>
         <Show when={props.progress.tiles.length > 0} fallback={<p class="t-quiet">The map fills in as the scan finishes each folder.</p>}>
