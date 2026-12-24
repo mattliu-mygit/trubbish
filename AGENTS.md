@@ -107,6 +107,9 @@ Every product moves to the same eevee commit and Ditto version in one pass.
 - `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
   default), and `scan-now`; `src/status.rs`: status format 2
   with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
+- Every child process starts under eevee-os's spawn lock (`eevee_os::spawn::Spawn`), which eevee
+  takes for the agents it starts in `trubbish run`; `clippy.toml` refuses std's own `spawn`,
+  `output`, and `status`.
 - `scripts/build-release`: the release archives, one for macOS and one for `linux-x86_64`
   (Prompting Time's cloud instance, built in Docker on its image's Debian), each one folder with
   the manifest, `libexec/trubbish`, and the built page.

@@ -1,10 +1,15 @@
 //! Runs another program, such as `git` or `docker`, for what it prints, and stops it after a time
-//! limit so a stuck one can't hold up a scan.
+//! limit so a stuck one can't hold up a scan. It starts under eevee-os's spawn lock, but reads the
+//! program's output through pipes rather than eevee-os's runner (`eevee_os::process::run`), which
+//! keeps it in temporary files: the remover runs these programs too, inside a sandbox that may
+//! write only in the confirmed items, so it can't make a temporary file.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use eevee_os::spawn::Spawn;
 
 use crate::Result;
 
@@ -21,7 +26,7 @@ pub fn stdout_bytes(mut command: Command, limit: Duration) -> Result<Vec<u8>> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_locked()
         .map_err(|error| format!("can't run {program}: {error}"))?;
     // Read both while it runs, so neither pipe fills and blocks it.
     let mut out = child.stdout.take().expect("piped above");

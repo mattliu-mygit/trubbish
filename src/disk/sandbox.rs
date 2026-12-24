@@ -304,6 +304,8 @@ mod tests {
     use std::fs;
     use std::process::Command;
 
+    use eevee_os::spawn::Spawn;
+
     use super::*;
     use crate::clean::Planned;
 
@@ -338,7 +340,7 @@ mod tests {
                 .arg(&profile)
                 .arg("/usr/bin/touch")
                 .arg(path)
-                .output()
+                .output_locked()
                 .unwrap()
         };
         assert!(touch(&item.join("inside")).status.success());
@@ -357,7 +359,7 @@ mod tests {
             .arg(&profile)
             .args(["/bin/rm", "-rf"])
             .arg(root.join("app"))
-            .output()
+            .output_locked()
             .unwrap();
         assert!(!rmdir.status.success());
         assert!(root.join("app").exists());

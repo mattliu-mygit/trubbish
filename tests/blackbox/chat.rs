@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use eevee_os::spawn::Spawn;
 use serde_json::{Value, json};
 
 use crate::common::*;
@@ -212,7 +213,7 @@ fn an_answer_is_confirmed_and_refused_to_the_agent() {
     let refused = trubbish
         .command(&confirmed)
         .env("EEVEE_CHAT_AGENT", &id)
-        .output()
+        .output_locked()
         .unwrap();
     assert!(!refused.status.success());
     assert!(
@@ -709,7 +710,11 @@ fn the_models_come_from_the_cli_and_a_choice_is_the_chats_and_the_next_chats() {
     let trubbish = Trubbish::new();
     let path = devin_listing(&trubbish);
     let json = |args: &[&str]| -> Value {
-        let out = trubbish.command(args).env("PATH", &path).output().unwrap();
+        let out = trubbish
+            .command(args)
+            .env("PATH", &path)
+            .output_locked()
+            .unwrap();
         assert!(
             out.status.success(),
             "{args:?}: {}",
@@ -882,7 +887,7 @@ fn chat_level_is_confirmed_and_refused_to_the_agent() {
     let refused = trubbish
         .command(&["chat-level", "auto", "--expect", &fingerprint(&printed)])
         .env("EEVEE_CHAT_AGENT", "0123456789abcdef0123456789abcdef")
-        .output()
+        .output_locked()
         .unwrap();
     assert!(!refused.status.success());
     assert!(
@@ -894,7 +899,7 @@ fn chat_level_is_confirmed_and_refused_to_the_agent() {
     let saved = trubbish
         .command(&["save-settings", r#"{"chat_level": "auto"}"#])
         .env("EEVEE_CHAT_AGENT", "0123456789abcdef0123456789abcdef")
-        .output()
+        .output_locked()
         .unwrap();
     assert!(!saved.status.success());
     assert_eq!(trubbish.json(&["chat-read"])["level"], "ask");

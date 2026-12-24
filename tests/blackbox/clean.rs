@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use eevee_os::spawn::Spawn;
 use serde_json::{Value, json};
 
 use crate::common::*;
@@ -440,7 +441,7 @@ fn the_agent_marker_refuses_the_confirmed_run() {
     let out = trubbish
         .command(&expect_args(&[&a], &fingerprint))
         .env("EEVEE_CHAT_AGENT", "0123456789abcdef0123456789abcdef")
-        .output()
+        .output_locked()
         .unwrap();
     assert!(!out.status.success());
     assert!(
@@ -502,7 +503,7 @@ fn git(home: &Path, folder: &Path, args: &[&str]) -> String {
         .args(args)
         .env("HOME", home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .output_locked()
         .unwrap();
     assert!(
         out.status.success(),
@@ -576,7 +577,7 @@ fn a_worktree_s_notes_uncommitted_work_and_unheld_commits_are_saved_first() {
     let listed = Command::new("tar")
         .arg("-tzf")
         .arg(archive.join("untracked.tar.gz"))
-        .output()
+        .output_locked()
         .unwrap();
     assert!(String::from_utf8_lossy(&listed.stdout).contains("scratch.txt"));
     let heads = git(
@@ -599,7 +600,10 @@ fn a_worktree_s_notes_uncommitted_work_and_unheld_commits_are_saved_first() {
 
 /// Git's version at `program`, such as (2, 48), or None when it doesn't run.
 fn git_version(program: &str) -> Option<(u32, u32)> {
-    let out = Command::new(program).arg("--version").output().ok()?;
+    let out = Command::new(program)
+        .arg("--version")
+        .output_locked()
+        .ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut numbers = text.split_whitespace().nth(2)?.split('.');
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
@@ -922,7 +926,7 @@ fn an_item_whose_tool_is_missing_is_refused_naming_it() {
     let out = trubbish
         .command(&["clean", &id, "--print"])
         .env("PATH", &nothing)
-        .output()
+        .output_locked()
         .unwrap();
     assert!(!out.status.success(), "it ran");
     let error = String::from_utf8_lossy(&out.stderr);
@@ -987,7 +991,7 @@ fn a_worktree_s_ignored_files_are_saved_but_not_its_build_output() {
     let listed = Command::new("tar")
         .arg("-tzf")
         .arg(saved.join("ignored.tar.gz"))
-        .output()
+        .output_locked()
         .unwrap();
     let listed = String::from_utf8_lossy(&listed.stdout);
     assert_eq!(listed.trim(), ".env", "{listed}");
@@ -999,7 +1003,7 @@ fn a_worktree_s_ignored_files_are_saved_but_not_its_build_output() {
             .arg(saved.join("ignored.tar.gz"))
             .arg("-C")
             .arg(&back)
-            .status()
+            .status_locked()
             .unwrap()
             .success()
     );
@@ -1368,7 +1372,7 @@ fn ignored_folders_named_like_pathspecs_are_saved_once() {
     let listed = Command::new("tar")
         .arg("-tzf")
         .arg(day.join("wt/ignored.tar.gz"))
-        .output()
+        .output_locked()
         .unwrap();
     let mut listed: Vec<String> = String::from_utf8_lossy(&listed.stdout)
         .lines()
@@ -1434,7 +1438,7 @@ fn a_worktree_s_ignored_venv_is_not_saved_but_its_env_is() {
     let listed = Command::new("tar")
         .arg("-tzf")
         .arg(day.join("wt/ignored.tar.gz"))
-        .output()
+        .output_locked()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), ".env");
     assert!(!wt.exists());

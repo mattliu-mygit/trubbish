@@ -143,6 +143,8 @@ mod tests {
     use std::ffi::OsStr;
     use std::fs;
 
+    use eevee_os::spawn::Spawn;
+
     use super::*;
 
     fn run(folder: &Path, args: &[&str]) {
@@ -151,7 +153,7 @@ mod tests {
             .arg(folder)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
-            .output()
+            .output_locked()
             .unwrap();
         assert!(status.status.success(), "git {args:?}: {status:?}");
     }

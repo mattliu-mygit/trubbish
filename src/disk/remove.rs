@@ -28,6 +28,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use eevee_os::spawn::Spawn;
 use serde::{Deserialize, Serialize};
 
 use super::{Disk, sandbox};
@@ -202,7 +203,7 @@ pub fn sandboxed(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .spawn_locked()
         .map_err(|error| format!("can't start the remover: {error}"))?;
     let mut err = child.stderr.take().expect("piped above");
     let reading_err = thread::spawn(move || {
@@ -1624,7 +1625,7 @@ mod tests {
             let out = Command::new(std::env::current_exe().unwrap())
                 .args([NAME, "--exact", "--nocapture"])
                 .env("TRUBBISH_TEST_FEW_FILES", "1")
-                .output()
+                .output_locked()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(

@@ -32,6 +32,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use eevee_os::spawn::Spawn;
 use prompting_time_plugin::confirm::{self, Mode, Outcome, Refusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -839,7 +840,7 @@ fn quit(bundle: &str) -> Result<std::process::Child> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
+        .spawn_locked()
         .map_err(|error| format!("can't run osascript: {error}"))
 }
 

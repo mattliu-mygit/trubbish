@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 
+use eevee_os::spawn::Spawn;
 use serde_json::{Value, json};
 
 use crate::common::*;
@@ -122,7 +123,7 @@ fn memory_prints_each_group_with_its_verdict_and_the_day_so_far() {
 fn left_behind_sleep() -> u32 {
     let out = std::process::Command::new("/bin/sh")
         .args(["-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
-        .output()
+        .output_locked()
         .unwrap();
     String::from_utf8(out.stdout)
         .unwrap()
@@ -177,7 +178,7 @@ fn memory_stop_stops_what_matt_confirmed_refuses_the_agent_and_skips_a_reused_pr
     let refused = trubbish
         .command(&["memory-stop", &ids[0], &ids[1], "--expect", fingerprint])
         .env("EEVEE_CHAT_AGENT", "0123456789abcdef0123456789abcdef")
-        .output()
+        .output_locked()
         .unwrap();
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("agent"));
@@ -274,7 +275,7 @@ impl Mcp {
             .env_remove("TRUBBISH_TEST_PROCESSES")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .spawn()
+            .spawn_locked()
             .unwrap();
         Mcp {
             input: child.stdin.take(),
@@ -446,7 +447,7 @@ fn the_agent_stops_a_leftover_holding_a_target_by_its_process_then_rechecks_and_
     let out = std::process::Command::new("/bin/sh")
         .args(["-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
         .current_dir(&work)
-        .output()
+        .output_locked()
         .unwrap();
     let leftover: u32 = String::from_utf8(out.stdout)
         .unwrap()

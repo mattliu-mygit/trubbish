@@ -179,6 +179,8 @@ mod mac {
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
 
+    use eevee_os::spawn::Spawn;
+
     use super::super::{Proc, Reading};
     use crate::disk::processes::mac::{path, pidinfo, pids, text};
     use crate::page_types::Pressure;
@@ -429,8 +431,10 @@ mod mac {
             .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
             .arg(bundle.join("Contents/Info.plist"))
             .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .output()
+            .spawn_locked()
+            .and_then(std::process::Child::wait_with_output)
             .ok()?;
         let id = String::from_utf8(output.stdout).ok()?.trim().to_owned();
         (output.status.success() && !id.is_empty()).then_some(id)

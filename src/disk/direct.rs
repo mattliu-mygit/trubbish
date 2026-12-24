@@ -672,6 +672,8 @@ mod tests {
     use std::collections::HashMap;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    use eevee_os::spawn::Spawn;
+
     use super::*;
 
     /// Every entry `Direct` gives under `root`, in the order it gives them.
@@ -804,7 +806,7 @@ mod tests {
                 .arg("-c")
                 .arg(&original)
                 .arg(root.join(copy))
-                .status()
+                .status_locked()
                 .unwrap();
             assert!(status.success(), "cp -c needs APFS");
         }

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use eevee_os::spawn::Spawn;
 use serde_json::{Value, json};
 
 use crate::fake_helper::FakeHelper;
@@ -190,7 +191,7 @@ impl Trubbish {
     }
 
     pub fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
+        self.command(args).output_locked().unwrap()
     }
 
     /// Runs `args` and returns stdout, failing the test unless it exits 0.
@@ -236,7 +237,7 @@ impl Trubbish {
             .envs(env.iter().copied())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
-            .spawn()
+            .spawn_locked()
             .unwrap();
         let pid = child.id();
         let running = Running { child };
