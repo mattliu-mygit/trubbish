@@ -266,6 +266,38 @@ fn an_item_gone_since_the_scan_is_left_out_and_the_rest_goes() {
     );
 }
 
+/// A newest scan file Trubbish can't parse is an error naming it, in the status and in every
+/// action that reads the newest scan, never a fall back to the scan before: a clean confirmed
+/// from the scan before refuses, and nothing goes.
+#[test]
+fn a_newest_scan_it_cant_parse_is_an_error_and_a_clean_refuses() {
+    let trubbish = Trubbish::new();
+    trubbish.disk(400 * GIB, json!(project(&trubbish, "a")));
+    let _running = scanned(&trubbish, false);
+    let a = trubbish.path("~/a/node_modules");
+    let (text, fingerprint) = print(&trubbish, &[&a]);
+    trubbish.prompting_time_confirms(&text, &fingerprint);
+    let bad = trubbish.state.join("scans/2999-01-01T00-00-00Z.json");
+    fs::write(&bad, r#"{"started_at":"2999-01-01T00:00:00Z"}"#).unwrap();
+    let named = format!("{} is not a scan", bad.display());
+
+    let error = trubbish.refused(&expect_args(&[&a], &fingerprint));
+    assert!(error.contains(&named), "{error}");
+    let error = trubbish.refused(&["clean", &a, "--print"]);
+    assert!(error.contains(&named), "{error}");
+    let error = trubbish.refused(&["view"]);
+    assert!(error.contains(&named), "{error}");
+    let status = trubbish.checked_status();
+    let blockers = status["blockers"].to_string();
+    assert!(blockers.contains("can't read its newest scan"), "{status}");
+    assert!(
+        blockers.contains("2999-01-01T00-00-00Z.json is not a scan"),
+        "{status}"
+    );
+    assert!(trubbish.home.join("a/node_modules/pkg/index.js").exists());
+    assert!(trubbish.json(&["clean-progress"])["cleaning"].is_null());
+}
+
 #[test]
 fn an_item_that_became_busy_is_skipped_and_reported() {
     became_busy(Trubbish::new());

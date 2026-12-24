@@ -563,16 +563,14 @@ fn alive(pid: u32) -> bool {
 
 /// The stop under way: one not finished whose process still runs.
 fn running(state: &Path) -> Option<MemoryStopping> {
-    read_stopping(state).filter(|stopping| {
-        stopping.finished_at.is_none() && stopping.pid != 0 && alive(stopping.pid)
-    })
+    read_stopping(state).filter(|stopping| stopping.finished_at.is_none() && alive(stopping.pid))
 }
 
 /// The stop for the page: under way, or ended within 10 minutes; one whose process ended without
 /// finishing shows as ended then.
 pub fn shown(state: &Path, now: i64) -> Option<MemoryStopping> {
     let mut stopping = read_stopping(state)?;
-    if stopping.finished_at.is_none() && !(stopping.pid != 0 && alive(stopping.pid)) {
+    if stopping.finished_at.is_none() && !alive(stopping.pid) {
         stopping.finished_at = Some(stopping.started_at.clone());
     }
     let finished = (stopping.finished_at.as_deref())

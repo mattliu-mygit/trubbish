@@ -838,19 +838,19 @@ pub fn read(path: &Path) -> Result<Scan> {
         .map_err(|error| format!("{} is not a scan: {error}", path.display()))
 }
 
-/// The newest scan this Trubbish can read, or None before the first. A file it can't read, such as
-/// a scan an older Trubbish wrote in another shape, is passed over for the one before it, so one
-/// unreadable file never hides every scan.
+/// The newest scan, or None before the first. A newest file it can't read or parse is an error
+/// naming it, never a fall back to the scan before.
 pub fn newest(state: &Path) -> Result<Option<Scan>> {
     Ok(newest_file(state)?.map(|(_, scan)| scan))
 }
 
 /// `newest`, with the file it's in.
 pub fn newest_file(state: &Path) -> Result<Option<(PathBuf, Scan)>> {
-    Ok(files(state)?
-        .into_iter()
-        .rev()
-        .find_map(|(_, path)| read(&path).ok().map(|scan| (path, scan))))
+    let Some((_, path)) = files(state)?.pop() else {
+        return Ok(None);
+    };
+    let scan = read(&path)?;
+    Ok(Some((path, scan)))
 }
 
 /// Takes the items a clean removed, by ID, out of `scan` without scanning again: each item, the
@@ -1279,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_scan_it_cant_read_leaves_the_one_before_as_the_newest() {
+    fn a_newest_scan_it_cant_parse_is_an_error_naming_it() {
         let state = tempfile::tempdir().unwrap();
         let disk = fake(json!([
             folder("/home"),
@@ -1296,8 +1296,13 @@ mod tests {
             r#"{"started_at":"2026-12-23T17:38:21Z"}"#,
         )
         .unwrap();
-        let newest = newest(state.path()).unwrap().expect("the readable scan");
-        assert_eq!(newest.started_at, readable.started_at);
+        let Err(error) = newest(state.path()) else {
+            panic!("a newest scan it can't parse read as a scan");
+        };
+        assert!(
+            error.contains("2026-12-23T17-38-21Z.json is not a scan"),
+            "{error}"
+        );
     }
 
     #[test]

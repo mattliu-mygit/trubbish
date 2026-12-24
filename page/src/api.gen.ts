@@ -278,8 +278,7 @@ bytes: number,
  */
 elapsed_seconds: number, 
 /**
- * When each step so far started, the first walking and the last `step`. The fields below
- * default, so the progress an older `trubbish run` writes still reads.
+ * When each step so far started, the first walking and the last `step`.
  */
 steps: Array<ScanStepStart>, 
 /**

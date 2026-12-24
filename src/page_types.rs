@@ -426,25 +426,19 @@ pub struct ScanProgress {
     /// How long the scan had run when this was written.
     #[ts(type = "number")]
     pub elapsed_seconds: u64,
-    /// When each step so far started, the first walking and the last `step`. The fields below
-    /// default, so the progress an older `trubbish run` writes still reads.
-    #[serde(default)]
+    /// When each step so far started, the first walking and the last `step`.
     pub steps: Vec<ScanStepStart>,
     /// The folder being read now, from the home folder, such as `~/repos/app/src`; None outside
     /// the walk.
-    #[serde(default)]
     pub current: Option<String>,
     /// Files counted per second over the last few seconds; 0 outside the walk.
-    #[serde(default)]
     #[ts(type = "number")]
     pub files_per_second: u64,
     /// The disk map so far: the folders in each root that the walk finished, each with the
     /// largest finished folders in it, and each folder it's still walking as a busy tile with
     /// what it has counted so far. At most about 150 tiles in all (`scan_progress::MAX_TILES`).
-    #[serde(default)]
     pub tiles: Vec<ScanTile>,
     /// What the scan has seen, oldest first: at most the last 50 (`scan_progress::MAX_LOG`).
-    #[serde(default)]
     pub log: Vec<ScanLogLine>,
 }
 
@@ -519,7 +513,6 @@ pub struct Cleaning {
     /// None while it runs.
     pub finished_at: Option<String>,
     /// `clean-stop` asked it to stop: it ends once the item it's on is done, and the rest stay.
-    #[serde(default)]
     pub stopping: bool,
     /// The volume's free bytes before the clean and after it (`statfs`): what it freed is the
     /// difference, which a Trash move frees only once the Trash is emptied.
@@ -534,7 +527,6 @@ pub struct Cleaning {
     pub items: Vec<CleaningItem>,
     /// The chat's agent cleaned these with its `clean` tool, which takes only Can be deleted build
     /// output and caches, rather than Matt confirming them.
-    #[serde(default)]
     pub by_agent: bool,
 }
 
@@ -548,7 +540,6 @@ pub struct CleaningItem {
     /// It goes to the Trash rather than being deleted.
     pub to_trash: bool,
     /// It goes to Prompting Time's holding folder, which deletes it 7 days later.
-    #[serde(default)]
     pub to_hold: bool,
     pub state: CleaningState,
     /// What the remover does now, such as `Saving the uncommitted work`.
@@ -580,7 +571,6 @@ pub struct Held {
     pub held_id: String,
     /// Where it was, and goes back to; with U+FFFD for bytes that aren't UTF-8 when `lossy`.
     pub path: String,
-    #[serde(default)]
     pub lossy: bool,
     #[ts(type = "number")]
     pub bytes: u64,
@@ -775,7 +765,6 @@ pub struct MemoryStopping {
     pub pressure_after: Option<Pressure>,
     /// The process doing the stop, so a stop whose process ended shows as ended.
     #[ts(skip)]
-    #[serde(default)]
     pub pid: u32,
 }
 

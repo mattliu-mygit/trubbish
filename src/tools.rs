@@ -558,9 +558,7 @@ fn history(input: &Value) -> std::result::Result<Value, String> {
     })?;
     let mut sizes = Vec::new();
     for (_, path) in scan::files(&state)? {
-        let Ok(scan) = scan::read(&path) else {
-            continue;
-        };
+        let scan = scan::read(&path)?;
         let frees = (scan.items.iter())
             .find(|item| item.id == wanted)
             .map(|item| status::gib(item.private));
