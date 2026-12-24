@@ -1,7 +1,7 @@
 import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { formatElapsed } from "solid-ditto";
 import { Treemap } from "solid-ditto/viz";
-import type { ScanProgress, ScanStep, ScanTile } from "./api.gen";
+import type { ScanLogLine, ScanProgress, ScanStep, ScanTile } from "./api.gen";
 import { count, size } from "./format";
 import type { PageStore } from "./store";
 import { distinctLabels, type PathTile, pathsByName, showPath } from "./tileNames";
@@ -84,10 +84,12 @@ export function Scanning(props: { store: PageStore; progress: ScanProgress; open
       </section>
       <p class="t-quiet t-scan-counts">{scanCounts(props.progress, elapsed())}</p>
       <ol class="t-scan-log" aria-label="What the scan has seen">
-        <For each={log()}>
+        {/* Keyed by the line's time and words: each read of the progress makes new lines, and the
+            log keeps only the last 50, so a line's place shifts as old ones drop. */}
+        <For each={log()} keyed={(line: ScanLogLine) => `${line.at} ${line.text}`}>
           {(line) => (
             <li>
-              <time datetime={line.at}>{timeOfDay(line.at)}</time> {line.text}
+              <time datetime={line().at}>{timeOfDay(line().at)}</time> {line().text}
             </li>
           )}
         </For>

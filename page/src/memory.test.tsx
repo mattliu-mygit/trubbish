@@ -142,6 +142,34 @@ describe("the Memory tab", () => {
     expect(memoryTiles([vite, cargo], stopping("stopped"), []).map((tile) => tile.id)).toEqual([cargo.id]);
   });
 
+  it("keeps the pressure band's runs and a stop's lines as memory is read again", async () => {
+    kept.set(TAB_KEY, "memory");
+    const stopping: MemoryStopping = {
+      started_at: "2026-12-23T09:58:00Z",
+      finished_at: "2026-12-23T09:58:05Z",
+      by_agent: false,
+      problem: null,
+      items: [
+        { id: vite.id, name: "vite", footprint: vite.footprint, how: "stop", state: "stopped", says: null },
+        { id: cargo.id, name: "cargo test", footprint: cargo.footprint, how: "stop", state: "skipped", says: "it changed" },
+      ],
+    };
+    const { fake, actions } = trubbish(memoryOf({ stopping }));
+    const { container } = renderWithFakeHost({ actions });
+    const lines = () => within(within(container).getByRole("list", { name: "Stopped" })).getAllByRole("listitem");
+    await within(container).findByRole("list", { name: "Stopped" });
+    const runs = [...container.querySelectorAll(".t-pressure-run")];
+    const before = lines();
+    expect(runs).toHaveLength(2);
+    expect(before).toHaveLength(2);
+    fake.memory = memoryOf({ stopping, used: 43e9 });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await within(container).findByText(/40 of 48 GiB used/);
+    expect([...container.querySelectorAll(".t-pressure-run")]).toEqual(runs);
+    expect(lines()[0]).toBe(before[0]);
+    expect(lines()[1]).toBe(before[1]);
+  });
+
   it("Stop sends the groups checked in All groups to memory-stop, for Prompting Time to confirm", async () => {
     kept.set(TAB_KEY, "memory");
     const { fake, actions } = trubbish(memoryOf());

@@ -217,6 +217,9 @@ export function createPageStore(link: HostLink) {
   let heldShown = 0;
   let progressStarted = 0;
   let progressShown = 0;
+  /** Each item's `item-tree` reads, by the item's ID, as `started` and `shown` count `view`'s. */
+  const treeStarted: Record<string, number> = {};
+  const treeShown: Record<string, number> = {};
   /** The agent's last view change the page has seen, so each one switches the list once; the one
    * the first read finds is from before the page opened. */
   let agentViewSeen: string | null | undefined = undefined;
@@ -260,6 +263,10 @@ export function createPageStore(link: HostLink) {
       ({ progress }) => {
         if (number < progressShown) return;
         progressShown = number;
+        // No progress while the view still says a scan runs, as when the read falls between
+        // Trubbish's writes, keeps the last: dropping it would close the scan's Details. The view
+        // saying the scan ended drops it (`read`).
+        if (progress === null && state.view?.scanning_since) return;
         setState((s) => {
           s.scanProgress = progress;
           s.scanProgressAt = Date.now();
@@ -428,6 +435,7 @@ export function createPageStore(link: HostLink) {
         setState((s) => {
           s.view = view;
           s.loadError = null;
+          if (view.scanning_since === null) s.scanProgress = null;
           // The agent's filter_view switches the list once, when it changes after the page opened.
           if (agentView && agentViewSeen !== undefined && agentView.at !== agentViewSeen) s.itemView = agentView.view;
         });
@@ -463,8 +471,11 @@ export function createPageStore(link: HostLink) {
   /** Reads the folders in the item `id`, which its row shows open; a folder selected in it that
    * it no longer offers leaves the selection. */
   function readTree(id: string) {
+    const number = (treeStarted[id] = (treeStarted[id] ?? 0) + 1);
     (host.call("item-tree", [id]) as Promise<ItemTreeResponse>).then(
       (tree) => {
+        if (number < (treeShown[id] ?? 0)) return;
+        treeShown[id] = number;
         setState((s) => {
           s.trees[id] = tree;
         });

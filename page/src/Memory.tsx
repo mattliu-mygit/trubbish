@@ -55,10 +55,13 @@ export function idleWords(seconds: number): string {
 /** A time in seconds since 1970 as a short local time, such as "9:57 AM". */
 const clock = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString(undefined, { timeStyle: "short" });
 
+/** A stretch of samples at one pressure: its level and its first and last sample's time. */
+export type PressureRun = { pressure: MemoryPressure; from: number; to: number };
+
 /** The runs of samples under pressure, each its level and its first and last sample's time, oldest
  * first: such as warning 9:23 to 9:35, then critical 9:57 to 9:58. */
-export function pressureRuns(history: MemoryHistoryLine[]): { pressure: MemoryPressure; from: number; to: number }[] {
-  const runs: { pressure: MemoryPressure; from: number; to: number }[] = [];
+export function pressureRuns(history: MemoryHistoryLine[]): PressureRun[] {
+  const runs: PressureRun[] = [];
   let previous: MemoryPressure = "normal";
   for (const line of history) {
     if (line.pressure !== "normal") {
@@ -114,13 +117,15 @@ function PressureBand(props: { history: MemoryHistoryLine[] }) {
     <div class="t-pressure-band" aria-hidden="true">
       <span class="t-quiet">pressure</span>
       <div class="t-pressure-track">
-        <For each={pressureRuns(props.history)}>
+        {/* Keyed by where each run starts: each read of memory makes new runs, and a run goes on
+            growing at its end. */}
+        <For each={pressureRuns(props.history)} keyed={(run: PressureRun) => `${run.pressure} ${run.from}`}>
           {(run) => (
             <span
               class="t-pressure-run"
-              data-pressure={run.pressure}
-              title={`${run.pressure} ${clock(run.from)}–${clock(run.to)}`}
-              style={{ "inset-inline-start": `${(100 * (run.from - first())) / span()}%`, "inline-size": `max(3px, ${(100 * (run.to - run.from)) / span()}%)` }}
+              data-pressure={run().pressure}
+              title={`${run().pressure} ${clock(run().from)}–${clock(run().to)}`}
+              style={{ "inset-inline-start": `${(100 * (run().from - first())) / span()}%`, "inline-size": `max(3px, ${(100 * (run().to - run().from)) / span()}%)` }}
             />
           )}
         </For>
@@ -221,17 +226,18 @@ function StopRow(props: { stopping: MemoryStopping }) {
         <p class="t-quiet">{[props.stopping.by_agent ? "Last stopped by the agent" : "Last stopped", freed() > 0 && `freed ${size(freed())}`, props.stopping.problem].filter(Boolean).join(" · ")}</p>
       </Show>
       <ul class="t-done" aria-label="Stopped">
-        <For each={stopped()}>
+        {/* Keyed by the group: each read of memory makes new items. */}
+        <For each={stopped()} keyed={(item: MemoryStoppingGroup) => item.id}>
           {(item) => (
-            <li data-went="" title={item.name}>
-              <span aria-hidden="true">✓</span> {middleTruncate(item.name, 50)} <span class="t-quiet">{size(item.footprint)}</span>
+            <li data-went="" title={item().name}>
+              <span aria-hidden="true">✓</span> {middleTruncate(item().name, 50)} <span class="t-quiet">{size(item().footprint)}</span>
             </li>
           )}
         </For>
-        <For each={problems()}>
+        <For each={problems()} keyed={(item: MemoryStoppingGroup) => item.id}>
           {(item) => (
-            <li title={item.says ?? undefined}>
-              <span aria-hidden="true">–</span> {middleTruncate(item.name, 50)} <span class="t-quiet">{`${item.state}: ${item.says ?? "no reason given"}`}</span>
+            <li title={item().says ?? undefined}>
+              <span aria-hidden="true">–</span> {middleTruncate(item().name, 50)} <span class="t-quiet">{`${item().state}: ${item().says ?? "no reason given"}`}</span>
             </li>
           )}
         </For>

@@ -88,10 +88,13 @@ export function shortReason(says: string): string {
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }
 
+/** An item that failed or was skipped, with its reason in a few words and the whole of it. */
+type Problem = { id: string; name: string; words: string; whole: string | null };
+
 /** What became of the items: the counts first, such as "15 deleted · 4 failed · 1 not cleaned,
  * still selected", then each item that failed or was skipped, with its reason in a few words and
  * the whole of it, such as a command's stderr, when there is more. */
-export function outcome(cleaning: Cleaning): { counts: string; problems: { id: string; name: string; words: string; whole: string | null }[] } {
+export function outcome(cleaning: Cleaning): { counts: string; problems: Problem[] } {
   const count = (state: CleaningItem["state"]) => cleaning.items.filter((item) => item.state === state).length;
   const counts = (
     [
@@ -204,10 +207,10 @@ export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?
             <details class="t-clean-removed">
               <summary>What went</summary>
               <ul aria-label="What went">
-                <For each={removedItems(props.cleaning)}>
+                <For each={removedItems(props.cleaning)} keyed={(item: CleaningItem) => item.id}>
                   {(item) => (
-                    <li title={item.name}>
-                      {shown(item.name)} — {item.state === "trashed" ? "moved to the Trash" : item.state === "held" ? "held" : inDocker(item) ? "removed from Docker" : "deleted"}, {size(item.private)}
+                    <li title={item().name}>
+                      {shown(item().name)} — {item().state === "trashed" ? "moved to the Trash" : item().state === "held" ? "held" : inDocker(item()) ? "removed from Docker" : "deleted"}, {size(item().private)}
                     </li>
                   )}
                 </For>
@@ -217,11 +220,13 @@ export function CleaningRow(props: { store: PageStore; cleaning: Cleaning; home?
           <Show when={outcome(props.cleaning).problems.length > 0}>
             <p class="t-clean-kept">Kept and why</p>
             <ul class="t-clean-problems" aria-label="Kept and why">
-              <For each={outcome(props.cleaning).problems}>
+              {/* Keyed by the item: each read of the clean's progress makes new problems, and a
+                  remounted line would close the Details Matt opened. */}
+              <For each={outcome(props.cleaning).problems} keyed={(problem: Problem) => problem.id}>
                 {(problem) => (
-                  <li title={problem.name}>
-                    {shown(problem.name)} — {problem.words}
-                    <Show when={problem.whole}>
+                  <li title={problem().name}>
+                    {shown(problem().name)} — {problem().words}
+                    <Show when={problem().whole}>
                       {(whole) => (
                         <details>
                           <summary>Details</summary>

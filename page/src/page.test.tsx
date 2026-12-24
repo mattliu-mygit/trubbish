@@ -16,9 +16,10 @@ import { freesTogether } from "./Items";
 import appCss from "./app.css?raw";
 
 /** A fake Trubbish whose `view` answers `views.current`, `clean-progress` `cleaning`, and `held`
- * `held`, counting its calls and keeping the arguments of each keep, unkeep, clean, and put-back. */
+ * `held`, and `item-tree` `treeRead` when set, else `trees`, counting its calls and keeping the
+ * arguments of each keep, unkeep, clean, and put-back. */
 function trubbish(view: ViewResponse) {
-  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, model: null, effort: null, context_budget: null, next: { ai: "devin", model: "claude-opus-5-5-medium-fast" }, level: "auto", chat: null } as ChatResponse, sent: [] as string[][], chosen: [] as string[][], listed: [] as string[][], sendRefuses: null as string | null, held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null, trees: {} as Record<string, ItemTreeResponse>, chats: [] as ChatSummary[], chatLists: [] as string[][], opened: [] as string[][], opens: {} as Record<string, ChatResponse>, levels: [] as string[][], saved: [] as string[][] };
+  const fake = { current: view, views: 0, scans: 0, kept: [] as string[][], unkept: [] as string[][], cleaned: [] as string[][], stops: 0, dismissed: 0, cleaning: null as Cleaning | null, chat: { format: 1, chat_id: null, ai: null, model: null, effort: null, context_budget: null, next: { ai: "devin", model: "claude-opus-5-5-medium-fast" }, level: "auto", chat: null } as ChatResponse, sent: [] as string[][], chosen: [] as string[][], listed: [] as string[][], sendRefuses: null as string | null, held: { available: false, entries: [] as Held[] }, putBack: [] as string[][], putBackRefuses: null as string | null, progress: null as ScanProgress | null, trees: {} as Record<string, ItemTreeResponse>, treeRead: null as (() => unknown) | null, chats: [] as ChatSummary[], chatLists: [] as string[][], opened: [] as string[][], opens: {} as Record<string, ChatResponse>, levels: [] as string[][], saved: [] as string[][] };
   const actions = {
     view: () => (fake.views++, fake.current),
     "chat-read": () => fake.chat,
@@ -62,7 +63,7 @@ function trubbish(view: ViewResponse) {
         ],
       }
     ),
-    "item-tree": (args: string[]) => fake.trees[args[0]] ?? { format: 1, id: args[0], whole_only: null, tree: null },
+    "item-tree": (args: string[]) => fake.treeRead?.() ?? fake.trees[args[0]] ?? { format: 1, id: args[0], whole_only: null, tree: null },
     "clean-progress": () => ({ cleaning: fake.cleaning }),
     "scan-progress": () => ({ format: 1, progress: fake.progress }),
     clean: (args: string[]) => (fake.cleaned.push(args), "Trubbish is cleaning."),
@@ -240,6 +241,32 @@ describe("the summary", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     expect(within(container).getByRole("tab", { name: /Memory/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps the scan's log lines, and its Details open, while its progress comes and goes", async () => {
+    const line = (second: number) => ({ at: `2026-12-23T10:00:${String(second).padStart(2, "0")}Z`, text: `~/f${second}: Not readable` });
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items }), { scanning_since: "2026-12-23T10:00:00Z", history: [] }));
+    fake.progress = progressOf({ files: 1000, log: [line(1), line(2)] });
+    const { host, container } = renderWithFakeHost({ actions });
+    const now = await within(container).findByRole("region", { name: "Now" });
+    const details = (await within(now).findByRole("group", { name: "Scan in progress" })) as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    const log = () => within(within(now).getByRole("list", { name: "What the scan has seen" })).getAllByRole("listitem");
+    const second = log()[0];
+    expect(second.textContent).toContain("~/f2");
+    // A read between Trubbish's writes finds no progress while the view still says the scan runs.
+    fake.progress = null;
+    host.send({ type: "changed", files: ["scan-progress.json"] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The log keeps its last lines: the oldest drops as a new one comes.
+    fake.progress = progressOf({ files: 2000, log: [line(2), line(3)] });
+    host.send({ type: "changed", files: ["scan-progress.json"] });
+    await within(now).findByText(/^2,000 files/);
+    expect(within(now).getByRole("group", { name: "Scan in progress" })).toBe(details);
+    expect(details.open).toBe(true);
+    expect(log().map((one) => one.textContent)).toEqual([expect.stringContaining("~/f3"), expect.stringContaining("~/f2")]);
+    expect(log()[1]).toBe(second);
   });
 
   it("shows a clean's progress, with Stop, under the map while it runs, in place of what can be deleted", async () => {
@@ -649,6 +676,31 @@ describe("the items", () => {
     expect(details.textContent).toContain("sccache: error: Operation not permitted");
   });
 
+  it("keeps a skip's Details open, and what went, as the clean's progress is read again", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    fake.cleaning = cleaningOf(
+      [
+        cleaningItem("/home/me/.cache/uv", 20 * GIB, { state: "deleted" }),
+        cleaningItem("/home/me/repos/tool/target", 2 * GIB, { state: "failed", says: "/usr/local/bin/cargo failed (exit status: 101): error\n--- stderr\nsccache: error" }),
+      ],
+      { finished_at: "2026-12-23T10:05:00Z", free_before: 358 * GIB, free_after: 378 * GIB },
+    );
+    const { host, container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("list", { name: "Kept and why" });
+    const summary = container.querySelector<HTMLElement>(".t-clean-summary")!;
+    const details = within(summary).getByRole("list", { name: "Kept and why" }).querySelector("details")!;
+    details.open = true;
+    const went = within(within(summary).getByRole("list", { name: "What went" })).getByRole("listitem");
+    for (let read = 1; read <= 3; read++) {
+      fake.cleaning = { ...fake.cleaning!, free_after: (378 + read) * GIB };
+      host.send({ type: "changed", files: ["clean/progress.json"] });
+      await within(container).findByText(new RegExp(`Free space 358 GiB → ${378 + read} GiB`));
+    }
+    expect(within(summary).getByRole("list", { name: "Kept and why" }).querySelector("details")).toBe(details);
+    expect(details.open).toBe(true);
+    expect(within(within(summary).getByRole("list", { name: "What went" })).getByRole("listitem")).toBe(went);
+  });
+
   it("opens a row to its checks, and Keep sends the reason", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
@@ -892,6 +944,25 @@ describe("an item's folders", () => {
     host.send({ type: "changed", files: ["scans/2026-12-23T10-00-00Z.json"] });
     await waitFor(() => expect(within(region(container)).queryByText(/selected · frees/)).toBeNull());
     expect(within(region(container)).queryByRole("checkbox", { name: `Clean old files in ${target}` })).toBeNull();
+  });
+
+  it("keeps an item's newest folders when an older read of them answers last", async () => {
+    const { fake, host, folders } = await opened();
+    const busy = structuredClone(tree);
+    busy.tree!.children[1].verdict = { is: "in_use", reasons: ["lldb (process 41) holds deps/libapp.rlib"] };
+    // The first read from here answers only once let go, with release still offered; the second at
+    // once, with release in use.
+    let letGo: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => (letGo = resolve));
+    let reads = 0;
+    fake.treeRead = () => (++reads === 1 ? slow.then(() => tree) : busy);
+    host.send({ type: "changed", files: ["keep.json"] });
+    await waitFor(() => expect(reads).toBe(1));
+    host.send({ type: "changed", files: ["keep.json"] });
+    await waitFor(() => expect(within(folders).queryByRole("checkbox")).toBeNull());
+    letGo();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(within(folders).queryByRole("checkbox")).toBeNull();
   });
 
   it("drops a checked folder once its item's folders, read again, no longer offer it", async () => {
