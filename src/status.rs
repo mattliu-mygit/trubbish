@@ -225,6 +225,7 @@ mod tests {
                 footprint,
                 cpu_percent: 0.0,
                 idle_seconds: 0,
+                busy_seconds: 0,
                 processes: Vec::new(),
                 verdict: MemoryVerdict {
                     is: StopVerdict::CheckFirst,

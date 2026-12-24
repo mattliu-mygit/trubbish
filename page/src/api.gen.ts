@@ -535,6 +535,12 @@ cpu_percent: number,
  */
 idle_seconds: number, 
 /**
+ * How long it has used at least 80% of a core in every sample, seconds, as the running
+ * sampler saw it: 0 when it isn't busy, and from 0 again after a gap such as sleep or a
+ * restart of `trubbish run`.
+ */
+busy_seconds: number, 
+/**
  * Its largest processes, at most 20.
  */
 processes: Array<MemoryProcess>, verdict: MemoryVerdict, how: StopHow, };

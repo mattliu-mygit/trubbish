@@ -857,6 +857,7 @@ mod tests {
                 footprint: 6_500_000_000,
                 cpu_percent: 180.0,
                 idle_seconds: 0,
+                busy_seconds: 0,
                 processes: Vec::new(),
                 verdict: MemoryVerdict {
                     is,

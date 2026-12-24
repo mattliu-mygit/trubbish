@@ -12,6 +12,11 @@
 //! is carried from before. The agent's `memory_stop` takes a group only once two samples in a row
 //! not after such a gap rate it Can be stopped (`may_stop`); `trubbish run` carries it out here,
 //! from these verdicts (`stop::for_agent`).
+//!
+//! It also reads the Mac's CPU tick counters, whose share used since the sample before is the
+//! Mac's CPU, and keeps, in memory only, since when each group has used at least 80% of a core in
+//! every sample (`busy_seconds`): one sample below, a baseline, or a new group ID starts it over,
+//! so a sleep or a restart of `trubbish run` never counts as busy time.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -23,7 +28,7 @@ use jiff::Timestamp;
 
 use super::groups::{self, Group};
 use super::machine::Machine;
-use super::verdict::{self, BUSY_PERCENT, Facts};
+use super::verdict::{self, BUSY_PERCENT, FULL_CORE_PERCENT, Facts};
 use super::{CpuTicks, Current, Origin, Proc, Reading, Tracked, ring, stop};
 use crate::page_types::{
     MemoryGroup, MemoryKind, MemoryProcess, MemoryVerdict, Pressure, StopVerdict,
@@ -69,6 +74,9 @@ pub struct Sampler {
     members: HashMap<u32, String>,
     /// The Mac's CPU tick counters at the sample before.
     ticks: Option<CpuTicks>,
+    /// Since when each group has used at least `FULL_CORE_PERCENT` in every sample, seconds;
+    /// kept only in memory, and emptied by a baseline.
+    full_core_since: HashMap<String, i64>,
 }
 
 impl Sampler {
@@ -87,6 +95,7 @@ impl Sampler {
             stoppable: HashMap::new(),
             members: HashMap::new(),
             ticks: None,
+            full_core_since: HashMap::new(),
         }
     }
 
@@ -139,6 +148,8 @@ impl Sampler {
                 }
             }
             self.stoppable.clear();
+            // Nothing was seen across the gap, so no group has been busy through it.
+            self.full_core_since.clear();
         }
         let cpu_percent: Vec<f64> = procs
             .iter()
@@ -187,6 +198,7 @@ impl Sampler {
             .collect();
         self.busy.retain(|id, _| live.contains(id.as_str()));
         (self.abandoned_since).retain(|id, _| live.contains(id.as_str()));
+        (self.full_core_since).retain(|id, _| live.contains(id.as_str()));
         if !baseline {
             for tracked in &tracked {
                 let id = &tracked.group.id;
@@ -307,6 +319,13 @@ impl Sampler {
         } else {
             (now - *last_busy).max(0)
         };
+        // A baseline's CPU is 0, so it ends busy time too.
+        let busy_seconds = if cpu >= FULL_CORE_PERCENT {
+            now - *self.full_core_since.entry(id.clone()).or_insert(now)
+        } else {
+            self.full_core_since.remove(&id);
+            0
+        };
         let bundle_id = group.bundle.as_ref().and_then(|bundle| bundle_id(bundle));
         let origin =
             root.and_then(|root| self.origins.get(&format!("{}:{}", root.pid, root.start)));
@@ -365,6 +384,7 @@ impl Sampler {
                 footprint,
                 cpu_percent: round(cpu),
                 idle_seconds,
+                busy_seconds,
                 processes,
                 verdict,
                 how: verdict::how(group.kind, bundle_id.as_deref()),
@@ -854,6 +874,116 @@ mod tests {
         assert_eq!(none.cpu_percent, 0.0);
         let next = sampler.step(&ticks(9600, 110_000), (START + 7230) * 1000, |_| None);
         assert!(!next.cpu_known, "no counters before it to compare with");
+    }
+
+    /// `procs` sampled every 10 s from `from` to `to` seconds after `START`, each using
+    /// `percent` of a core since the sample before; returns the last.
+    fn at_cpu(
+        sampler: &mut Sampler,
+        procs: &mut [Proc],
+        percent: u64,
+        from: i64,
+        to: i64,
+    ) -> Current {
+        let mut last = None;
+        for at in (from..=to).step_by(10) {
+            for proc in procs.iter_mut() {
+                proc.cpu_ns += percent * 100_000_000;
+            }
+            last = Some(sampler.step(&reading(procs.to_vec()), (START + at) * 1000, |_| None));
+        }
+        last.expect("at least one sample")
+    }
+
+    fn watcher() -> Proc {
+        proc(
+            42,
+            1,
+            &["/opt/homebrew/bin/node", "watch.js"],
+            "/home/me/repos/app-old",
+        )
+    }
+
+    #[test]
+    fn a_group_at_a_full_core_counts_busy_time() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        let mut procs = [watcher()];
+        let first = at_cpu(&mut sampler, &mut procs, 100, 0, 0);
+        assert_eq!(first.groups[0].group.busy_seconds, 0);
+        let later = at_cpu(&mut sampler, &mut procs, 100, 10, 16 * 60);
+        let busy = &later.groups[0].group;
+        assert_eq!(busy.cpu_percent, 100.0);
+        assert!(busy.busy_seconds >= 900, "{busy:?}");
+        assert_eq!(busy.busy_seconds, 16 * 60 - 10);
+        // 80% of a core is busy too.
+        let still = at_cpu(&mut sampler, &mut procs, 80, 16 * 60 + 10, 16 * 60 + 10);
+        assert_eq!(still.groups[0].group.busy_seconds, 16 * 60);
+    }
+
+    #[test]
+    fn one_sample_below_ends_busy_time() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        let mut procs = [watcher()];
+        let busy = at_cpu(&mut sampler, &mut procs, 100, 0, 16 * 60);
+        assert!(busy.groups[0].group.busy_seconds >= 900);
+        let calm = at_cpu(&mut sampler, &mut procs, 50, 16 * 60 + 10, 16 * 60 + 10);
+        assert_eq!(calm.groups[0].group.busy_seconds, 0);
+        // Busy again starts from 0.
+        let again = at_cpu(&mut sampler, &mut procs, 100, 16 * 60 + 20, 16 * 60 + 30);
+        assert_eq!(again.groups[0].group.busy_seconds, 10);
+    }
+
+    #[test]
+    fn busy_time_restarts_after_a_gap() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        let mut procs = [watcher()];
+        let before = at_cpu(&mut sampler, &mut procs, 100, 0, 10 * 60);
+        assert_eq!(before.groups[0].group.busy_seconds, 10 * 60 - 10);
+        // The Mac sleeps 2 hours and wakes with it still at a full core: the sleep doesn't count.
+        let woke = at_cpu(
+            &mut sampler,
+            &mut procs,
+            100,
+            10 * 60 + 7200,
+            10 * 60 + 7200,
+        );
+        assert_eq!(woke.groups[0].group.busy_seconds, 0);
+        let next = at_cpu(
+            &mut sampler,
+            &mut procs,
+            100,
+            10 * 60 + 7210,
+            10 * 60 + 7210,
+        );
+        assert_eq!(next.groups[0].group.busy_seconds, 0);
+        let after = at_cpu(
+            &mut sampler,
+            &mut procs,
+            100,
+            10 * 60 + 7220,
+            10 * 60 + 7220,
+        );
+        assert_eq!(after.groups[0].group.busy_seconds, 10);
+    }
+
+    #[test]
+    fn a_new_group_id_starts_over() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        let mut procs = [watcher()];
+        let busy = at_cpu(&mut sampler, &mut procs, 100, 0, 16 * 60);
+        assert_eq!(busy.groups[0].group.id, "build:42:420");
+        assert!(busy.groups[0].group.busy_seconds >= 900);
+        // It exits and another process takes over the same work, a new group.
+        let mut procs = [proc(
+            43,
+            1,
+            &["/opt/homebrew/bin/node", "watch.js"],
+            "/home/me/repos/app-old",
+        )];
+        let taken = at_cpu(&mut sampler, &mut procs, 100, 16 * 60 + 10, 16 * 60 + 20);
+        assert_eq!(taken.groups[0].group.id, "build:43:430");
+        assert_eq!(taken.groups[0].group.busy_seconds, 0);
+        assert!(!sampler.full_core_since.contains_key("build:42:420"));
     }
 
     #[test]

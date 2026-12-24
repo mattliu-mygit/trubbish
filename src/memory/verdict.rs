@@ -37,6 +37,8 @@ fn left_idle() -> i64 {
 pub const SERVER_IDLE: i64 = 60 * 60;
 /// Under this much CPU, 100 a core, a group is idle.
 pub const BUSY_PERCENT: f64 = 1.0;
+/// At least this much CPU, 100 a core, in every sample makes a group busy (`MemoryGroup::busy_seconds`).
+pub const FULL_CORE_PERCENT: f64 = 80.0;
 /// Under this much CPU, a group whose folder was deleted and whose starter exited is a leftover
 /// once seen that way `LEFT_IDLE`: a loop such as `while sleep 1` uses a little, a real build more.
 pub const ABANDONED_BUSY_PERCENT: f64 = 10.0;

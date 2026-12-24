@@ -687,6 +687,12 @@ pub struct MemoryGroup {
     /// How long it has used under 1% CPU; 0 while it uses more.
     #[ts(type = "number")]
     pub idle_seconds: i64,
+    /// How long it has used at least 80% of a core in every sample, seconds, as the running
+    /// sampler saw it: 0 when it isn't busy, and from 0 again after a gap such as sleep or a
+    /// restart of `trubbish run`.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub busy_seconds: i64,
     /// Its largest processes, at most 20.
     pub processes: Vec<MemoryProcess>,
     pub verdict: MemoryVerdict,
