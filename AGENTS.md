@@ -164,5 +164,8 @@ Every product moves to the same eevee commit and Ditto version in one pass.
   again just before (the same first process ID and start time, the same verdict) and, judged
   from the processes then, never signal a group that is Never: the system's, other users',
   Prompting Time and what it started, Trubbish and the chat's own agent. The agent's shell is refused `kill`, `pkill`, `killall`, and `osascript`
-  (`chat.rs`'s `deletes::STOPS`). Keep every new path that could signal a process behind one of
+  (`chat.rs`'s `deletes::STOPS`). Apart from them, only the runner for the programs Trubbish
+  runs itself, such as `git` and `docker` (`disk/command.rs`, eevee-os's `process::run_with`),
+  signals, and only such a program's tree: its process group once it exits, and the groups it
+  started too when it runs past its limit. Keep every new path that could signal a process behind one of
   these two, and never widen what the agent may stop without Matt's decision.
