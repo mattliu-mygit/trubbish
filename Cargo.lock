@@ -763,7 +763,7 @@ dependencies = [
 [[package]]
 name = "prompting-time-plugin"
 version = "0.1.0"
-source = "git+https://github.com/mattliu-mygit/prompting-time?rev=4eddc6e906253eb1f6f182d0b6e4786aa2dc7642#4eddc6e906253eb1f6f182d0b6e4786aa2dc7642"
+source = "git+https://github.com/mattliu-mygit/prompting-time?rev=c8d42f8391e4cf30bccdf1f5e71063ed021c3409#c8d42f8391e4cf30bccdf1f5e71063ed021c3409"
 dependencies = [
  "eevee-os",
  "jsonschema",
