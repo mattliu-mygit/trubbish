@@ -20,12 +20,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
+use eevee_os::signals;
 use jiff::Timestamp;
 use prompting_time_plugin::{RUN_LOCK, progress, run_lock};
 
 use crate::{
     Result, agent_clean, chat, clean, disk, history, keep, memory, scan, scan_progress, settings,
-    signals, state,
+    state,
 };
 
 /// How often the loop looks at the stop flag, `scan-now`, and the running scan.

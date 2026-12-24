@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use eevee_os::signals;
 use jiff::Timestamp;
 
 use super::groups::{self, Group};
@@ -27,7 +28,6 @@ use super::{Current, Origin, Proc, Reading, Tracked, ring, stop};
 use crate::page_types::{
     MemoryGroup, MemoryKind, MemoryProcess, MemoryVerdict, Pressure, StopVerdict,
 };
-use crate::signals;
 
 /// How often the sampler reads the machine.
 pub const EVERY: Duration = Duration::from_secs(10);

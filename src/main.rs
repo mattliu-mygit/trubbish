@@ -17,7 +17,6 @@ mod run;
 mod scan;
 mod scan_progress;
 mod settings;
-mod signals;
 mod state;
 mod status;
 mod tools;

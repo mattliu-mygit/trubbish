@@ -54,11 +54,12 @@ use eevee_chat::format::ChatList;
 use eevee_chat::store::{FileStore, Reply, Steer, Store};
 use eevee_chat::tools::ToolServer;
 use eevee_chat::{ChatId, Host, Keep, Opening, Plan, Product, actions, deny, host};
+use eevee_os::signals;
 use jiff::Timestamp;
 use prompting_time_plugin::confirm::{self, Mode, Outcome, Refusal};
 
 use crate::page_types::ChatResponse;
-use crate::{Result, settings, signals, state, tools};
+use crate::{Result, settings, state, tools};
 
 /// What each chat is for, which Prompting Time's confirmation of each answer to its agent names.
 const CONTEXT: &str = "Trubbish's chat about the disk";
@@ -310,7 +311,7 @@ pub fn serve(state: PathBuf, home: PathBuf) {
         home,
         store: store.clone(),
     };
-    if let Err(error) = host::run(&store, &trubbish, &Host::default(), signals::flag()) {
+    if let Err(error) = host::run(&store, &trubbish, &Host::default(), signals::catch()) {
         eprintln!("{} the chat stopped: {error}", Timestamp::now());
     }
 }
