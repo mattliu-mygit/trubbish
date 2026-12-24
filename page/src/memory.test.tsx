@@ -157,6 +157,25 @@ describe("the Memory tab", () => {
     expect(stopLabel([vite, cargo])).toBe("Stop 2 groups");
   });
 
+  it("while a confirmed stop runs, it reads memory every second, not every 10", async () => {
+    kept.set(TAB_KEY, "memory");
+    const { actions } = trubbish(memoryOf());
+    let reads = 0;
+    let finish = () => {};
+    const counted = { ...actions, memory: () => (reads++, actions.memory()), "memory-stop": () => new Promise<string>((done) => (finish = () => done("Stopped."))) };
+    const { container } = renderWithFakeHost({ actions: counted });
+    const details = (await within(container).findByText("All groups (4)")).closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    const list = await within(container).findByRole("region", { name: "Groups" });
+    fireEvent.click(within(list).getByRole("checkbox", { name: "vite in ~/repos/app" }));
+    const before = reads;
+    fireEvent.click(await within(list).findByRole("button", { name: "Stop vite" }));
+    // The stop's call waits for the stop; reads go on meanwhile at the stopping pace.
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(before + 3), { timeout: 3500 });
+    finish();
+  });
+
   it("the agent's memory card stops exactly the groups it names that can still be stopped", async () => {
     const { fake, actions } = trubbish(memoryOf());
     fake.chat = {

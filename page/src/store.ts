@@ -237,6 +237,9 @@ export function createPageStore(link: HostLink) {
   let cleaningPoll: ReturnType<typeof setTimeout> | undefined;
   let memoryStarted = 0;
   let memoryShown = 0;
+  /** How many memory-stop calls are under way: Prompting Time's confirmation, then the stop itself,
+   * which the call waits for, so memory is read every `MEMORY_STOPPING_POLL_MS` meanwhile. */
+  let stopsCalled = 0;
   /** The next read of memory: every `MEMORY_POLL_MS` while the page shows, on either tab, so the
    * Memory tab can say a warning; every `MEMORY_STOPPING_POLL_MS` while a stop runs. */
   let memoryPoll: ReturnType<typeof setTimeout> | undefined;
@@ -371,12 +374,12 @@ export function createPageStore(link: HostLink) {
   }
 
   /** Reads what uses memory, then reads it again after `MEMORY_POLL_MS`, or `MEMORY_STOPPING_POLL_MS`
-   * while a stop runs; while the page is hidden it waits until the page shows again. */
+   * while a stop is asked for or runs; while the page is hidden it waits until the page shows again. */
   function readMemory() {
     const number = ++memoryStarted;
     const again = () => {
       clearTimeout(memoryPoll);
-      const wait = stopRuns(state.memory?.stopping ?? null) ? MEMORY_STOPPING_POLL_MS : MEMORY_POLL_MS;
+      const wait = stopsCalled > 0 || stopRuns(state.memory?.stopping ?? null) ? MEMORY_STOPPING_POLL_MS : MEMORY_POLL_MS;
       memoryPoll = setTimeout(() => (hidden() ? again() : readMemory()), wait);
     };
     (host.call("memory") as Promise<MemoryResponse>).then(
@@ -645,6 +648,9 @@ export function createPageStore(link: HostLink) {
       setState((s) => {
         s.memoryAction = { state: "running", words: "Asking Prompting Time to confirm…" };
       });
+      stopsCalled++;
+      // The call returns only once the stop ends, so the next read comes soon, not in 10 s.
+      readMemory();
       try {
         await host.call("memory-stop", ids);
         setState((s) => {
@@ -654,6 +660,8 @@ export function createPageStore(link: HostLink) {
         setState((s) => {
           s.memoryAction = error instanceof CallError && error.failure.stage === "cancelled" ? null : { state: "failed", words: message(error) };
         });
+      } finally {
+        stopsCalled--;
       }
       readMemory();
     },
