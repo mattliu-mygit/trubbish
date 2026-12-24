@@ -178,6 +178,9 @@ ol {
 .t-cleaning,
 .t-clean-summary {
   display: grid;
+  /* One column no wider than its track, as .t-page's: an automatic one grows to its widest line,
+     such as the scan log's, and pushes the live map over the chat in a narrow pane. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-space-4);
 }
 
@@ -603,6 +606,7 @@ ol {
    behind Details while the last scan's map shows. */
 .t-scan-live {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-space-8);
 }
 
