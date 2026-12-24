@@ -51,6 +51,7 @@ use eevee::spec::{
 use eevee_chat::choice::{self, Choice};
 use eevee_chat::choices::{Ai, Choices};
 use eevee_chat::format::ChatList;
+use eevee_chat::host::Until;
 use eevee_chat::store::{FileStore, Reply, Steer, Store};
 use eevee_chat::tools::ToolServer;
 use eevee_chat::{ChatId, Host, Keep, Opening, Plan, Product, actions, deny, host};
@@ -281,7 +282,8 @@ struct Trubbish {
 }
 
 /// The chat thread's body in `trubbish run`: runs the chats until Trubbish is stopping. The host
-/// closes each session before it returns.
+/// closes each session before it returns. eevee-chat lets one process at a time host the store,
+/// by a lock in `<state>/chats/`, so this waits for it while another process holds it.
 pub fn serve(state: PathBuf, home: PathBuf) {
     let store = match FileStore::new(&state) {
         Ok(store) => store,
@@ -295,7 +297,16 @@ pub fn serve(state: PathBuf, home: PathBuf) {
         home,
         store: store.clone(),
     };
-    if let Err(error) = host::run(&store, &trubbish, &Host::default(), signals::catch()) {
+    let hosted = host::run(
+        &store,
+        &trubbish,
+        &Host::default(),
+        Until::Stopped,
+        signals::catch(),
+    );
+    // `Elsewhere` means Trubbish stopped before another process let the store go, so nothing is
+    // left to serve.
+    if let Err(error) = hosted {
         eprintln!("{} the chat stopped: {error}", Timestamp::now());
     }
 }
