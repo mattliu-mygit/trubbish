@@ -112,7 +112,7 @@ pub fn programs(proc: &Proc) -> Vec<String> {
     if let Some(first) = proc.args.first() {
         let program = base(first).to_lowercase();
         let interpreter = is_interpreter(&program);
-        names.push(program);
+        names.push(program.clone());
         if interpreter {
             let mut rest = proc.args[1..].iter();
             while let Some(arg) = rest.next() {
@@ -124,6 +124,9 @@ pub fn programs(proc: &Proc) -> Vec<String> {
                     names.push(script(arg));
                     break;
                 }
+                if takes_value(&program, arg) {
+                    rest.next();
+                }
             }
         }
     }
@@ -131,19 +134,27 @@ pub fn programs(proc: &Proc) -> Vec<String> {
 }
 
 /// The script an interpreter or a shell runs, such as `/tmp/x/run.sh` for `sh /tmp/x/run.sh
-/// build`, from its working folder when relative; None for a program that runs no script, or one
+/// build`, from its working folder when relative, past the options and their values (`node -r
+/// dotenv/config server.js` runs `server.js`); None for a program that runs no script, or one
 /// given a command or module (`sh -c …`, `python -m …`).
 pub fn script_path(proc: &Proc) -> Option<PathBuf> {
     let program = base(proc.args.first()?).to_lowercase();
     if !is_interpreter(&program) && !SHELLS.contains(&program.as_str()) {
         return None;
     }
-    let arg = proc.args[1..]
-        .iter()
-        .find(|arg| !arg.starts_with('-') || is_command(arg))?;
-    if is_command(arg) {
-        return None;
-    }
+    let mut rest = proc.args[1..].iter();
+    let arg = loop {
+        let arg = rest.next()?;
+        if is_command(arg) {
+            return None;
+        }
+        if !arg.starts_with('-') {
+            break arg;
+        }
+        if takes_value(&program, arg) {
+            rest.next();
+        }
+    };
     let path = Path::new(arg);
     if path.is_absolute() {
         Some(path.to_owned())
@@ -155,6 +166,28 @@ pub fn script_path(proc: &Proc) -> Option<PathBuf> {
 /// Whether `arg` gives an interpreter or a shell a command or module rather than a script.
 fn is_command(arg: &str) -> bool {
     matches!(arg, "-c" | "-m" | "-e" | "--eval")
+}
+
+/// Whether `arg` is an option of the interpreter `program`'s that takes the next argument as its
+/// value, such as node's `-r dotenv/config`, so the value isn't the script. `--require=x` and
+/// `-rx` are one argument, and so need nothing here.
+fn takes_value(program: &str, arg: &str) -> bool {
+    let options: &[&str] = match program {
+        "node" | "bun" => &[
+            "-r",
+            "--require",
+            "--preload",
+            "--loader",
+            "--experimental-loader",
+            "--import",
+            "-C",
+            "--conditions",
+        ],
+        "ruby" => &["-I", "-r"],
+        _ if program.starts_with("python") => &["-W", "-X"],
+        _ => &[],
+    };
+    options.contains(&arg)
 }
 
 /// Whether `program`, lowercase, runs a script its first argument names.
@@ -469,7 +502,8 @@ pub mod tests {
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             footprint: 100,
             cpu_ns: 0,
-            gone: false,
+            cwd_deleted: false,
+            script_folder_missing: false,
         }
     }
 

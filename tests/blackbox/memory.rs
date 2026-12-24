@@ -528,17 +528,19 @@ fn the_agent_stops_a_leftover_holding_a_target_by_its_process_then_rechecks_and_
     assert_eq!(held["holders"].as_array().unwrap().len(), 1, "{held:#}");
     assert_eq!(holder["pid"], leftover);
     assert_eq!(holder["stop_id"], format!("pid:{leftover}"));
-    assert_eq!(holder["folder_deleted"], true, "{held:#}");
+    assert_eq!(holder["folder_deleted"], false, "{held:#}");
+    assert_eq!(holder["script_folder_missing"], true, "{held:#}");
     assert_eq!(holder["parent"], "launchd (process 1)");
     assert_eq!(holder["group"], "sh in ~/app/crates/x");
     assert_eq!(holder["may"], "memory_stop", "{held:#}");
     let why = holder["reasons"][0].as_str().unwrap();
     assert!(
-        why.starts_with("its folder was deleted and whatever started it has exited, for "),
+        why.starts_with("its script's folder is missing and whatever started it has exited, for "),
         "{why}"
     );
     let login = &mcp.call(2, "holders", json!({"item": lib_target}))["holders"][0];
     assert_eq!(login["folder_deleted"], false, "{login:#}");
+    assert_eq!(login["script_folder_missing"], false, "{login:#}");
     assert_eq!(login["verdict"], "check_first", "{login:#}");
     assert_eq!(login["may"], "propose", "{login:#}");
 

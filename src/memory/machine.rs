@@ -33,7 +33,8 @@ fn read_fixture(path: &Path) -> Result<Reading> {
 }
 
 /// Reads the machine, keeping what doesn't change while a process runs (its program, arguments,
-/// and folder, and an app's bundle ID) from one reading to the next.
+/// and folder, and an app's bundle ID) from one reading to the next; the folder of a process
+/// launchd holds is read again each time, as a rename changes it.
 #[derive(Default)]
 pub struct Machine {
     #[cfg(target_os = "macos")]
@@ -101,26 +102,23 @@ pub fn processes() -> Result<Vec<Proc>> {
     }
 }
 
-/// Marks each process of the user's that launchd holds whose working folder, or its script's
-/// folder, no longer exists (`Proc::gone`), from the disk now: a deleted folder can come back by
-/// name, so it is never kept from one reading to the next.
+/// Marks each process of the user's that launchd holds whose working folder
+/// (`Proc::cwd_deleted`), or its script's folder (`Proc::script_folder_missing`), no longer
+/// exists, from the disk now: a deleted folder can come back by name, so it is never kept from one
+/// reading to the next.
 fn mark_gone(procs: &mut [Proc]) {
-    for proc in procs.iter_mut().filter(|proc| proc.mine && proc.ppid <= 1) {
-        proc.gone = folder_gone(proc);
-    }
-}
-
-fn folder_gone(proc: &Proc) -> bool {
     let missing = |path: &Path| {
         path.is_absolute()
             && std::fs::symlink_metadata(path)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     };
-    proc.cwd.as_deref().is_some_and(missing)
-        || super::groups::script_path(proc)
+    for proc in procs.iter_mut().filter(|proc| proc.mine && proc.ppid <= 1) {
+        proc.cwd_deleted = proc.cwd.as_deref().is_some_and(missing);
+        proc.script_folder_missing = super::groups::script_path(proc)
             .as_deref()
             .and_then(Path::parent)
-            .is_some_and(missing)
+            .is_some_and(missing);
+    }
 }
 
 /// `pid` as `kill` takes it, if it names one process: 0 names the caller's process group, and an
@@ -232,16 +230,21 @@ mod mac {
                     return Some(proc);
                 }
                 seen.insert((pid, start));
+                let held = info.pbi_ppid <= 1;
                 let known = known.entry((pid, start)).or_insert_with(|| Known {
                     name,
                     exe: exe(pid),
-                    cwd: pidinfo::<libc::proc_vnodepathinfo>(
-                        pid as c_int,
-                        libc::PROC_PIDVNODEPATHINFO,
-                    )
-                    .and_then(|paths| path(&paths.pvi_cdir.vip_path)),
+                    cwd: (!held).then(|| cwd(pid)).flatten(),
                     args: args(pid),
                 });
+                // What launchd holds `mark_gone` judges by its working folder, so that is read
+                // again every time. macOS gives the path from the folder's vnode as it is now: a
+                // folder renamed (`mv ml ml-old`) reads at its new name, and a deleted one keeps
+                // its last name, which no longer exists. Cached, a renamed folder would read as
+                // deleted. Unreadable, it is None, which `mark_gone` never counts as deleted.
+                if held {
+                    known.cwd = cwd(pid);
+                }
                 proc.name = known.name.clone();
                 proc.exe = known.exe.clone();
                 proc.cwd = known.cwd.clone();
@@ -325,6 +328,12 @@ mod mac {
     pub fn started(pid: u32) -> Option<i64> {
         let info: libc::proc_bsdinfo = pidinfo(pid as c_int, libc::PROC_PIDTBSDINFO)?;
         Some(info.pbi_start_tvsec as i64)
+    }
+
+    /// The folder `pid` works in, its path now (`PROC_PIDVNODEPATHINFO`).
+    fn cwd(pid: u32) -> Option<PathBuf> {
+        pidinfo::<libc::proc_vnodepathinfo>(pid as c_int, libc::PROC_PIDVNODEPATHINFO)
+            .and_then(|paths| path(&paths.pvi_cdir.vip_path))
     }
 
     fn exe(pid: u32) -> Option<PathBuf> {
@@ -496,6 +505,51 @@ mod mac {
     mod tests {
         use super::*;
 
+        /// A job launchd holds, a real `sleep` its shell left behind, reads at its working
+        /// folder's new name once that is renamed, and at its last name once it is deleted.
+        #[test]
+        fn what_launchd_holds_reads_its_working_folder_as_it_is_now() {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path().canonicalize().unwrap();
+            let (ml, renamed) = (root.join("ml"), root.join("ml-old"));
+            std::fs::create_dir(&ml).unwrap();
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo $!"])
+                .current_dir(&ml)
+                .output_locked()
+                .unwrap();
+            let pid: u32 = String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            struct Ends(u32);
+            impl Drop for Ends {
+                fn drop(&mut self) {
+                    // SAFETY: signals only the `sleep` this test started.
+                    unsafe { libc::kill(self.0 as libc::pid_t, libc::SIGKILL) };
+                }
+            }
+            let _ends = Ends(pid);
+            let mut known = HashMap::new();
+            let mut job = || {
+                let mut procs = read(&mut known).processes;
+                super::super::mark_gone(&mut procs);
+                procs.into_iter().find(|proc| proc.pid == pid).unwrap()
+            };
+            let first = job();
+            assert_eq!((first.ppid, first.cwd.as_deref()), (1, Some(&*ml)));
+            assert!(!first.cwd_deleted, "{first:?}");
+            std::fs::rename(&ml, &renamed).unwrap();
+            let moved = job();
+            assert_eq!(moved.cwd.as_deref(), Some(&*renamed));
+            assert!(!moved.cwd_deleted, "{moved:?}");
+            std::fs::remove_dir(&renamed).unwrap();
+            let deleted = job();
+            assert_eq!(deleted.cwd.as_deref(), Some(&*renamed));
+            assert!(deleted.cwd_deleted, "{deleted:?}");
+        }
+
         /// This test's own process, with its arguments, footprint, and CPU time; and the Mac's
         /// memory.
         #[test]
@@ -560,13 +614,81 @@ mod tests {
             proc(14, 20, &["/bin/sleep", "600"], here),
         ];
         mark_gone(&mut procs);
-        assert!(procs.iter().all(|proc| !proc.gone), "{procs:?}");
+        let gone = |procs: &[Proc]| {
+            (procs.iter())
+                .map(|proc| (proc.pid, proc.cwd_deleted, proc.script_folder_missing))
+                .filter(|&(_, cwd, script)| cwd || script)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(gone(&procs), [], "{procs:?}");
         std::fs::remove_dir(here).unwrap();
         mark_gone(&mut procs);
-        let gone: Vec<u32> = (procs.iter())
-            .filter(|proc| proc.gone)
-            .map(|proc| proc.pid)
+        // 10 works in the deleted folder; 11 works in `/`, only its script's folder deleted.
+        assert_eq!(gone(&procs), [(10, true, false), (11, false, true)]);
+    }
+
+    /// `mv ml ml-old` while a job launchd holds runs there: macOS reports its working folder at
+    /// the new name (the `mac` test below), so the folder isn't deleted. A script named by a path
+    /// relative to it is found there too; one named by its old absolute path reads as missing,
+    /// the weaker evidence, which leaves a busy job Check first (`verdict::judge`).
+    #[test]
+    fn a_renamed_working_folder_is_not_deleted() {
+        use crate::memory::groups::tests::proc;
+        let folder = tempfile::tempdir().unwrap();
+        let old = folder.path().join("ml");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("train.py"), "").unwrap();
+        let script = old.join("train.py");
+        let (old, script) = (old.to_str().unwrap(), script.to_str().unwrap());
+        let mut procs = vec![
+            proc(10, 1, &["/usr/bin/python3", "train.py"], old),
+            proc(11, 1, &["/usr/bin/python3", script], old),
+        ];
+        mark_gone(&mut procs);
+        let new = folder.path().join("ml-old");
+        std::fs::rename(old, &new).unwrap();
+        for proc in &mut procs {
+            proc.cwd = Some(new.clone());
+        }
+        mark_gone(&mut procs);
+        let marks: Vec<_> = (procs.iter())
+            .map(|proc| (proc.pid, proc.cwd_deleted, proc.script_folder_missing))
             .collect();
-        assert_eq!(gone, [10, 11]);
+        assert_eq!(marks, [(10, false, false), (11, false, true)]);
+    }
+
+    /// A server launchd holds, given a preload module by package path (`node -r dotenv/config`),
+    /// its folder and its script present: the module isn't its script.
+    #[test]
+    fn an_options_value_is_not_the_script() {
+        use crate::memory::groups::tests::proc;
+        let folder = tempfile::tempdir().unwrap();
+        let app = folder.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("server.js"), "").unwrap();
+        let app = app.to_str().unwrap();
+        let server = format!("{app}/server.js");
+        let mut procs = vec![
+            proc(
+                80,
+                1,
+                &["/opt/homebrew/bin/node", "-r", "dotenv/config", &server],
+                app,
+            ),
+            proc(81, 1, &["node", "--import", "tsx/esm", "server.js"], app),
+            proc(
+                82,
+                1,
+                &["python3", "-W", "ignore::x/y", "-X", "dev/z", &server],
+                app,
+            ),
+            proc(83, 1, &["ruby", "-I", "lib/x", "-r", "a/b", &server], app),
+            proc(84, 1, &["node", "--require=dotenv/config", &server], app),
+        ];
+        mark_gone(&mut procs);
+        assert!(
+            (procs.iter()).all(|proc| !proc.cwd_deleted && !proc.script_folder_missing),
+            "{procs:?}"
+        );
     }
 }

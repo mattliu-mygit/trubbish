@@ -480,7 +480,8 @@ fn holders(input: &Value) -> std::result::Result<Value, String> {
                 },
                 "command": proc.map(|proc| memory::cap(proc.args.join(" "))),
                 "cwd": proc.and_then(|proc| proc.cwd.as_ref()).map(|cwd| cwd.display().to_string()),
-                "folder_deleted": proc.map(|proc| proc.gone),
+                "folder_deleted": proc.map(|proc| proc.cwd_deleted),
+                "script_folder_missing": proc.map(|proc| proc.script_folder_missing),
                 "parent": parent,
                 "stop_id": format!("{}{}", memory::stop::PID, holder.pid),
             });
@@ -853,7 +854,8 @@ pub fn served() -> Vec<Tool> {
                 item_tree judges in one, given its ID or path: its in-use checks run again \
                 against the processes now. Each with its pid, name, how it holds the item (works \
                 in it or its project, holds a file, runs its tool), command, working folder, \
-                whether that folder or its script's was deleted, parent, and its group of \
+                whether that folder was deleted (folder_deleted) or its script's folder is \
+                missing, as after a rename too (script_folder_missing), parent, and its group of \
                 processes: memory, how long idle, verdict (can_be_stopped, check_first, never) \
                 with why, and may: memory_stop (give stop_id, pid:<pid>, to your memory_stop), \
                 propose (put stop_id on a memory:[…] card), or null. Any size of process, \
@@ -990,8 +992,8 @@ pub fn served() -> Vec<Tool> {
             description: "Stops groups yourself, given their IDs as memory_list gives them, or \
                 as pid:<pid> the group a process is in, any size, such as a stop_id holders \
                 gives: only leftovers rated can_be_stopped, such as a build an ended agent session \
-                left running, a dev server idle for hours, or a script whose folder was deleted \
-                after what started it exited. Each gets SIGTERM, with every \
+                left running, a dev server idle for hours, or a process whose working folder \
+                was deleted after what started it exited. Each gets SIGTERM, with every \
                 process it started, and SIGKILL after 10 s if it still runs. Trubbish reads \
                 memory again first and stops only groups that reading and the one before rate \
                 can_be_stopped; it checks each again just before (the same process, the same \

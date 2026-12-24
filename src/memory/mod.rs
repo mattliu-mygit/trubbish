@@ -69,11 +69,16 @@ pub struct Proc {
     /// CPU time used so far, user and system; nanoseconds.
     #[serde(default)]
     pub cpu_ns: u64,
-    /// The folder it works in, or the folder of the script it runs, no longer exists, as when a
-    /// test ran it from a temporary folder since deleted. `machine.rs` looks only for a process of
-    /// the user's that launchd holds, from the disk as it is now, a fixture's too.
+    /// The folder it works in no longer exists, as when a test ran it from a temporary folder
+    /// since deleted. `machine.rs` looks only for a process of the user's that launchd holds,
+    /// from the disk as it is now, a fixture's too.
     #[serde(skip)]
-    pub gone: bool,
+    pub cwd_deleted: bool,
+    /// The folder of the script it runs no longer exists, as `cwd_deleted` looks for it. Weaker
+    /// evidence than a deleted working folder: the script's path is the one it started with, so
+    /// a folder renamed since reads as missing too.
+    #[serde(skip)]
+    pub script_folder_missing: bool,
 }
 
 fn yes() -> bool {

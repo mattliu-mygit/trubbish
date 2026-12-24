@@ -152,8 +152,9 @@ Every product moves to the same eevee commit and Ditto version in one pass.
   `agent_clean::may` allows without Matt's decision.
 - **Only a confirmed `memory-stop`, or the agent's stop of Can be stopped groups, signals a
   process.** Matt decided on 2026-12-23 that the chat's agent may stop leftovers by itself, and
-  that a process launchd holds whose folder (or its script's) was deleted, seen so 10 minutes, at any CPU, is one,
-  stopped by `pid:<pid>` however small. Nothing
+  that a process launchd holds, seen so 10 minutes, whose working folder was deleted, at any CPU,
+  or whose script's folder is missing, under 10% CPU, is one, stopped by `pid:<pid>` however
+  small. Nothing
   in Trubbish sends a signal or quits an app except `memory/stop.rs`, on two paths: the
   `memory-stop` action after Prompting Time's confirmation (`--print`, then `--expect
   <fingerprint>`, refused from a process the agent started), and the agent's `memory_stop` tool,

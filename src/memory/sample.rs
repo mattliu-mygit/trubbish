@@ -338,7 +338,10 @@ impl Sampler {
             }
             _ => false,
         };
-        let abandoned = moved && root.is_some_and(|root| root.gone) && !agent_runs;
+        let cwd_deleted = root.is_some_and(|root| root.cwd_deleted);
+        let abandoned = moved
+            && (cwd_deleted || root.is_some_and(|root| root.script_folder_missing))
+            && !agent_runs;
         let abandoned_seconds = if abandoned {
             now - *self.abandoned_since.entry(id.clone()).or_insert(now)
         } else {
@@ -351,6 +354,7 @@ impl Sampler {
             left_behind: moved && origin.is_some() && !agent_runs,
             from_launchd: moved && origin.is_none(),
             abandoned,
+            cwd_deleted: abandoned && cwd_deleted,
             abandoned_seconds,
             origin,
             cpu_percent: cpu,
@@ -723,7 +727,7 @@ mod tests {
             &["/bin/sh", "/tmp/.tmpQ0/stand-in", "store", "build"],
             "/home/me/repos/app/crates/server",
         );
-        script.gone = true;
+        script.script_folder_missing = true;
         let sleep = proc(
             71,
             70,
@@ -752,7 +756,9 @@ mod tests {
         assert_eq!(left.verdict.is, StopVerdict::CanBeStopped, "{left:?}");
         assert_eq!(
             left.verdict.reasons,
-            ["its folder was deleted and whatever started it has exited, for 1 h; idle 1 h"]
+            [
+                "its script's folder is missing and whatever started it has exited, for 1 h; idle 1 h"
+            ]
         );
         assert!(sampler.may_stop("other:70:700"));
         let daemon = group(&later, "daemon");
@@ -761,6 +767,47 @@ mod tests {
             daemon.verdict.reasons[0].ends_with("launchd started it, not a terminal or an agent"),
             "{daemon:?}"
         );
+    }
+
+    /// A training run at 4 cores, its terminal closed, launchd holding it, whose folder was
+    /// renamed (`mv ml ml-old`): its working folder reads at the new name, and only the script's
+    /// old absolute path is missing, so it stays Check first and the agent may not stop it. Its
+    /// working folder deleted, it is a leftover at any CPU.
+    #[test]
+    fn a_busy_job_launchd_holds_whose_folder_was_renamed_is_checked_first() {
+        let run = |cwd_deleted: bool| {
+            let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+            let mut job = proc(
+                80,
+                1,
+                &["/usr/bin/python3", "/home/me/repos/ml/train.py"],
+                "/home/me/repos/ml-old",
+            );
+            job.script_folder_missing = true;
+            job.cwd_deleted = cwd_deleted;
+            let mut last = None;
+            for at in (0..=610i64).step_by(10) {
+                job.cpu_ns = at as u64 * 4_000_000_000;
+                last =
+                    Some(sampler.step(&reading(vec![job.clone()]), (START + at) * 1000, |_| None));
+            }
+            let group = last.unwrap().groups[0].group.clone();
+            let may_stop = sampler.may_stop(&group.id);
+            (group, may_stop)
+        };
+        let (renamed, may_stop) = run(false);
+        assert_eq!(renamed.cpu_percent, 400.0, "{renamed:?}");
+        assert_eq!(renamed.verdict.is, StopVerdict::CheckFirst, "{renamed:?}");
+        assert!(!may_stop);
+        let (deleted, may_stop) = run(true);
+        assert_eq!(deleted.verdict.is, StopVerdict::CanBeStopped, "{deleted:?}");
+        assert_eq!(
+            deleted.verdict.reasons,
+            [
+                "its working folder was deleted and whatever started it has exited, for 10 min; using CPU now"
+            ]
+        );
+        assert!(may_stop);
     }
 
     #[test]

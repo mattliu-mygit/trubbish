@@ -4,11 +4,13 @@
 //!   then saw launchd take its first process when that ended) that used under 1% CPU for 10
 //!   minutes; a build from an agent session whose agent no longer runs; a server whose parent
 //!   lives idle for more than an hour; and a build, server, or other process of the user's that
-//!   launchd holds, whose folder (where it works, or its script's) was deleted, seen so 10 minutes
-//!   at any CPU (Matt, 2026-12-23: whatever it builds or serves is for nothing once its folder is
-//!   gone), whether or not Trubbish saw it reparented, such as a test's stand-in script looping on
-//!   `sleep` after its test and temporary folder ended, or a watcher left at a full core in a
-//!   deleted worktree. The agent's `memory_stop` stops these itself.
+//!   launchd holds, whether or not Trubbish saw it reparented, seen so 10 minutes either with its
+//!   working folder deleted, at any CPU (Matt, 2026-12-23: whatever it builds or serves is for
+//!   nothing once its folder is gone), such as a watcher left at a full core in a deleted
+//!   worktree, or with only its script's folder missing, under 10% CPU, such as a test's stand-in
+//!   script looping on `sleep` after its test and temporary folder ended. A script's path is the
+//!   one it started with, so a folder renamed since reads as missing too: a busy one is Check
+//!   first. The agent's `memory_stop` stops these itself.
 //! - **Check first**: apps, agent sessions, builds using CPU, what launchd started (a login
 //!   item: Trubbish never saw another parent) whose folder still exists, a build an agent backgrounded while that agent
 //!   runs, Docker's VM, anything else of the user's. Only a `memory-stop` Matt confirms stops one.
@@ -21,8 +23,8 @@ use super::groups::{self, Group};
 use super::{Origin, Proc, duration_words};
 use crate::page_types::{MemoryKind, MemoryVerdict, StopHow, StopVerdict};
 
-/// How long a left-behind build or server must use under 1% CPU, or a process whose folder was
-/// deleted must be seen so at any CPU, to be a leftover.
+/// How long a left-behind build or server must use under 1% CPU, or a process whose working folder
+/// was deleted, or its script's folder is missing, must be seen so, to be a leftover.
 pub const LEFT_IDLE: i64 = 10 * 60;
 
 /// `LEFT_IDLE`; a debug build takes it from `TRUBBISH_TEST_LEFT_IDLE_SECONDS` instead, so a
@@ -36,6 +38,10 @@ fn left_idle() -> i64 {
 }
 /// How long a server must use under 1% CPU to be a leftover, its parent alive or not.
 pub const SERVER_IDLE: i64 = 60 * 60;
+/// Under this much CPU, a group whose script's folder is missing, its working folder still there,
+/// and whose starter exited is a leftover once seen that way `LEFT_IDLE`: a loop such as `while
+/// sleep 1` uses a little, a real job more, and a job whose folder was only renamed reads so too.
+pub const ABANDONED_BUSY_PERCENT: f64 = 10.0;
 /// Under this much CPU, 100 a core, a group is idle.
 pub const BUSY_PERCENT: f64 = 1.0;
 /// At least this much CPU, 100 a core, in every sample makes a group busy (`MemoryGroup::busy_seconds`).
@@ -55,9 +61,12 @@ pub struct Facts<'a> {
     /// item's: nothing that started it ended.
     pub from_launchd: bool,
     /// launchd holds its first process, and the folder it works in or its script's folder no
-    /// longer exists (`Proc::gone`): what started it ended, wherever it ran from, unless it was an
-    /// agent that still runs.
+    /// longer exists (`Proc::cwd_deleted`, `Proc::script_folder_missing`): what started it ended,
+    /// wherever it ran from, unless it was an agent that still runs.
     pub abandoned: bool,
+    /// Abandoned with its working folder deleted, the strong evidence; otherwise only its
+    /// script's folder is missing.
+    pub cwd_deleted: bool,
     /// How long it has been abandoned in every sample, seconds.
     pub abandoned_seconds: i64,
     /// What its first process was started under while that lived.
@@ -83,12 +92,19 @@ pub fn judge(facts: &Facts) -> MemoryVerdict {
             vec!["macOS's own, or another user's".into()],
         ),
         MemoryKind::Build | MemoryKind::Server | MemoryKind::Other
-            if facts.abandoned && facts.abandoned_seconds >= left_idle() =>
+            if facts.abandoned
+                && facts.abandoned_seconds >= left_idle()
+                && (facts.cwd_deleted || facts.cpu_percent < ABANDONED_BUSY_PERCENT) =>
         {
+            let what = if facts.cwd_deleted {
+                "its working folder was deleted"
+            } else {
+                "its script's folder is missing"
+            };
             verdict(
                 StopVerdict::CanBeStopped,
                 vec![format!(
-                    "its folder was deleted and whatever started it has exited, for {}; {activity}",
+                    "{what} and whatever started it has exited, for {}; {activity}",
                     duration_words(facts.abandoned_seconds)
                 )],
             )
@@ -230,6 +246,7 @@ mod tests {
             left_behind: false,
             from_launchd: false,
             abandoned: false,
+            cwd_deleted: false,
             abandoned_seconds: 0,
             origin: None,
             cpu_percent: 0.0,
@@ -300,6 +317,7 @@ mod tests {
     fn what_launchd_holds_whose_folder_was_deleted_is_a_leftover_once_seen_so_10_minutes() {
         let abandoned = |kind| Facts {
             abandoned: true,
+            cwd_deleted: true,
             abandoned_seconds: 3600,
             from_launchd: true,
             idle_seconds: 3600,
@@ -310,7 +328,7 @@ mod tests {
             MemoryVerdict {
                 is: StopVerdict::CanBeStopped,
                 reasons: vec![
-                    "its folder was deleted and whatever started it has exited, for 1 h; idle 1 h"
+                    "its working folder was deleted and whatever started it has exited, for 1 h; idle 1 h"
                         .into()
                 ]
             }
@@ -337,6 +355,34 @@ mod tests {
             ..abandoned(MemoryKind::Build)
         };
         assert_eq!(is(&busy), StopVerdict::CanBeStopped);
+        // Only its script's folder missing, which a rename does too: a leftover under 10% CPU,
+        // and Check first as busy as a real job.
+        let script = Facts {
+            cwd_deleted: false,
+            cpu_percent: 9.0,
+            idle_seconds: 0,
+            ..abandoned(MemoryKind::Other)
+        };
+        assert_eq!(
+            judge(&script),
+            MemoryVerdict {
+                is: StopVerdict::CanBeStopped,
+                reasons: vec![
+                    "its script's folder is missing and whatever started it has exited, for 1 h; using CPU now"
+                        .into()
+                ]
+            }
+        );
+        let renamed = Facts {
+            kind: MemoryKind::Build,
+            cpu_percent: 400.0,
+            ..script
+        };
+        assert_eq!(
+            judge(&renamed).reasons,
+            ["using CPU now, launchd started it, not a terminal or an agent"]
+        );
+        assert_eq!(is(&renamed), StopVerdict::CheckFirst);
         // An app, an agent session, or Docker's VM is never a leftover by its folder, and what
         // is protected never stops.
         for kind in [MemoryKind::App, MemoryKind::Agent, MemoryKind::Docker] {
@@ -353,6 +399,7 @@ mod tests {
     fn busy_leftover(abandoned_seconds: i64) -> Facts<'static> {
         Facts {
             abandoned: true,
+            cwd_deleted: true,
             abandoned_seconds,
             from_launchd: true,
             cpu_percent: 100.0,
@@ -367,7 +414,7 @@ mod tests {
             MemoryVerdict {
                 is: StopVerdict::CanBeStopped,
                 reasons: vec![
-                    "its folder was deleted and whatever started it has exited, for 10 min; using CPU now"
+                    "its working folder was deleted and whatever started it has exited, for 10 min; using CPU now"
                         .into()
                 ]
             }
