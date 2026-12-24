@@ -26,7 +26,6 @@ serde = { version = "1", features = ["derive"] }
 # built for jsonschema.
 unicode-general-category = "1"
 serde_json = "1"
-toml_edit = "0.25"
 # The TypeScript types of the JSON the page's actions print, rendered into page/src/api.gen.ts
 # (page_types.rs); the same major version as Rotom's and Golem's.
 ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
