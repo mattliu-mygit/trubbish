@@ -1,10 +1,11 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatLocalTime } from "solid-ditto";
 import { CallError } from "solid-ditto/plugin-page";
 import type { ChatSummary, ContextUsage } from "solid-ditto/chat";
 import type { ChatResponse, Cleaning, CleaningItem, Held, Item, ItemTreeResponse, Node, ScanProgress, ScanTile, TreeNode, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, node, scanOf, temporary, viewOf } from "./fixtures";
-import { localTime, shortTime } from "./format";
+import { shortTime } from "./format";
 import { chatWidth } from "./App";
 import { largest, MAX_TILES, mapTiles } from "./DiskMap";
 import { historyView } from "./History";
@@ -938,7 +939,7 @@ describe("what Prompting Time holds", () => {
     const held = await within(container).findByRole("region", { name: "Held" });
     const on = new Date(at + 7 * DAY).toLocaleDateString(undefined, { month: "short", day: "numeric" });
     expect(held.textContent).toContain(`6.0 GiB · 3 files · deletes on ${on} (in 6 days)`);
-    expect(within(held).getAllByText(`deletes on ${on} (in 6 days)`)[0]).toHaveAttribute("title", localTime(new Date(at + 7 * DAY).toISOString()));
+    expect(within(held).getAllByText(`deletes on ${on} (in 6 days)`)[0]).toHaveAttribute("title", formatLocalTime(at + 7 * DAY));
     fireEvent.click(within(held).getByRole("button", { name: "Put back /data/state/.codex/sessions/2025/01" }));
     await waitFor(() => expect(fake.putBack).toEqual([["held-1-1"]]));
     await waitFor(() => expect(within(held).queryByText("/data/state/.codex/sessions/2025/01")).toBeNull());

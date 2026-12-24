@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
-import { Button } from "solid-ditto";
+import { Button, formatLocalTime } from "solid-ditto";
 import type { Held as HeldEntry } from "./api.gen";
-import { localTime, size } from "./format";
+import { size } from "./format";
 import type { PageStore } from "./store";
 
 const DAY_MS = 86_400_000;
@@ -40,7 +40,7 @@ export function Held(props: { store: PageStore }) {
                 <div>
                   <p class="t-held-path">{entry().path}</p>
                   <p class="t-quiet">
-                    {size(entry().bytes)} · {entry().files} {entry().files === 1 ? "file" : "files"} · <span title={localTime(new Date(entry().deletes_at).toISOString())}>{deletesWords(entry())}</span>
+                    {size(entry().bytes)} · {entry().files} {entry().files === 1 ? "file" : "files"} · <span title={formatLocalTime(entry().deletes_at)}>{deletesWords(entry())}</span>
                   </p>
                 </div>
                 <Button onClick={() => props.store.putBack(entry().held_id)} disabled={action()?.state === "running"} aria-label={`Put back ${entry().path}`}>
