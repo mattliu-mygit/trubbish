@@ -478,6 +478,20 @@ sampled_at: number, pressure: Pressure,
  */
 total: number, used: number, compressed: number, swap_used: number, swap_total: number, 
 /**
+ * The Mac's CPU since the sample before, 0 to 100 of the whole Mac, from its CPU tick
+ * counters; 0 unless `cpu_known`.
+ */
+cpu_percent: number, 
+/**
+ * False on the sampler's first sample, after a gap such as sleep, or where the counters
+ * can't be read: the page shows the CPU as unknown rather than 0%.
+ */
+cpu_known: boolean, 
+/**
+ * The Mac's cores; 0 where the counters can't be read.
+ */
+cores: number, 
+/**
  * Every group, largest footprint first.
  */
 groups: Array<MemoryGroup>, 
@@ -538,6 +552,10 @@ export type StopVerdict = "can_be_stopped" | "check_first" | "never";
 export type StopHow = "stop" | "quit";
 
 export type MemoryPoint = { at: number, pressure: Pressure, used: number, swap_used: number, 
+/**
+ * The Mac's CPU then, 0 to 100 of the whole Mac; 0 when it wasn't known.
+ */
+cpu_percent: number, 
 /**
  * The largest group then.
  */

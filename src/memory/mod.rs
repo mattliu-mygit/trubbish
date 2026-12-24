@@ -100,6 +100,21 @@ pub struct Reading {
     /// A fixture's app bundles' IDs, by the bundle's path, which a Mac reads from its Info.plist.
     #[serde(default)]
     pub bundle_ids: BTreeMap<PathBuf, String>,
+    /// The Mac's CPU tick counters, summed over its cores; None where they can't be read.
+    #[serde(default)]
+    pub cpu: Option<CpuTicks>,
+}
+
+/// The Mac's CPU tick counters since it started, summed over its cores
+/// (`host_processor_info`): the share of `total` that is `busy` between two readings is the
+/// Mac's CPU then, as Activity Monitor shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CpuTicks {
+    /// User, system, and nice ticks.
+    pub busy: u64,
+    /// `busy` and idle ticks.
+    pub total: u64,
+    pub cores: u32,
 }
 
 /// What a build or server process was started under while its parent lived, so once it is left
@@ -160,6 +175,15 @@ pub struct Current {
     /// Since when pressure has been at warning or critical without a break; None at normal.
     #[serde(default)]
     pub elevated_since: Option<i64>,
+    /// The Mac's CPU since the sample before, 0 to 100 of the whole Mac; 0 unless `cpu_known`.
+    #[serde(default)]
+    pub cpu_percent: f64,
+    /// False on a first sample, after a gap, or where the counters can't be read.
+    #[serde(default)]
+    pub cpu_known: bool,
+    /// The Mac's cores; 0 where the counters can't be read.
+    #[serde(default)]
+    pub cores: u32,
     /// Largest footprint first.
     pub groups: Vec<Tracked>,
     /// What each build or server process (`<pid>:<start>`) was started under, carried to the
@@ -286,6 +310,9 @@ fn response(state: &Path, now: i64) -> Result<MemoryResponse> {
         compressed: current.compressed,
         swap_used: current.swap_used,
         swap_total: current.swap_total,
+        cpu_percent: current.cpu_percent,
+        cpu_known: current.cpu_known,
+        cores: current.cores,
         groups: current
             .groups
             .into_iter()

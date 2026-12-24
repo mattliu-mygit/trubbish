@@ -36,6 +36,9 @@ pub struct Line {
     pub used: u64,
     pub compressed: u64,
     pub swap_used: u64,
+    /// The Mac's CPU, 0 to 100 of the whole Mac; 0 when it wasn't known. A line without it,
+    /// written before Trubbish read the CPU, doesn't parse and `read` leaves it out.
+    pub cpu_percent: f64,
     /// The largest groups, largest first.
     pub top: Vec<Top>,
 }
@@ -160,6 +163,7 @@ pub fn history(lines: &[Line], now: i64) -> Vec<MemoryPoint> {
             pressure: line.pressure,
             used: line.used,
             swap_used: line.swap_used,
+            cpu_percent: line.cpu_percent,
             top: line.top.first().map(|top| MemoryTop {
                 label: top.label.clone(),
                 footprint: top.footprint,
@@ -180,6 +184,7 @@ mod tests {
             used,
             compressed: 3_000_000_000,
             swap_used: 9_600_000_000,
+            cpu_percent: 0.0,
             top: (0..TOP_RECENT as u64)
                 .map(|n| Top {
                     label: format!("cargo test in ~/repos/a-long-worktree-name-{n}"),
@@ -262,11 +267,38 @@ mod tests {
             used: 1,
             compressed: 0,
             swap_used: 0,
+            cpu_percent: 0.0,
             top: vec![Top {
                 label: label.into(),
                 footprint: 1,
             }],
         }
+    }
+
+    #[test]
+    fn a_line_without_cpu_is_skipped() {
+        let state = tempfile::tempdir().unwrap();
+        let mut with = short(1_798_050_000, "a");
+        with.cpu_percent = 31.0;
+        append(state.path(), &with).unwrap();
+        // A line as Trubbish wrote it before it read the Mac's CPU.
+        let mut old = serde_json::to_value(short(1_798_050_010, "b")).unwrap();
+        old.as_object_mut().unwrap().remove("cpu_percent");
+        let file = path(state.path());
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str(&format!("{old}\n"));
+        fs::write(&file, text).unwrap();
+        assert_eq!(read(state.path()), [with]);
+    }
+
+    #[test]
+    fn history_carries_cpu() {
+        let now = 1_798_050_000;
+        let mut line = short(now - 10, "a");
+        line.cpu_percent = 31.0;
+        let points = history(&[line], now);
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].cpu_percent, 31.0);
     }
 
     #[test]

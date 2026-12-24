@@ -181,7 +181,7 @@ mod mac {
 
     use eevee_os::spawn::Spawn;
 
-    use super::super::{Proc, Reading};
+    use super::super::{CpuTicks, Proc, Reading};
     use crate::disk::processes::mac::{path, pidinfo, pids, text};
     use crate::page_types::Pressure;
 
@@ -265,7 +265,61 @@ mod mac {
             swap_total,
             processes,
             bundle_ids: Default::default(),
+            cpu: cpu(),
         }
+    }
+
+    /// The host's port, taken once and kept, as `mach_host_self` gives a new reference each call.
+    #[allow(deprecated)]
+    fn host() -> libc::mach_port_t {
+        static HOST: OnceLock<libc::mach_port_t> = OnceLock::new();
+        // SAFETY: mach_host_self takes nothing.
+        *HOST.get_or_init(|| unsafe { libc::mach_host_self() })
+    }
+
+    /// The Mac's CPU tick counters, summed over its cores (`host_processor_info`'s
+    /// `PROCESSOR_CPU_LOAD_INFO`); None if the call fails.
+    #[allow(deprecated)]
+    pub fn cpu() -> Option<CpuTicks> {
+        let host = host();
+        let mut cores: libc::natural_t = 0;
+        let mut info: libc::processor_info_array_t = std::ptr::null_mut();
+        let mut count: libc::mach_msg_type_number_t = 0;
+        // SAFETY: on success the kernel maps an array of `count` integers at `info`, which is
+        // deallocated below.
+        let got = unsafe {
+            libc::host_processor_info(
+                host,
+                libc::PROCESSOR_CPU_LOAD_INFO,
+                &mut cores,
+                &mut info,
+                &mut count,
+            )
+        };
+        if got != libc::KERN_SUCCESS || info.is_null() {
+            return None;
+        }
+        let states = libc::CPU_STATE_MAX as usize;
+        let length = (count as usize).min(cores as usize * states);
+        // SAFETY: the kernel gave `count` integers at `info`; `length` is at most that.
+        let ticks = unsafe { std::slice::from_raw_parts(info.cast::<u32>(), length) };
+        let (mut busy, mut total) = (0u64, 0u64);
+        for core in ticks.chunks_exact(states) {
+            let at = |state: c_int| u64::from(core[state as usize]);
+            let used =
+                at(libc::CPU_STATE_USER) + at(libc::CPU_STATE_SYSTEM) + at(libc::CPU_STATE_NICE);
+            busy += used;
+            total += used + at(libc::CPU_STATE_IDLE);
+        }
+        // SAFETY: the array the kernel mapped, of `count` integers, freed once.
+        unsafe {
+            libc::vm_deallocate(
+                libc::mach_task_self(),
+                info as libc::vm_address_t,
+                count as libc::vm_size_t * size_of::<libc::integer_t>(),
+            )
+        };
+        (cores > 0 && total > 0).then_some(CpuTicks { busy, total, cores })
     }
 
     pub fn started(pid: u32) -> Option<i64> {
@@ -390,9 +444,7 @@ mod mac {
     #[allow(deprecated)]
     fn memory() -> (u64, u64, u64) {
         let total = sysctl::<u64>("hw.memsize").unwrap_or(0);
-        static HOST: OnceLock<libc::mach_port_t> = OnceLock::new();
-        // SAFETY: mach_host_self takes nothing; kept once, as its port is.
-        let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
+        let host = host();
         let mut stats = MaybeUninit::<libc::vm_statistics64>::zeroed();
         let mut count = (size_of::<libc::vm_statistics64>() / size_of::<libc::integer_t>())
             as libc::mach_msg_type_number_t;
@@ -461,6 +513,11 @@ mod mac {
             assert_eq!(started(me.pid), Some(me.start));
             assert!(reading.total > 0 && reading.used > 0 && reading.used <= reading.total);
             assert!(reading.processes.iter().any(|proc| !proc.mine));
+            let cpu = reading.cpu.expect("the Mac's CPU counters");
+            assert!(
+                cpu.cores > 0 && cpu.total > 0 && cpu.busy <= cpu.total,
+                "{cpu:?}"
+            );
         }
     }
 }

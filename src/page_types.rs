@@ -618,6 +618,14 @@ pub struct MemoryResponse {
     pub swap_used: u64,
     #[ts(type = "number")]
     pub swap_total: u64,
+    /// The Mac's CPU since the sample before, 0 to 100 of the whole Mac, from its CPU tick
+    /// counters; 0 unless `cpu_known`.
+    pub cpu_percent: f64,
+    /// False on the sampler's first sample, after a gap such as sleep, or where the counters
+    /// can't be read: the page shows the CPU as unknown rather than 0%.
+    pub cpu_known: bool,
+    /// The Mac's cores; 0 where the counters can't be read.
+    pub cores: u32,
     /// Every group, largest footprint first.
     pub groups: Vec<MemoryGroup>,
     /// The last 24 hours, oldest first, at most 300 points.
@@ -731,6 +739,8 @@ pub struct MemoryPoint {
     pub used: u64,
     #[ts(type = "number")]
     pub swap_used: u64,
+    /// The Mac's CPU then, 0 to 100 of the whole Mac; 0 when it wasn't known.
+    pub cpu_percent: f64,
     /// The largest group then.
     pub top: Option<MemoryTop>,
 }

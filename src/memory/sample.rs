@@ -24,7 +24,7 @@ use jiff::Timestamp;
 use super::groups::{self, Group};
 use super::machine::Machine;
 use super::verdict::{self, BUSY_PERCENT, Facts};
-use super::{Current, Origin, Proc, Reading, Tracked, ring, stop};
+use super::{CpuTicks, Current, Origin, Proc, Reading, Tracked, ring, stop};
 use crate::page_types::{
     MemoryGroup, MemoryKind, MemoryProcess, MemoryVerdict, Pressure, StopVerdict,
 };
@@ -67,6 +67,8 @@ pub struct Sampler {
     /// Each process's group's ID at the last sample, by the process's ID, every process of the
     /// user's however small: what the agent's `memory_stop` of `pid:<pid>` names.
     members: HashMap<u32, String>,
+    /// The Mac's CPU tick counters at the sample before.
+    ticks: Option<CpuTicks>,
 }
 
 impl Sampler {
@@ -84,6 +86,7 @@ impl Sampler {
             before: HashMap::new(),
             stoppable: HashMap::new(),
             members: HashMap::new(),
+            ticks: None,
         }
     }
 
@@ -150,6 +153,11 @@ impl Sampler {
         self.cpu = (procs.iter())
             .map(|proc| ((proc.pid, proc.start), proc.cpu_ns))
             .collect();
+        let machine_cpu = match (baseline, self.ticks, reading.cpu) {
+            (false, Some(before), Some(ticks)) => machine_cpu(before, ticks),
+            _ => None,
+        };
+        self.ticks = reading.cpu;
         self.last_ms = Some(now_ms);
         self.last_at = Some(now);
         self.remember_origins(procs, &by_pid);
@@ -205,6 +213,9 @@ impl Sampler {
             swap_used: reading.swap_used,
             swap_total: reading.swap_total,
             elevated_since: self.elevated_since,
+            cpu_percent: machine_cpu.unwrap_or(0.0),
+            cpu_known: machine_cpu.is_some(),
+            cores: reading.cpu.map_or(0, |ticks| ticks.cores),
             groups: tracked,
             origins: self.origins.clone(),
         }
@@ -375,6 +386,17 @@ struct Sample<'a> {
     baseline: bool,
 }
 
+/// The Mac's CPU between two readings of its counters, 0 to 100; None if they didn't move
+/// forward, as when a core's counter wrapped.
+fn machine_cpu(before: CpuTicks, now: CpuTicks) -> Option<f64> {
+    let total = now
+        .total
+        .checked_sub(before.total)
+        .filter(|&total| total > 0)?;
+    let busy = now.busy.checked_sub(before.busy)?;
+    Some(round((busy as f64 / total as f64 * 100.0).min(100.0)))
+}
+
 fn round(percent: f64) -> f64 {
     (percent * 10.0).round() / 10.0
 }
@@ -399,6 +421,7 @@ pub fn line(current: &Current) -> ring::Line {
         used: current.used,
         compressed: current.compressed,
         swap_used: current.swap_used,
+        cpu_percent: current.cpu_percent,
         top: (current.groups.iter())
             .take(ring::TOP_RECENT)
             .map(|tracked| ring::Top {
@@ -786,6 +809,51 @@ mod tests {
             group(&idle, "cargo build").verdict.is,
             StopVerdict::CanBeStopped
         );
+    }
+
+    /// A reading with the Mac's CPU tick counters, and no processes.
+    fn ticks(busy: u64, total: u64) -> Reading {
+        Reading {
+            cpu: Some(CpuTicks {
+                busy,
+                total,
+                cores: 12,
+            }),
+            ..Reading::default()
+        }
+    }
+
+    #[test]
+    fn machine_cpu_is_the_share_of_ticks_used_since_the_sample_before() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        sampler.step(&ticks(1000, 10_000), START * 1000, |_| None);
+        let current = sampler.step(&ticks(4100, 20_000), (START + 10) * 1000, |_| None);
+        assert_eq!(current.cpu_percent, 31.0);
+        assert!(current.cpu_known);
+        assert_eq!(current.cores, 12);
+        assert_eq!(line(&current).cpu_percent, 31.0);
+    }
+
+    #[test]
+    fn machine_cpu_is_unknown_on_a_first_sample_and_after_a_gap() {
+        let mut sampler = Sampler::new(PathBuf::from("/home/me"), 1);
+        let first = sampler.step(&ticks(1000, 10_000), START * 1000, |_| None);
+        assert!(!first.cpu_known);
+        assert_eq!(first.cpu_percent, 0.0);
+        assert_eq!(first.cores, 12);
+        // The Mac sleeps 2 hours: the ticks since cover the sleep, so this sample is a baseline.
+        let woke = sampler.step(&ticks(9000, 90_000), (START + 7200) * 1000, |_| None);
+        assert!(!woke.cpu_known);
+        assert_eq!(woke.cpu_percent, 0.0);
+        let after = sampler.step(&ticks(9500, 100_000), (START + 7210) * 1000, |_| None);
+        assert!(after.cpu_known);
+        assert_eq!(after.cpu_percent, 5.0);
+        // A reading without the counters, as on a Mac whose call failed.
+        let none = sampler.step(&Reading::default(), (START + 7220) * 1000, |_| None);
+        assert!(!none.cpu_known);
+        assert_eq!(none.cpu_percent, 0.0);
+        let next = sampler.step(&ticks(9600, 110_000), (START + 7230) * 1000, |_| None);
+        assert!(!next.cpu_known, "no counters before it to compare with");
     }
 
     #[test]
