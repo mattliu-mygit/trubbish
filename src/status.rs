@@ -122,7 +122,8 @@ fn status(state: &Path, home: &Path) -> Status {
 /// The memory item of a fresh reading: while its pressure is critical, or has been at warning or
 /// above for 2 minutes, naming the largest group, such as
 /// `Memory critical: cargo test in ~/repos/app, 6.1 GiB`; else, while a group Trubbish may name
-/// (not one rated Never) has used a full core for 15 minutes, the one busy longest, such as
+/// (not one rated Never) has used a full core for 15 minutes, the one busy longest (ties to the
+/// higher CPU), such as
 /// `Busy for 42 min: node watch.js in ~/repos/app-old, 100% CPU`.
 fn memory_item(current: &memory::Current, now: i64) -> Option<Item> {
     if now - current.sampled_at > memory::FRESH_SECONDS {
@@ -441,6 +442,34 @@ mod tests {
         assert_eq!(
             memory_item(&current, now).unwrap().title,
             "Busy for 20 min: node watch.js in ~/repos/app-old, 100% CPU"
+        );
+    }
+
+    /// The one rule the page's notice follows too (`busyGroup` in `page/src/Memory.tsx`): the
+    /// longest busy, ties to the higher CPU.
+    #[test]
+    fn names_the_group_busy_longest_ties_to_the_higher_cpu() {
+        let now = 1_798_050_000;
+        let mut current = calm(
+            now,
+            vec![
+                busy("cargo build", 400.0, 20 * 60, StopVerdict::CheckFirst),
+                busy("node watch.js", 90.0, 42 * 60, StopVerdict::CanBeStopped),
+            ],
+        );
+        assert_eq!(
+            memory_item(&current, now).unwrap().title,
+            "Busy for 42 min: node watch.js in ~/repos/app-old, 90% CPU"
+        );
+        current.groups.push(busy(
+            "node serve.js",
+            100.0,
+            42 * 60,
+            StopVerdict::CheckFirst,
+        ));
+        assert_eq!(
+            memory_item(&current, now).unwrap().title,
+            "Busy for 42 min: node serve.js in ~/repos/app-old, 100% CPU"
         );
     }
 

@@ -102,3 +102,25 @@ fn the_files_the_manifest_names_are_there() {
             .is_object()
     );
 }
+
+/// The status groups: `low-disk`, and `memory`, which holds the memory pressure warning or the
+/// busy CPU one, whichever `status` shows.
+#[test]
+fn the_status_groups_are_low_disk_and_memory_and_cpu() {
+    let groups: Vec<(String, String)> = (manifest()["status"]["groups"].as_array().unwrap())
+        .iter()
+        .map(|group| {
+            (
+                group["id"].as_str().unwrap().to_string(),
+                group["title"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            ("low-disk".to_string(), "Disk almost full".to_string()),
+            ("memory".to_string(), "Memory and CPU".to_string()),
+        ]
+    );
+}

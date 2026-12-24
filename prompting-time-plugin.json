@@ -12,7 +12,7 @@
     "format": 2,
     "groups": [
       { "id": "low-disk", "title": "Disk almost full", "needs_you": true, "order": 0 },
-      { "id": "memory", "title": "Memory pressure", "needs_you": true, "order": 1 }
+      { "id": "memory", "title": "Memory and CPU", "needs_you": true, "order": 1 }
     ],
     "item_actions": []
   },
