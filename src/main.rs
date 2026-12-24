@@ -129,10 +129,10 @@ enum Command {
         #[arg(long)]
         env: Vec<String>,
     },
-    /// Prints the chat, by default the one the page shows, in eevee-chat's format; --item (or
-    /// --chat) reads another without making it the current one.
+    /// Prints the chat, by default the one the page shows, in eevee-chat's format; --item reads
+    /// another without making it the current one.
     ChatRead {
-        #[arg(long, alias = "chat")]
+        #[arg(long)]
         item: Option<String>,
     },
     /// Prints a page of the chats as JSON, newest activity first, and the cursor of the next.

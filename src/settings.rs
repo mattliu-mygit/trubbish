@@ -125,10 +125,6 @@ fn check(values: &Map<String, Value>, source: &str) -> Result<()> {
     }
 }
 
-/// Settings Trubbish once had, which a file may still hold and a load passes over: `chat_ai`,
-/// now each chat's own choice, made in the chat's header (`chat.rs`).
-const RETIRED: [&str; 1] = ["chat_ai"];
-
 /// The schema's defaults under `file`'s values, such as `{"smallest_mib": 50}`, each passed
 /// through `whole`. A value the schema doesn't allow, such as a table or a date (its TOML text),
 /// is refused by the check.
@@ -140,9 +136,7 @@ fn with_defaults(file: &Value) -> Map<String, Value> {
         .filter_map(|(key, property)| Some((key.clone(), property.get("default")?.clone())))
         .collect();
     for (key, value) in file.as_object().into_iter().flatten() {
-        if !RETIRED.contains(&key.as_str()) {
-            values.insert(key.clone(), whole(value.clone()));
-        }
+        values.insert(key.clone(), whole(value.clone()));
     }
     values
 }
@@ -209,7 +203,7 @@ mod tests {
         let state = folder.path();
         fs::write(
             state.join(state::SETTINGS),
-            "smallest_mib = 100.0\nrecent_hours = 48.0\nchat_ai = \"Devin\"\n",
+            "smallest_mib = 100.0\nrecent_hours = 48.0\n",
         )
         .unwrap();
         assert_eq!(

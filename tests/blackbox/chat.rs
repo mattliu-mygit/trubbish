@@ -1063,7 +1063,7 @@ fn the_agent_cleans_the_old_files_of_a_folder_a_recent_write_holds_back() {
 
 /// `chat-list` pages the chats, newest activity first, each titled by its first message;
 /// `chat-open` makes another chat the current one, which `chat-send` then goes to, keeping that
-/// chat's own AI; `chat-read --chat` reads one without opening it; an unknown ID is refused.
+/// chat's own AI; `chat-read --item` reads one without opening it; an unknown ID is refused.
 #[test]
 fn past_chats_are_listed_newest_first_and_one_opened_takes_the_next_message() {
     let trubbish = Trubbish::new();
@@ -1113,7 +1113,7 @@ fn past_chats_are_listed_newest_first_and_one_opened_takes_the_next_message() {
 
     // Reading the first by its ID leaves the second current.
     assert_eq!(
-        trubbish.json(&["chat-read", "--chat", &first])["chat_id"],
+        trubbish.json(&["chat-read", "--item", &first])["chat_id"],
         first.as_str()
     );
     assert_eq!(trubbish.json(&["chat-read"])["chat_id"], second.as_str());
@@ -1129,7 +1129,7 @@ fn past_chats_are_listed_newest_first_and_one_opened_takes_the_next_message() {
     assert_eq!(sent["chat_id"], first.as_str());
     let queued = |chat: &Value| chat["chat"]["queue"].to_string().contains("And now?");
     assert!(queued(&sent), "{sent:#}");
-    let read = trubbish.json(&["chat-read", "--chat", &second]);
+    let read = trubbish.json(&["chat-read", "--item", &second]);
     assert!(!queued(&read), "{read:#}");
 
     // An ID no chat has, or one that isn't an ID, is refused, and the current chat stays.

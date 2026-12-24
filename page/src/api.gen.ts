@@ -67,9 +67,8 @@ context_budget: number | null,
  */
 next: ChatChoice, 
 /**
- * The level the chat's agent runs at, which the composer's chip shows: the chat's own, else,
- * before a chat or for one from before chats kept one, the `chat_level` setting; None while
- * settings.toml can't be read.
+ * The level the chat's agent runs at, which the composer's chip shows: the chat's own, or
+ * before a chat the `chat_level` setting, None while settings.toml can't be read.
  */
 level: "ask" | "auto" | null, 
 /**

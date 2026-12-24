@@ -98,9 +98,8 @@ pub struct ChatResponse {
     /// What a new chat starts with: the last AI, model, effort, and context budget chosen, else
     /// Devin.
     pub next: ChatChoice,
-    /// The level the chat's agent runs at, which the composer's chip shows: the chat's own, else,
-    /// before a chat or for one from before chats kept one, the `chat_level` setting; None while
-    /// settings.toml can't be read.
+    /// The level the chat's agent runs at, which the composer's chip shows: the chat's own, or
+    /// before a chat the `chat_level` setting, None while settings.toml can't be read.
     #[ts(type = "\"ask\" | \"auto\" | null")]
     pub level: Option<String>,
     /// The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
@@ -154,7 +153,6 @@ pub struct Scan {
     /// The Written recently setting the scan's checks used, in hours, which judging the scan again
     /// with the Keep list as it is now needs (`scan::newest_judged`); the page reads
     /// `Item::written_recently` instead.
-    #[serde(default = "default_recent_hours")]
     #[ts(skip)]
     pub recent_hours: u32,
     /// Each folder scanned, such as the home folder and the temporary folder.
@@ -197,14 +195,12 @@ pub struct Item {
     /// Set when only a recent write holds it back, each check that found it in use, its own or one
     /// of an item inside it, being the recent-write check: In use for a kind holding work, Check
     /// first for one a command makes again (`checks::judge`). None otherwise.
-    #[serde(default)]
     #[ts(optional = nullable)]
     pub written_recently: Option<WrittenRecently>,
     /// Each in-use check and what it found, in the kind's order.
     pub checks: Vec<CheckResult>,
     /// Its size in the scan nearest 24 hours before this one; None when no scan 12 to 36 hours
     /// before this one is kept.
-    #[serde(default)]
     pub change: Option<Change>,
     /// For a kind whose folders may go on their own (`kinds::Kind::parts`), each folder the
     /// scan's tree lists in it, at any depth, judged alone. `view` leaves them out, to keep the
@@ -306,10 +302,6 @@ pub struct WrittenRecently {
     pub hours: u32,
 }
 
-fn default_recent_hours() -> u32 {
-    crate::settings::Settings::default().recent_hours
-}
-
 /// An item's size in an earlier scan (`history.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Change {
@@ -391,7 +383,6 @@ pub struct Node {
     pub unreadable: bool,
     /// Folders in it go deeper than Prompting Time's storage helper measures (256 folders), so its
     /// sizes leave out what's below that.
-    #[serde(default)]
     pub measured_short: bool,
     /// What's in it at or above the scan's `smallest`, and every folder it couldn't read, largest
     /// first.
