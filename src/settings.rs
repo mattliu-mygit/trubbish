@@ -209,7 +209,7 @@ pub fn save(state: &Path, changes_json: &str) -> Result<Value> {
     }
     let values = values(Some(&document));
     check(&values, "the settings")?;
-    state::write_atomic(&path, &format!("{header}{document}"))
+    eevee_os::fs::write_atomic(&path, format!("{header}{document}").as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", path.display()))?;
     Ok(Value::Object(values))
 }

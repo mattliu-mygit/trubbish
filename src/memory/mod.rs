@@ -216,9 +216,12 @@ pub fn fresh(state: &Path, now: i64) -> Result<Current> {
 }
 
 pub fn write_current(state: &Path, current: &Current) -> io::Result<()> {
-    state::write_atomic(
+    eevee_os::fs::write_atomic(
         &folder(state).join(NOW),
-        &serde_json::to_string(current).expect("a reading is JSON"),
+        serde_json::to_string(current)
+            .expect("a reading is JSON")
+            .as_bytes(),
+        0o600,
     )
 }
 

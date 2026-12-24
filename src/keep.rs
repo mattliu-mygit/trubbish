@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, state};
+use crate::Result;
 
 /// The keep file in Trubbish's state folder.
 pub const FILE: &str = "keep.json";
@@ -121,7 +121,7 @@ fn saved(state: &Path) -> Result<Saved> {
 fn save(state: &Path, saved: &Saved) -> Result<()> {
     let path = state.join(FILE);
     let text = serde_json::to_string_pretty(saved).expect("a keep list is JSON");
-    state::write_atomic(&path, &format!("{text}\n"))
+    eevee_os::fs::write_atomic(&path, format!("{text}\n").as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", path.display()))
 }
 

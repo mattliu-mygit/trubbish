@@ -133,7 +133,7 @@ pub fn record(state: &Path, scan: &Scan) -> Result<()> {
         .map(|line| serde_json::to_string(line).expect("a history line is JSON") + "\n")
         .collect();
     let path = history_file(state);
-    state::write_atomic(&path, &text)
+    eevee_os::fs::write_atomic(&path, text.as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", path.display()))?;
 
     let mut problems = Vec::new();

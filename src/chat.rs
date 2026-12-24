@@ -280,7 +280,7 @@ fn remember(state: &Path, choice: &Choice) -> Result<()> {
     }
     let path = state.join(state::CHAT_CHOICE);
     let text = serde_json::to_string_pretty(&chosen).expect("a choice is JSON");
-    state::write_atomic(&path, &format!("{text}\n"))
+    eevee_os::fs::write_atomic(&path, format!("{text}\n").as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", path.display()))
 }
 
@@ -743,7 +743,7 @@ pub fn open(id: &str) -> Result<ChatResponse> {
 
 fn make_current(state: &Path, chat: &ChatId) -> Result<()> {
     let path = state.join(state::CHAT);
-    state::write_atomic(&path, &format!("{chat}\n"))
+    eevee_os::fs::write_atomic(&path, format!("{chat}\n").as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", path.display()))
 }
 

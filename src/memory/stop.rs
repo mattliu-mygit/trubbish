@@ -297,9 +297,12 @@ pub fn confirmed(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> 
                 fingerprint: confirm::fingerprint(&text),
                 request,
             };
-            state::write_atomic(
+            eevee_os::fs::write_atomic(
                 &saved_file,
-                &serde_json::to_string(&saved).expect("a request is JSON"),
+                serde_json::to_string(&saved)
+                    .expect("a request is JSON")
+                    .as_bytes(),
+                0o600,
             )
             .map_err(|error| format!("can't write {}: {error}", saved_file.display()))?;
             Ok(())
@@ -356,7 +359,7 @@ pub fn ask(ids: &[String]) -> Result<Value> {
         ids,
     })
     .expect("a request is JSON");
-    state::write_atomic(&file, &text)
+    eevee_os::fs::write_atomic(&file, text.as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", file.display()))?;
     let started = Instant::now();
     while file.exists() {
@@ -426,9 +429,12 @@ pub fn answer(state: &Path, ask: &Ask, result: Result<Value>) {
         error,
     };
     let path = super::folder(state).join(ANSWER);
-    if let Err(error) = state::write_atomic(
+    if let Err(error) = eevee_os::fs::write_atomic(
         &path,
-        &serde_json::to_string(&answer).expect("an answer is JSON"),
+        serde_json::to_string(&answer)
+            .expect("an answer is JSON")
+            .as_bytes(),
+        0o600,
     ) {
         eprintln!(
             "{} can't write {}: {error}",
@@ -545,9 +551,12 @@ fn read_stopping(state: &Path) -> Option<MemoryStopping> {
 }
 
 fn write_stopping(state: &Path, stopping: &MemoryStopping) {
-    let _ = state::write_atomic(
+    let _ = eevee_os::fs::write_atomic(
         &super::folder(state).join(STOPPING),
-        &serde_json::to_string(stopping).expect("a stop is JSON"),
+        serde_json::to_string(stopping)
+            .expect("a stop is JSON")
+            .as_bytes(),
+        0o600,
     );
 }
 

@@ -112,7 +112,7 @@ pub fn ask(ids: &[String]) -> Result<Value> {
     let asked = Timestamp::now();
     let file = folder.join(ASK);
     let text = serde_json::to_string(&Ask { ids: ids.to_vec() }).expect("a request is JSON");
-    state::write_atomic(&file, &text)
+    eevee_os::fs::write_atomic(&file, text.as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", file.display()))?;
     let started = Instant::now();
     while file.exists() {

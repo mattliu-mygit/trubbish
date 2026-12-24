@@ -1,9 +1,10 @@
 //! Trubbish's state folder, `$XDG_STATE_HOME/trubbish` (default `~/.local/state/trubbish`), and the
 //! files in it that `trubbish run` and the actions share. Prompting Time watches the folder, tells
-//! the page which files changed, and runs `status`.
+//! the page which files changed, and runs `status`. Each file is written whole, for its owner
+//! alone (`eevee_os::fs::write_atomic` at `0o600`): Prompting Time reads them as the same user on
+//! the Mac and as root on its cloud instance.
 
-use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::path::PathBuf;
 
 /// The plugin's name, which names its state folder, and the file name of its start program
 /// (`bin/trubbish`), which the command line of a running `trubbish run` holds.
@@ -32,19 +33,4 @@ pub const AGENT_VIEW: &str = "agent-view.json";
 pub fn dir() -> crate::Result<PathBuf> {
     eevee_os::dirs::state_dir(NAME, None)
         .map_err(|error| format!("can't find the state folder: {error}"))
-}
-
-/// Writes `text` to a temporary file beside `path`, then renames it over `path`, so a reader such
-/// as Prompting Time never sees half of it.
-pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(format!(".{}.tmp", std::process::id()));
-    let written = fs::write(&temporary, text).and_then(|()| fs::rename(&temporary, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
 }

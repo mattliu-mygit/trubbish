@@ -427,7 +427,7 @@ impl Progress {
         let text = serde_json::to_string(self.snapshot()).expect("progress is JSON");
         // Progress that can't be written leaves the page saying a scan runs, without its counts.
         if let Some(file) = &self.file {
-            let _ = state::write_atomic(file, &text);
+            let _ = eevee_os::fs::write_atomic(file, text.as_bytes(), 0o600);
         }
     }
 

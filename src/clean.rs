@@ -314,9 +314,12 @@ fn hand_over(state: &Path, request: &Request, fingerprint: &str) -> Result<()> {
         fingerprint: fingerprint.to_owned(),
         request: request.clone(),
     };
-    state::write_atomic(
+    eevee_os::fs::write_atomic(
         &file,
-        &serde_json::to_string(&saved).expect("a request is JSON"),
+        serde_json::to_string(&saved)
+            .expect("a request is JSON")
+            .as_bytes(),
+        0o600,
     )
     .map_err(|error| format!("can't write {}: {error}", file.display()))?;
     let started = Instant::now();
@@ -685,9 +688,12 @@ pub fn save_for_agent(state: &Path, request: &Request) -> Result<()> {
         fingerprint: confirm::fingerprint(&render(request)),
         request: request.clone(),
     };
-    state::write_atomic(
+    eevee_os::fs::write_atomic(
         &file,
-        &serde_json::to_string(&saved).expect("a request is JSON"),
+        serde_json::to_string(&saved)
+            .expect("a request is JSON")
+            .as_bytes(),
+        0o600,
     )
     .map_err(|error| format!("can't write {}: {error}", file.display()))
 }
@@ -1194,7 +1200,7 @@ pub fn stop() -> Result<()> {
         return Ok(());
     }
     let file = folder.join(STOP);
-    state::write_atomic(&file, &format!("{}\n", Timestamp::now()))
+    eevee_os::fs::write_atomic(&file, format!("{}\n", Timestamp::now()).as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", file.display()))?;
     println!("Trubbish stops cleaning once the item it's on is done; the rest stay selected.");
     Ok(())
@@ -1396,7 +1402,7 @@ fn drop_from_newest_scan(state: &Path, cleaning: &Cleaning) -> Result<()> {
         newest.space.free = free;
     }
     let text = serde_json::to_string(&newest).expect("a scan is JSON");
-    state::write_atomic(&file, &text)
+    eevee_os::fs::write_atomic(&file, text.as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", file.display()))
 }
 
@@ -1477,9 +1483,12 @@ fn apply(cleaning: &mut Cleaning, event: RemoveEvent) -> bool {
 
 pub fn write_progress(state: &Path, cleaning: &Cleaning) {
     let file = state.join(FOLDER).join(PROGRESS);
-    if let Err(error) = state::write_atomic(
+    if let Err(error) = eevee_os::fs::write_atomic(
         &file,
-        &serde_json::to_string(cleaning).expect("progress is JSON"),
+        serde_json::to_string(cleaning)
+            .expect("progress is JSON")
+            .as_bytes(),
+        0o600,
     ) {
         eprintln!(
             "{} can't write {}: {error}",

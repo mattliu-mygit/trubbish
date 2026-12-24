@@ -136,9 +136,10 @@ pub fn run() -> Result<()> {
     }
     if cleaning.is_some() {
         // The remover stops before its next item; the next start ends the clean's progress.
-        let _ = state::write_atomic(
+        let _ = eevee_os::fs::write_atomic(
             &state.join(clean::FOLDER).join(clean::STOP),
-            &format!("{}\n", Timestamp::now()),
+            format!("{}\n", Timestamp::now()).as_bytes(),
+            0o600,
         );
     }
     if sampling.join().is_err() {
@@ -195,7 +196,11 @@ fn scan_once(state: &Path, home: &Path) {
         }
     };
     let scanning = state.join(state::SCANNING);
-    if let Err(error) = state::write_atomic(&scanning, &format!("{}\n", Timestamp::now())) {
+    if let Err(error) = eevee_os::fs::write_atomic(
+        &scanning,
+        format!("{}\n", Timestamp::now()).as_bytes(),
+        0o600,
+    ) {
         eprintln!(
             "{} can't write {}: {error}",
             Timestamp::now(),
@@ -259,7 +264,7 @@ pub fn scan_now() -> Result<String> {
     }
     let _ = progress::report("Asking Trubbish to scan");
     let path = state.join(state::SCAN_NOW);
-    state::write_atomic(&path, &format!("{}\n", Timestamp::now()))
+    eevee_os::fs::write_atomic(&path, format!("{}\n", Timestamp::now()).as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", path.display()))?;
     let started = Instant::now();
     while path.exists() {

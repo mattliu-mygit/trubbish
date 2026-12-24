@@ -800,7 +800,7 @@ pub fn save(state: &Path, scan: &Scan) -> Result<PathBuf> {
         .join(state::SCANS)
         .join(format!("{}.json", started.strftime(FILE_TIME)));
     let text = serde_json::to_string(scan).expect("a scan is JSON");
-    state::write_atomic(&path, &text)
+    eevee_os::fs::write_atomic(&path, text.as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", path.display()))?;
     Ok(path)
 }
@@ -1210,7 +1210,7 @@ pub fn recheck(state: &Path, home: &Path, id: &str) -> Result<Scan> {
     };
     recheck_in(&mut scan, id, &machine, &keep)?;
     let text = serde_json::to_string(&scan).expect("a scan is JSON");
-    state::write_atomic(&file, &text)
+    eevee_os::fs::write_atomic(&file, text.as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", file.display()))?;
     Ok(scan)
 }

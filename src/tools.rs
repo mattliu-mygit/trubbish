@@ -522,7 +522,7 @@ fn filter_view(input: &Value) -> std::result::Result<Value, String> {
         at: Timestamp::now().to_string(),
     };
     let text = serde_json::to_string(&chosen).expect("a view is JSON");
-    state::write_atomic(&path, &text)
+    eevee_os::fs::write_atomic(&path, text.as_bytes(), 0o600)
         .map_err(|error| format!("can't write {}: {error}", path.display()))?;
     let frees: u64 = shown.iter().map(|item| item.private).sum();
     Ok(json!(format!(

@@ -9,12 +9,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::page_types::{MemoryPoint, MemoryTop, Pressure};
-use crate::state;
 
 pub const FILE: &str = "samples.jsonl";
 /// How long the ring keeps samples.
@@ -60,6 +60,7 @@ pub fn append(state: &Path, line: &Line) -> std::io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(path)?;
     file.write_all(format!("{}\n", serde_json::to_string(line).expect("a line is JSON")).as_bytes())
 }
@@ -76,7 +77,7 @@ pub fn read(state: &Path) -> Vec<Line> {
 /// Rewrites the file as `compact` keeps it.
 pub fn rewrite(state: &Path, now: i64) -> std::io::Result<()> {
     let kept = compact(read(state), now);
-    state::write_atomic(&path(state), &render(&kept))
+    eevee_os::fs::write_atomic(&path(state), render(&kept).as_bytes(), 0o600)
 }
 
 fn render(lines: &[Line]) -> String {
