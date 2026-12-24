@@ -288,14 +288,10 @@ ol {
   gap: var(--s-space-4);
 }
 
-/* The map in three calm fills: one accent for what can be deleted, a muted one for what to check
-   first, and gray for the rest, each with labels at 4.5:1 or more; a tile a clean is on is striped,
-   and one it just removed shows green, saying what it freed, as it fades and shrinks. */
-:root {
-  --t-fill-go: light-dark(#a5b4fc, #4f46e5);
-  --t-fill-check: light-dark(#dbe0fb, #35326a);
-  --t-fill-rest: light-dark(#e4e4e7, #3a3a40);
-}
+/* The map in Sigil's three calm fills: the accent for what can be deleted, the muted accent for
+   what to check first, and gray for the rest, each with labels at 4.5:1 or more; a tile a clean is
+   on is striped, and one it just removed shows green, saying what it freed, as it fades and
+   shrinks. */
 
 .t-map .dt-tile {
   transition:
@@ -307,20 +303,20 @@ ol {
 
 .t-map .dt-tile[data-tone="neutral"],
 .t-map .dt-treemap-swatch[data-tone="neutral"] {
-  --dt-tile-fill: var(--t-fill-rest);
-  background-color: var(--t-fill-rest);
+  --dt-tile-fill: var(--s-chart-fill-neutral-subtle);
+  background-color: var(--s-chart-fill-neutral-subtle);
 }
 
 .t-map .dt-tile[data-tone="danger"],
 .t-map .dt-treemap-swatch[data-tone="danger"] {
-  --dt-tile-fill: var(--t-fill-go);
-  background-color: var(--t-fill-go);
+  --dt-tile-fill: var(--s-chart-fill-accent);
+  background-color: var(--s-chart-fill-accent);
 }
 
 .t-map .dt-tile[data-tone="warning"],
 .t-map .dt-treemap-swatch[data-tone="warning"] {
-  --dt-tile-fill: var(--t-fill-check);
-  background-color: var(--t-fill-check);
+  --dt-tile-fill: var(--s-chart-fill-accent-muted);
+  background-color: var(--s-chart-fill-accent-muted);
 }
 
 .t-map .dt-tile[data-busy] {
@@ -440,11 +436,11 @@ ol {
 }
 
 .t-chip[data-verdict="can_be_deleted"]::before {
-  background: var(--t-fill-go);
+  background: var(--s-chart-fill-accent);
 }
 
 .t-chip[data-verdict="check_first"]::before {
-  background: var(--t-fill-check);
+  background: var(--s-chart-fill-accent-muted);
 }
 
 /* The Show filter alone, in a view that offers nothing to clean. */

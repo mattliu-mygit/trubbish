@@ -265,9 +265,12 @@ fn remember(state: &Path, choice: &Choice) -> Result<()> {
         .map_err(|error| format!("can't write {}: {error}", path.display()))
 }
 
-/// The folder of the model lists (`eevee_chat::choices`): `<cache>/trubbish/choices`.
-pub fn lists(home: &Path) -> PathBuf {
-    cache(home).join("trubbish/choices")
+/// The folder of the model lists (`eevee_chat::choices`): `<cache>/choices`, in eevee-os's cache
+/// folder for Trubbish (`$XDG_CACHE_HOME/trubbish`, else `~/.cache/trubbish`).
+fn lists() -> Result<PathBuf> {
+    let cache = eevee_os::dirs::cache_dir("trubbish")
+        .map_err(|error| format!("can't find Trubbish's cache folder: {error}"))?;
+    Ok(cache.join("choices"))
 }
 
 /// Trubbish's chats, as eevee-chat's host runs them.
@@ -301,7 +304,7 @@ impl Product for Trubbish {
     fn open(&self, opening: &Opening) -> std::result::Result<Plan, String> {
         let choice = chat_choice(opening.settings)?;
         let level = chat_level(opening.settings)?;
-        let workdir = workdir(&self.home, opening.chat);
+        let workdir = workdir(opening.chat)?;
         let transcripts = self.store.folder(opening.chat).join("transcript");
         for folder in [&workdir, &transcripts] {
             fs::create_dir_all(folder)
@@ -315,22 +318,16 @@ impl Product for Trubbish {
             transcripts,
             server(&self.state, &self.home)?,
         )?;
-        plan.choices = Some(lists(&self.home));
+        plan.choices = Some(lists()?);
         Ok(plan)
     }
 }
 
-/// `$XDG_CACHE_HOME`, else `~/.cache`.
-fn cache(home: &Path) -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|folder| folder.is_absolute())
-        .unwrap_or_else(|| home.join(".cache"))
-}
-
-/// The agent's folder for `chat`: `<cache>/trubbish/chats/<id>`.
-pub fn workdir(home: &Path, chat: &ChatId) -> PathBuf {
-    cache(home).join("trubbish/chats").join(chat.as_str())
+/// The agent's folder for `chat`: `<cache>/chats/<id>`, in the same cache folder as [`lists`].
+fn workdir(chat: &ChatId) -> Result<PathBuf> {
+    let cache = eevee_os::dirs::cache_dir("trubbish")
+        .map_err(|error| format!("can't find Trubbish's cache folder: {error}"))?;
+    Ok(cache.join("chats").join(chat.as_str()))
 }
 
 /// `trubbish mcp`, with the folders this `trubbish run` uses and the variables that choose its
@@ -808,8 +805,7 @@ pub fn choices(ai: &str, refresh: bool) -> Result<Choices> {
     let ai: Ai = ai
         .parse()
         .map_err(|error: eevee_chat::Error| error.to_string())?;
-    let home = crate::run::home()?;
-    actions::choices(&lists(&home), ai, refresh).map_err(|error| error.to_string())
+    actions::choices(&lists()?, ai, refresh).map_err(|error| error.to_string())
 }
 
 /// `chat-choose [--item <id>] <choice>`, the choice as JSON such as
@@ -825,12 +821,12 @@ pub fn choose(id: Option<&str>, choice: &str) -> Result<ChatResponse> {
     })?;
     let state = state::dir()?;
     let store = store(&state)?;
-    let home = crate::run::home()?;
+    let lists = lists()?;
     let Some(id) = id else {
         if let Some(why) = unrunnable(&choice) {
             return Err(format!("nothing chosen: {why}"));
         }
-        let list = eevee_chat::choices::cached(choice.ai, &lists(&home));
+        let list = eevee_chat::choices::cached(choice.ai, &lists);
         if let Some(why) = list.and_then(|list| choice.unoffered(&list)) {
             return Err(format!("nothing chosen: {why}"));
         }
@@ -838,8 +834,7 @@ pub fn choose(id: Option<&str>, choice: &str) -> Result<ChatResponse> {
         return read(None);
     };
     let chat = chosen(&state, Some(id))?;
-    actions::choose(&store, &chat, choice.clone(), &lists(&home))
-        .map_err(|error| error.to_string())?;
+    actions::choose(&store, &chat, choice.clone(), &lists).map_err(|error| error.to_string())?;
     remember(&state, &choice)?;
     response(&state, &store, &chat)
 }
