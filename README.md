@@ -418,6 +418,12 @@ Time's storage helper, part of its server, which runs as root, works for Trubbis
   agent needs its AI's, which the instance's `--egress` must allow: `api.anthropic.com` for Claude
   Code, `api.devin.ai` and `app.devin.ai` for Devin, `api.openai.com` and `chatgpt.com` for Codex.
 
+## A skill for agents
+
+[`skills/use-trubbish/SKILL.md`](skills/use-trubbish/SKILL.md) tells an agent how to audit the disk
+and memory with Trubbish's actions and leave every clean and stop to your confirmation. Link its
+folder into `~/.agents/skills` or `~/.claude/skills` to give it to your agents.
+
 ## Configuration examples
 
 Scrubbed examples, which the tests load with Trubbish's own loaders; [`examples/README.md`](examples/README.md)

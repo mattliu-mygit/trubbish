@@ -113,6 +113,8 @@ Every product moves to the same eevee commit and Ditto version in one pass.
 - `examples/`: scrubbed examples of `settings.toml` and the shared Keep file, and the environment
   variables Trubbish reads (`examples/README.md`), which `settings.rs`'s, `keep.rs`'s, and
   `main.rs`'s tests check, so a change to a format or a variable changes its example too.
+- `skills/use-trubbish/`: the skill that tells an agent how to use Trubbish's actions, not how to
+  develop it; a change to an action, a verdict, or a safety rule changes it too.
 - `scripts/build-release`: the release archives, one for macOS and one for `linux-x86_64`
   (Prompting Time's cloud instance, built in Docker on its image's Debian), each one folder with
   the manifest, `libexec/trubbish`, and the built page.
