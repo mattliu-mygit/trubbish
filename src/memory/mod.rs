@@ -176,13 +176,10 @@ pub struct Current {
     #[serde(default)]
     pub elevated_since: Option<i64>,
     /// The Mac's CPU since the sample before, 0 to 100 of the whole Mac; 0 unless `cpu_known`.
-    #[serde(default)]
     pub cpu_percent: f64,
     /// False on a first sample, after a gap, or where the counters can't be read.
-    #[serde(default)]
     pub cpu_known: bool,
     /// The Mac's cores; 0 where the counters can't be read.
-    #[serde(default)]
     pub cores: u32,
     /// Largest footprint first.
     pub groups: Vec<Tracked>,
@@ -326,6 +323,44 @@ fn response(state: &Path, now: i64) -> Result<MemoryResponse> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `now.json` as a build before the CPU wrote it is an error naming the file, not a reading
+    /// at 0% CPU; the sampler rewrites it within 10 s.
+    #[test]
+    fn a_reading_without_the_cpu_is_an_error() {
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir_all(folder(state.path())).unwrap();
+        let current = Current {
+            sampled_at: 1_798_050_000,
+            cpu_percent: 31.0,
+            cpu_known: true,
+            cores: 12,
+            ..Current::default()
+        };
+        write_current(state.path(), &current).unwrap();
+        assert_eq!(read_current(state.path()).unwrap(), Some(current.clone()));
+        for field in ["cpu_percent", "cpu_known", "cores"] {
+            let mut old = serde_json::to_value(&current).unwrap();
+            old.as_object_mut().unwrap().remove(field);
+            fs::write(folder(state.path()).join(NOW), old.to_string()).unwrap();
+            let error = read_current(state.path()).unwrap_err();
+            assert!(
+                error.contains("isn't Trubbish's memory reading") && error.contains(field),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_without_busy_seconds_is_an_error() {
+        let group = serde_json::json!({
+            "id": "build:1:1", "kind": "build", "label": "cargo test", "where": null,
+            "footprint": 1, "cpu_percent": 0.0, "idle_seconds": 0, "processes": [],
+            "verdict": {"is": "check_first", "reasons": []}, "how": "stop",
+        });
+        let error = serde_json::from_value::<MemoryGroup>(group).unwrap_err();
+        assert!(error.to_string().contains("busy_seconds"), "{error}");
+    }
 
     #[test]
     fn durations_read_in_the_largest_whole_unit() {

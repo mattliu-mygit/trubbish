@@ -441,7 +441,7 @@ pub fn line(current: &Current) -> ring::Line {
         used: current.used,
         compressed: current.compressed,
         swap_used: current.swap_used,
-        cpu_percent: current.cpu_percent,
+        cpu_percent: current.cpu_known.then_some(current.cpu_percent),
         top: (current.groups.iter())
             .take(ring::TOP_RECENT)
             .map(|tracked| ring::Top {
@@ -851,7 +851,7 @@ mod tests {
         assert_eq!(current.cpu_percent, 31.0);
         assert!(current.cpu_known);
         assert_eq!(current.cores, 12);
-        assert_eq!(line(&current).cpu_percent, 31.0);
+        assert_eq!(line(&current).cpu_percent, Some(31.0));
     }
 
     #[test]
@@ -861,6 +861,8 @@ mod tests {
         assert!(!first.cpu_known);
         assert_eq!(first.cpu_percent, 0.0);
         assert_eq!(first.cores, 12);
+        // The ring keeps it as unknown, so the chart leaves a gap rather than a drop to 0%.
+        assert_eq!(line(&first).cpu_percent, None);
         // The Mac sleeps 2 hours: the ticks since cover the sleep, so this sample is a baseline.
         let woke = sampler.step(&ticks(9000, 90_000), (START + 7200) * 1000, |_| None);
         assert!(!woke.cpu_known);

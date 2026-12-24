@@ -690,7 +690,6 @@ pub struct MemoryGroup {
     /// How long it has used at least 80% of a core in every sample, seconds, as the running
     /// sampler saw it: 0 when it isn't busy, and from 0 again after a gap such as sleep or a
     /// restart of `trubbish run`.
-    #[serde(default)]
     #[ts(type = "number")]
     pub busy_seconds: i64,
     /// Its largest processes, at most 20.
@@ -745,8 +744,9 @@ pub struct MemoryPoint {
     pub used: u64,
     #[ts(type = "number")]
     pub swap_used: u64,
-    /// The Mac's CPU then, 0 to 100 of the whole Mac; 0 when it wasn't known.
-    pub cpu_percent: f64,
+    /// The Mac's CPU then, 0 to 100 of the whole Mac; None when it wasn't known, such as on the
+    /// sampler's first sample or after sleep, where the chart leaves a gap.
+    pub cpu_percent: Option<f64>,
     /// The largest group then.
     pub top: Option<MemoryTop>,
 }

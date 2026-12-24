@@ -559,9 +559,10 @@ export type StopHow = "stop" | "quit";
 
 export type MemoryPoint = { at: number, pressure: Pressure, used: number, swap_used: number, 
 /**
- * The Mac's CPU then, 0 to 100 of the whole Mac; 0 when it wasn't known.
+ * The Mac's CPU then, 0 to 100 of the whole Mac; None when it wasn't known, such as on the
+ * sampler's first sample or after sleep, where the chart leaves a gap.
  */
-cpu_percent: number, 
+cpu_percent: number | null, 
 /**
  * The largest group then.
  */

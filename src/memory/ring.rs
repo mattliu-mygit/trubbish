@@ -36,9 +36,11 @@ pub struct Line {
     pub used: u64,
     pub compressed: u64,
     pub swap_used: u64,
-    /// The Mac's CPU, 0 to 100 of the whole Mac; 0 when it wasn't known. A line without it,
-    /// written before Trubbish read the CPU, doesn't parse and `read` leaves it out.
-    pub cpu_percent: f64,
+    /// The Mac's CPU, 0 to 100 of the whole Mac; null when it wasn't known (`Current::cpu_known`
+    /// false), such as after sleep. Required: a line without it, written before Trubbish read the
+    /// CPU, doesn't parse and `read` leaves it out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub cpu_percent: Option<f64>,
     /// The largest groups, largest first.
     pub top: Vec<Top>,
 }
@@ -184,7 +186,7 @@ mod tests {
             used,
             compressed: 3_000_000_000,
             swap_used: 9_600_000_000,
-            cpu_percent: 0.0,
+            cpu_percent: Some(0.0),
             top: (0..TOP_RECENT as u64)
                 .map(|n| Top {
                     label: format!("cargo test in ~/repos/a-long-worktree-name-{n}"),
@@ -267,7 +269,7 @@ mod tests {
             used: 1,
             compressed: 0,
             swap_used: 0,
-            cpu_percent: 0.0,
+            cpu_percent: Some(0.0),
             top: vec![Top {
                 label: label.into(),
                 footprint: 1,
@@ -279,8 +281,12 @@ mod tests {
     fn a_line_without_cpu_is_skipped() {
         let state = tempfile::tempdir().unwrap();
         let mut with = short(1_798_050_000, "a");
-        with.cpu_percent = 31.0;
+        with.cpu_percent = Some(31.0);
         append(state.path(), &with).unwrap();
+        // A sample whose CPU wasn't known is kept, as unknown.
+        let mut unknown = short(1_798_050_005, "c");
+        unknown.cpu_percent = None;
+        append(state.path(), &unknown).unwrap();
         // A line as Trubbish wrote it before it read the Mac's CPU.
         let mut old = serde_json::to_value(short(1_798_050_010, "b")).unwrap();
         old.as_object_mut().unwrap().remove("cpu_percent");
@@ -288,17 +294,20 @@ mod tests {
         let mut text = fs::read_to_string(&file).unwrap();
         text.push_str(&format!("{old}\n"));
         fs::write(&file, text).unwrap();
-        assert_eq!(read(state.path()), [with]);
+        assert_eq!(read(state.path()), [with, unknown]);
     }
 
     #[test]
     fn history_carries_cpu() {
         let now = 1_798_050_000;
         let mut line = short(now - 10, "a");
-        line.cpu_percent = 31.0;
-        let points = history(&[line], now);
-        assert_eq!(points.len(), 1);
-        assert_eq!(points[0].cpu_percent, 31.0);
+        line.cpu_percent = Some(31.0);
+        let mut unknown = short(now - 5, "a");
+        unknown.cpu_percent = None;
+        let points = history(&[line, unknown], now);
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].cpu_percent, Some(31.0));
+        assert_eq!(points[1].cpu_percent, None);
     }
 
     #[test]
