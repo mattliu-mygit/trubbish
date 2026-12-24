@@ -7,16 +7,16 @@ description = "Trubbish's single binary: Prompting Time's start command (trubbis
 
 [dependencies]
 # The plugin side of Prompting Time's plugin contract, pinned by rev; bump the rev to take a new one.
-prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "3d9924992de8c82b7b43ae26747b62e3672b33cd" }
+prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "6f33b55a03bd822dca681147e499a0a184ad6937" }
 clap = { version = "4", features = ["derive"] }
 # The chat's agent: eevee runs Claude Code, Devin, or Codex, and eevee-chat keeps the chat, runs its
 # host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
 # pinned by one rev, the one prompting-time-plugin pins too, so the build has one eevee-os; bump
 # every rev together to take a new eevee (AGENTS.md). eevee-os holds the mark an agent's
 # processes carry (`eevee_os::agent::started_by_agent`).
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5c850fb3e48e33e9fc2604d48b47708fedd0e5fc" }
-eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5c850fb3e48e33e9fc2604d48b47708fedd0e5fc" }
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5c850fb3e48e33e9fc2604d48b47708fedd0e5fc" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef7633a2e21c13e84946fd3a93733512" }
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef7633a2e21c13e84946fd3a93733512" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef7633a2e21c13e84946fd3a93733512" }
 jiff = "1"
 jsonschema = { version = "0.63", default-features = false }
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
@@ -32,7 +32,7 @@ ts-rs = { version = "12", default-features = false, features = ["serde-compat"] 
 
 [dev-dependencies]
 # eevee's stand-in CLIs (`eevee::fake`), which the chat's blackbox tests put on the PATH.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5c850fb3e48e33e9fc2604d48b47708fedd0e5fc", features = ["fake"] }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef7633a2e21c13e84946fd3a93733512", features = ["fake"] }
 tempfile = "3"
 
 [profile.release]

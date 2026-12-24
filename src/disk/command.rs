@@ -85,7 +85,13 @@ mod tests {
     #[test]
     fn a_grandchild_holding_stdout_doesnt_hold_it_up() {
         let folder = tempfile::tempdir().unwrap();
-        for (left, case) in left_running(folder.path()) {
+        stops_what_it_should(folder.path());
+    }
+
+    /// Runs [`left_running`] and checks that each grandchild in the program's tree when it
+    /// stopped is gone; kills the one that outlives the program by design.
+    fn stops_what_it_should(folder: &Path) {
+        for (left, case) in left_running(folder) {
             match case {
                 Left::InGroup | Left::AtLimit => assert!(gone(left), "{case:?}: {left} still runs"),
                 Left::AfterExit => {
@@ -201,12 +207,11 @@ mod tests {
     }
 
     /// In the remover's Seatbelt sandbox, which may write only in the confirmed item, the runner
-    /// works with no temporary file (`$TMPDIR` doesn't exist) and returns promptly whatever the
-    /// program left running. macOS refuses a sandboxed process the setuid `/bin/ps` the runner
-    /// reads the process table with, so there it stops only the program's own group: a grandchild
-    /// in a group of its own outlives the program even at its limit, though it can't hold Trubbish
-    /// up. Run in a child test process inside the sandbox, with the item's folder in
-    /// `TRUBBISH_SANDBOXED_TEST`.
+    /// works with no temporary file (`$TMPDIR` doesn't exist), returns promptly whatever the
+    /// program left running, and stops what it stops outside: the runner reads the process table
+    /// in-process rather than with the setuid `/bin/ps`, which the sandbox refuses, so at the
+    /// limit it finds and stops a group the program started too. Run in a child test process
+    /// inside the sandbox, with the item's folder in `TRUBBISH_SANDBOXED_TEST`.
     #[cfg(target_os = "macos")]
     #[test]
     fn in_the_removers_sandbox_it_returns_promptly() {
@@ -217,15 +222,7 @@ mod tests {
         const NAME: &str = "disk::command::tests::in_the_removers_sandbox_it_returns_promptly";
         const CHILD: &str = "TRUBBISH_SANDBOXED_TEST";
         if let Some(item) = std::env::var_os(CHILD) {
-            for (left, case) in left_running(Path::new(&item)) {
-                match case {
-                    Left::InGroup => assert!(gone(left), "{case:?}: {left} still runs"),
-                    // At the limit too: the sandbox hides the group it started.
-                    Left::AfterExit | Left::AtLimit => {
-                        unsafe { libc::kill(left, libc::SIGKILL) };
-                    }
-                }
-            }
+            stops_what_it_should(Path::new(&item));
             return;
         }
         let folder = tempfile::tempdir().unwrap();
