@@ -1,4 +1,5 @@
 import type { Item, Node, Scan, ViewResponse } from "./api.gen";
+import type { MemoryGroup, MemoryResponse } from "./memoryTypes";
 
 export const MIB = 2 ** 20;
 export const GIB = 2 ** 30;
@@ -140,3 +141,55 @@ export const mapped = scanOf(
     ],
   },
 );
+
+/** When the memory fixtures were sampled, seconds since 1970. */
+export const AT = 1798050000;
+
+export function memoryGroup(id: string, label: string, footprint: number, is: MemoryGroup["verdict"]["is"], extra: Partial<MemoryGroup> = {}): MemoryGroup {
+  return { id, kind: "build", label, where: "~/repos/app", footprint, cpu_percent: 0, idle_seconds: 7200, busy_seconds: 0, processes: [], verdict: { is, reasons: [] }, how: "stop", ...extra };
+}
+
+export const cargo = memoryGroup("build:41234:1798040000", "cargo test", 6.5e9, "check_first", { cpu_percent: 180, idle_seconds: 0, verdict: { is: "check_first", reasons: ["using CPU now"] } });
+export const vite = memoryGroup("server:5100:1798000000", "vite", 1.2 * GIB, "can_be_stopped", { kind: "server", verdict: { is: "can_be_stopped", reasons: ["idle more than 1 h"] } });
+export const devin = memoryGroup("app:900:1797990000", "Devin", 4.5 * GIB, "check_first", { kind: "app", where: null, how: "quit", idle_seconds: 30, verdict: { is: "check_first", reasons: ["an app"] } });
+export const kernel = memoryGroup("system:0:0", "macOS", 3 * GIB, "never", { kind: "system", where: null, verdict: { is: "never", reasons: ["the system"] } });
+
+/** A file watcher whose folder was deleted, holding a full core for 42 minutes. */
+export const watcher = memoryGroup("other:48211:1798040000", "node watch.js", 180 * MIB, "can_be_stopped", {
+  kind: "other",
+  where: "~/repos/app-old",
+  cpu_percent: 100,
+  idle_seconds: 0,
+  busy_seconds: 42 * 60,
+  verdict: { is: "can_be_stopped", reasons: ["its folder was deleted", "its terminal closed"] },
+});
+
+/** The `memory` action's answer: four groups, the Mac's CPU at 31% of 12 cores, and the last 5 h
+ * of samples, which went to warning, then critical. */
+export function memoryOf(extra: Partial<MemoryResponse> = {}): MemoryResponse {
+  const pressures = ["normal", "warning", "warning", "normal", "critical", "normal"] as const;
+  return {
+    format: 1,
+    sampled_at: AT,
+    pressure: "warning",
+    total: 48 * GIB,
+    used: 42e9,
+    compressed: 3e9,
+    swap_used: 9.6e9,
+    swap_total: 10 * GIB,
+    cpu_percent: 31,
+    cpu_known: true,
+    cores: 12,
+    groups: [cargo, devin, kernel, vite],
+    history: pressures.map((pressure, index) => ({
+      at: AT - (pressures.length - 1 - index) * 3600,
+      pressure,
+      used: (index === 4 ? 46 : 30) * GIB,
+      swap_used: 9e9,
+      cpu_percent: index === 5 ? 31 : 12,
+      top: { label: index === 4 ? "cargo test" : "Devin", footprint: index === 4 ? 6.5e9 : 4.5e9 },
+    })),
+    stopping: null,
+    ...extra,
+  };
+}

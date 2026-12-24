@@ -28,6 +28,12 @@ export const MEMORY_STOPPING_POLL_MS = 1000;
 /** The left column's tabs. */
 export type Tab = "disk" | "memory";
 
+/** What All groups is sorted by: memory held, or CPU used now. */
+export type MemorySort = "memory" | "cpu";
+
+/** What a new chat runs before Trubbish says what the next one starts with. */
+export const FIRST_CHOICE: ChatChoice = { ai: "devin" };
+
 /** Where the page keeps the tab Matt chose last, for the next visit. */
 export const TAB_KEY = "trubbish.tab";
 
@@ -171,6 +177,8 @@ export interface PageState {
   memoryAction: { state: "running" | "failed"; words: string } | null;
   /** Whether All groups shows open; closed at first. */
   groupsOpen: boolean;
+  /** What All groups is sorted by; memory at first. Kept here so each read of memory keeps it. */
+  memorySort: MemorySort;
   /** The group a memory map tile pointed to, marked in All groups, or null. */
   memoryCurrent: string | null;
   /** What the stop shown stopped a moment ago, by ID: the memory map shows each as freed for
@@ -202,7 +210,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {}, listOpen: false, justFreed: [], tab: savedTab(), memory: null, memoryError: null, memoryAction: null, groupsOpen: false, memoryCurrent: null, justStopped: [] });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {}, listOpen: false, justFreed: [], tab: savedTab(), memory: null, memoryError: null, memoryAction: null, groupsOpen: false, memorySort: "memory", memoryCurrent: null, justStopped: [] });
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   // The groups checked in All groups, apart from the disk's items.
@@ -618,6 +626,11 @@ export function createPageStore(link: HostLink) {
       setState((s) => {
         s.groupsOpen = open;
       }),
+    /** Sorts All groups by memory held or by CPU used now. */
+    sortMemory: (by: MemorySort) =>
+      setState((s) => {
+        s.memorySort = by;
+      }),
     /** Marks the group a memory map tile stands for in All groups, opening it. */
     pointGroup: (id: string) =>
       setState((s) => {
@@ -642,6 +655,9 @@ export function createPageStore(link: HostLink) {
       }
       readMemory();
     },
+    /** Asks the agent `text` in a new chat, running what a new chat starts with; the chat beside
+     * the page then shows it. */
+    askAgent: (text: string) => chatAct("chat-send", newChatArgs(text, state.chat?.next ?? FIRST_CHOICE)),
     /** Reads memory again, as Try again does after a read failed. */
     reloadMemory: () => readMemory(),
     /** Asks the clean to stop once the item it's on is done. */

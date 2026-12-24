@@ -24,6 +24,9 @@ export type MemoryGroup = {
   cpu_percent: number;
   /** Seconds since it last used CPU. */
   idle_seconds: number;
+  /** How long it has used at least 80% of a core in every sample, as the running sampler saw it;
+   * 0 when not busy. */
+  busy_seconds: number;
   processes: MemoryProcess[];
   verdict: MemoryVerdict;
   /** stop: SIGTERM, then SIGKILL after 10 s; quit: ask the app to quit. */
@@ -37,6 +40,8 @@ export type MemoryHistoryLine = {
   pressure: MemoryPressure;
   used: number;
   swap_used: number;
+  /** The Mac's CPU then, 0–100 of all its cores. */
+  cpu_percent: number;
   /** The largest group then; null when none was recorded. */
   top: { label: string; footprint: number } | null;
 };
@@ -73,6 +78,13 @@ export type MemoryResponse = {
   compressed: number;
   swap_used: number;
   swap_total: number;
+  /** The Mac's CPU since the sample before, 0–100 of all its cores; 0 while not `cpu_known`. */
+  cpu_percent: number;
+  /** False on the sampler's first sample, after a gap such as sleep, or where the counters can't
+   * be read. */
+  cpu_known: boolean;
+  /** The Mac's cores; 0 where the counters can't be read. */
+  cores: number;
   /** Largest first. */
   groups: MemoryGroup[];
   /** The last 24 h, oldest first. */

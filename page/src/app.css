@@ -695,10 +695,10 @@ ol {
   gap: var(--s-space-16);
 }
 
-/* Memory pressure is a warning or critical: a dot after Memory, which screen readers hear as its
-   alternative text. */
-.t-tabs-warn > .pt-tablist > .pt-tab:last-child::after {
-  content: "" / ", memory pressure high";
+/* Memory pressure is a warning or critical, or else a group has held a full core for 15 minutes: a
+   dot after Memory, which screen readers hear as its alternative text. */
+.t-tabs-warn > .pt-tablist > .pt-tab:last-child::after,
+.t-tabs-busy > .pt-tablist > .pt-tab:last-child::after {
   display: inline-block;
   inline-size: 0.5rem;
   block-size: 0.5rem;
@@ -706,6 +706,14 @@ ol {
   border-radius: 50%;
   background: var(--s-warning);
   vertical-align: middle;
+}
+
+.t-tabs-warn > .pt-tablist > .pt-tab:last-child::after {
+  content: "" / ", memory pressure high";
+}
+
+.t-tabs-busy > .pt-tablist > .pt-tab:last-child::after {
+  content: "" / ", a group is busy";
 }
 
 /* The memory line, and the used-memory bar in the pressure's color. */
@@ -721,6 +729,69 @@ ol {
 
 .t-bar-used[data-pressure="critical"] {
   background: var(--s-error);
+}
+
+/* The Mac's CPU bar is in the warning's color while a group is busy. */
+.t-bar-used[data-busy] {
+  background: var(--s-warning);
+}
+
+.t-cpu-line {
+  margin-block-start: var(--s-space-4);
+}
+
+/* A group that has held a full core for 15 minutes: the notice above the readout, its text and then
+   Show and Ask the agent, which wrap under the text on a narrow page. */
+.t-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-space-8) var(--s-space-12);
+  padding: var(--s-space-8) var(--s-space-12);
+  border: var(--s-border-thin) var(--s-border-style) var(--s-warning);
+  border-radius: var(--s-radius-md);
+  background: var(--s-warning-muted);
+}
+
+.t-notice p {
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.t-notice strong {
+  color: var(--s-warning);
+}
+
+.t-notice code {
+  font-family: var(--s-font-mono);
+  font-size: var(--s-size-xs);
+}
+
+.t-notice-actions {
+  display: flex;
+  gap: var(--s-space-8);
+}
+
+/* A busy group's row in All groups, in the notice's color. */
+.pt-selectable-row:has(> * [data-busy]),
+.t-busy .t-row:has([data-busy]) {
+  background: var(--s-warning-muted);
+}
+
+/* Memory or CPU, which All groups is sorted by, as one segmented control. */
+.t-sort {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-space-4);
+  font-size: var(--s-size-xs);
+}
+
+.t-sort .pt-button[aria-pressed="true"] {
+  background: var(--s-surface-sunken);
+  font-weight: var(--s-weight-semibold);
 }
 
 /* Under the 24 h chart, the same hours as one band, each warning or critical stretch marked. */
@@ -751,4 +822,11 @@ ol {
 
 .t-pressure-run[data-pressure="critical"] {
   background: var(--s-error);
+}
+
+/* The busy group's stretch on the band under the chart. */
+.t-busy-run {
+  position: absolute;
+  inset-block: 0;
+  background: var(--s-warning);
 }

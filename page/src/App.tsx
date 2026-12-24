@@ -6,7 +6,7 @@ import { DiskMap } from "./DiskMap";
 import { Held } from "./Held";
 import { History } from "./History";
 import { Items } from "./Items";
-import { Memory, strained } from "./Memory";
+import { busyNow, Memory, strained } from "./Memory";
 import { Sizes } from "./Sizes";
 import { gone, type PageStore, type Tab } from "./store";
 import { Now, Summary } from "./Summary";
@@ -34,7 +34,7 @@ const TABS: { value: Tab; label: string }[] = [
  * folder by folder, and the last 30 days, each closed until opened. While a scan runs again, the
  * last scan's map and list stay, so its items can still be picked and cleaned. A Memory tab beside
  * Disk shows what uses memory the same calm way (Memory.tsx), with a dot while memory pressure is
- * a warning or critical. */
+ * a warning or critical, or else while a group has held a full core for 15 minutes. */
 
 export function App(props: { store: PageStore }) {
   let page: HTMLElement | undefined;
@@ -66,7 +66,7 @@ export function App(props: { store: PageStore }) {
     >
       <main class="t-page" ref={(element: HTMLElement) => (page = element)}>
         <Tabs
-          class={strained(props.store.state.memory?.pressure) ? "t-tabs t-tabs-warn" : "t-tabs"}
+          class={strained(props.store.state.memory?.pressure) ? "t-tabs t-tabs-warn" : busyNow(props.store.state.memory) ? "t-tabs t-tabs-busy" : "t-tabs"}
           label="What Trubbish shows"
           tabs={TABS}
           value={props.store.state.tab}

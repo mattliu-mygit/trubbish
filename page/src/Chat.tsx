@@ -6,7 +6,7 @@ import { size } from "./format";
 import { offered } from "./Items";
 import { fromHome, middleTruncate } from "./paths";
 import type { MemoryGroup } from "./memoryTypes";
-import { MAX_CLEAN, proposedGroup, proposedGroups, proposedIds, stoppedIds, stopRuns, type PageStore } from "./store";
+import { FIRST_CHOICE, MAX_CLEAN, proposedGroup, proposedGroups, proposedIds, stoppedIds, stopRuns, type PageStore } from "./store";
 
 /** The chat before the first message: empty, its composer starting one. */
 const NONE: ChatState = { format: 1, id: "", status: "idle", items: [], queue: [], queue_held: false, context: null };
@@ -29,7 +29,6 @@ export const STARTER = "Let's do a disk audit and cleanup.";
 export const SUGGESTED = ["What can I delete?", "Free 100 GiB", "What's using memory?"] as const;
 
 /** What a fresh install's first chat runs. */
-const FIRST: ChatChoice = { ai: "devin" };
 
 /** The composer's chip's menu, one item per `chat_level`: its word, and what the level lets the
  * agent do. A level applies from the chat's next message. */
@@ -84,12 +83,19 @@ export function Chat(props: { store: PageStore }) {
   const chat = () => props.store.state.chat;
   // After New chat, or another AI, the panel is empty until the next message starts the new chat.
   const [fresh, setFresh] = createSignal(false);
+  // A chat started outside the panel, such as by the Memory tab's Ask the agent, shows here.
+  createEffect(
+    () => chat()?.chat_id,
+    () => {
+      setFresh(false);
+    },
+  );
   const shown = () => (chat()?.chat_id && !fresh() ? chat() : null);
   /** What the picker shows: the shown chat's choice, else what a new chat starts with. */
   const choice = (): ChatChoice => {
     const now = shown();
     if (now?.ai) return { ai: now.ai, ...(now.model ? { model: now.model } : {}), ...(now.effort ? { effort: now.effort } : {}), ...(now.context_budget ? { context_budget: now.context_budget } : {}) };
-    return chat()?.next ?? FIRST;
+    return chat()?.next ?? FIRST_CHOICE;
   };
   const [choices, setChoices] = createSignal<AgentChoices | undefined>(undefined);
   const [loading, setLoading] = createSignal(false);
