@@ -21,11 +21,13 @@ mod state;
 mod status;
 mod tools;
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use prompting_time_plugin::confirm::{self, Mode};
 use prompting_time_plugin::{RUN_LOCK, run_lock};
 
 use crate::page_types::ViewResponse;
@@ -94,8 +96,6 @@ enum Command {
         /// Each item's path or Docker ID, from the newest scan.
         #[arg(required = true)]
         items: Vec<String>,
-        #[command(flatten)]
-        confirm: ConfirmFlags,
     },
     /// Asks the clean under way to stop once the item it's on is done.
     CleanStop,
@@ -107,8 +107,6 @@ enum Command {
         /// Each group's ID, from `memory`, or `pid:<pid>` for the group a process is in.
         #[arg(required = true)]
         groups: Vec<String>,
-        #[command(flatten)]
-        confirm: ConfirmFlags,
     },
     /// Prints the clean under way, or the last one until dismissed, as JSON.
     CleanProgress,
@@ -226,17 +224,11 @@ enum Command {
     Held,
     /// Puts back what Prompting Time's storage helper holds as <held id>, after Prompting Time's
     /// confirmation.
-    PutBack {
-        held_id: String,
-        #[command(flatten)]
-        confirm: ConfirmFlags,
-    },
+    PutBack { held_id: String },
     /// Sets the chat_level setting, ask or auto, after Prompting Time's confirmation.
     ChatLevel {
         #[arg(value_parser = ["ask", "auto"])]
         level: String,
-        #[command(flatten)]
-        confirm: ConfirmFlags,
     },
     /// Answers the agent's approval (--option, with --guide or without) or question (--answer
     /// for each), after Prompting Time's confirmation.
@@ -251,26 +243,48 @@ enum Command {
         guidance: Option<String>,
         #[arg(long = "answer")]
         answers: Vec<String>,
-        #[command(flatten)]
-        confirm: ConfirmFlags,
     },
 }
 
-/// `--print` or `--expect <fingerprint>`, one of which Prompting Time always passes, spelled out in
-/// full.
-#[derive(clap::Args)]
-#[group(required = true, multiple = false)]
-struct ConfirmFlags {
-    /// Save the request for Prompting Time's confirmation and print its fingerprint; clean nothing.
-    #[arg(long)]
-    print: bool,
-    /// Clean, if the request built now has this fingerprint.
-    #[arg(long, value_name = "FINGERPRINT")]
-    expect: Option<String>,
-}
+/// The actions Prompting Time confirms, whose arguments end with `--print` or `--expect
+/// <fingerprint>` (`confirm::parse`).
+const CONFIRMED: [&str; 5] = [
+    "clean",
+    "put-back",
+    "memory-stop",
+    "chat-level",
+    "chat-answer",
+];
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let mut args: Vec<OsString> = std::env::args_os().collect();
+    // Prompting Time adds a confirm action's flag last; it comes off before clap reads the rest.
+    let confirm = match args.get(1).and_then(|action| action.to_str()) {
+        Some(action) if CONFIRMED.contains(&action) => {
+            let Some(mut words) = (args.iter())
+                .map(|arg| arg.to_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+            else {
+                return failed("an argument isn't UTF-8");
+            };
+            let mode = confirm::parse(&mut words);
+            args = words.into_iter().map(OsString::from).collect();
+            Some(mode)
+        }
+        _ => None,
+    };
+    let parsed = Cli::try_parse_from(&args);
+    // `--help` explains a confirm action too, though it has no --print or --expect.
+    if let Err(error) = &parsed
+        && !error.use_stderr()
+    {
+        error.exit();
+    }
+    let mode = match confirm.transpose() {
+        Ok(mode) => mode,
+        Err(refusal) => return failed(&refusal.to_string()),
+    };
+    let result = match parsed.unwrap_or_else(|error| error.exit()).command {
         Command::Run => run::run(),
         Command::Status => status::print(),
         Command::ScanNow => run::scan_now().map(|said| println!("{said}")),
@@ -309,56 +323,29 @@ fn main() -> ExitCode {
             println!("{}", keep::remove(&state, &home, &shared, &path)?);
             Ok(())
         }),
-        Command::Clean { items, confirm } => {
-            let mode = match confirm.expect {
-                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
-                None => prompting_time_plugin::confirm::Mode::Print,
-            };
-            match clean::clean(&items, &mode) {
-                Ok(()) => Ok(()),
-                Err(clean::Error::Refused(reason)) => Err(reason),
-                Err(clean::Error::Changed) => {
-                    eprintln!(
-                        "trubbish: the items changed after you confirmed, such as a new scan; nothing was cleaned. Prompting Time shows the new request."
-                    );
-                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
-                }
-            }
+        Command::Clean { items } => {
+            return confirmed(
+                mode,
+                |mode| clean::clean(&items, mode),
+                "the items changed after you confirmed, such as a new scan; nothing was cleaned. Prompting Time shows the new request.",
+            );
         }
         Command::Held => held::print(),
-        Command::PutBack { held_id, confirm } => {
-            let mode = match confirm.expect {
-                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
-                None => prompting_time_plugin::confirm::Mode::Print,
-            };
-            match held::put_back(&held_id, &mode) {
-                Ok(()) => Ok(()),
-                Err(clean::Error::Refused(reason)) => Err(reason),
-                Err(clean::Error::Changed) => {
-                    eprintln!(
-                        "trubbish: what Prompting Time holds changed after you confirmed; nothing was put back. Prompting Time shows the new request."
-                    );
-                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
-                }
-            }
+        Command::PutBack { held_id } => {
+            return confirmed(
+                mode,
+                |mode| held::put_back(&held_id, mode),
+                "what Prompting Time holds changed after you confirmed; nothing was put back. Prompting Time shows the new request.",
+            );
         }
         Command::CleanStop => clean::stop(),
         Command::Memory => memory::print(),
-        Command::MemoryStop { groups, confirm } => {
-            let mode = match confirm.expect {
-                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
-                None => prompting_time_plugin::confirm::Mode::Print,
-            };
-            match memory::stop::confirmed(&groups, &mode) {
-                Ok(()) => Ok(()),
-                Err(clean::Error::Refused(reason)) => Err(reason),
-                Err(clean::Error::Changed) => {
-                    eprintln!(
-                        "trubbish: the groups changed after you confirmed; nothing was stopped. Prompting Time shows the new request."
-                    );
-                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
-                }
-            }
+        Command::MemoryStop { groups } => {
+            return confirmed(
+                mode,
+                |mode| memory::stop::confirmed(&groups, mode),
+                "the groups changed after you confirmed; nothing was stopped. Prompting Time shows the new request.",
+            );
         }
         Command::CleanProgress => clean::print_progress(),
         Command::ScanProgress => scan_progress::print(),
@@ -422,21 +409,12 @@ fn main() -> ExitCode {
             print_chat(chat::queue_remove(item.as_deref(), &queue))
         }
         Command::ChatQueueResume { item } => print_chat(chat::queue_resume(item.as_deref())),
-        Command::ChatLevel { level, confirm } => {
-            let mode = match confirm.expect {
-                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
-                None => prompting_time_plugin::confirm::Mode::Print,
-            };
-            match chat::set_level(&level, &mode) {
-                Ok(()) => Ok(()),
-                Err(clean::Error::Refused(reason)) => Err(reason),
-                Err(clean::Error::Changed) => {
-                    eprintln!(
-                        "trubbish: the request changed after you confirmed; the level stays as it was."
-                    );
-                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
-                }
-            }
+        Command::ChatLevel { level } => {
+            return confirmed(
+                mode,
+                |mode| chat::set_level(&level, mode),
+                "the request changed after you confirmed; the level stays as it was.",
+            );
         }
         Command::ChatAnswer {
             item,
@@ -444,36 +422,48 @@ fn main() -> ExitCode {
             option,
             guidance,
             answers,
-            confirm,
         } => {
-            let mode = match confirm.expect {
-                Some(fingerprint) => prompting_time_plugin::confirm::Mode::Expect(fingerprint),
-                None => prompting_time_plugin::confirm::Mode::Print,
-            };
-            match chat::answer(
-                item.as_deref(),
-                &request,
-                option.as_deref(),
-                guidance.as_deref(),
-                answers,
-                &mode,
-            ) {
-                Ok(()) => Ok(()),
-                Err(chat::AnswerError::Refused(reason)) => Err(reason),
-                Err(chat::AnswerError::Changed) => {
-                    eprintln!(
-                        "trubbish: what the agent asks changed after you confirmed; nothing was answered."
-                    );
-                    return ExitCode::from(prompting_time_plugin::confirm::CHANGED_EXIT as u8);
-                }
-            }
+            return confirmed(
+                mode,
+                |mode| {
+                    chat::answer(
+                        item.as_deref(),
+                        &request,
+                        option.as_deref(),
+                        guidance.as_deref(),
+                        answers,
+                        mode,
+                    )
+                },
+                "what the agent asks changed after you confirmed; nothing was answered.",
+            );
         }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(reason) => {
-            eprintln!("trubbish: {reason}");
-            ExitCode::FAILURE
+        Err(reason) => failed(&reason),
+    }
+}
+
+fn failed(reason: &str) -> ExitCode {
+    eprintln!("trubbish: {reason}");
+    ExitCode::FAILURE
+}
+
+/// Runs a confirm action in `mode`, the flag `main` took off its arguments, and when its request
+/// changed after Matt confirmed it, says `changed` and exits 13, which has Prompting Time show the
+/// new request.
+fn confirmed(
+    mode: Option<Mode>,
+    action: impl FnOnce(&Mode) -> std::result::Result<(), clean::Error>,
+    changed: &str,
+) -> ExitCode {
+    match action(&mode.expect("main takes a confirm action's flag off first")) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(clean::Error::Refused(reason)) => failed(&reason),
+        Err(clean::Error::Changed) => {
+            eprintln!("trubbish: {changed}");
+            ExitCode::from(confirm::CHANGED_EXIT as u8)
         }
     }
 }

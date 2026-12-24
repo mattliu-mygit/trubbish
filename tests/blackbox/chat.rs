@@ -179,25 +179,52 @@ fn the_agent_calls_explain_without_asking() {
         started["argv"]
     );
     assert_eq!(started["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "high");
+}
+
+/// `chat-answer` answers the approval the agent waits on once Matt confirms it: `--print` shows
+/// the answer and answers nothing, the agent running the confirmed answer from its shell is
+/// refused, and `--expect` answers it.
+#[test]
+fn an_answer_is_confirmed_and_refused_to_the_agent() {
+    let (trubbish, _running) = scanned();
+    trubbish.ok(&["save-settings", r#"{"chat_level": "ask"}"#]);
+    let sent = trubbish.json(&["chat-send", "--new", "--ai", "claude", "approve"]);
+    let id = sent["chat_id"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let approval = loop {
+        let chat = trubbish.json(&["chat-read"]);
+        if let Some(approval) = kinds(&chat, "approval").pop() {
+            break approval;
+        }
+        assert!(Instant::now() < deadline, "no approval: {chat:#}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let request = approval["id"].as_str().unwrap();
+    let answer = ["chat-answer", "--request", request, "--option", "allow"];
+    let printed = trubbish.ok(&[&answer[..], &["--print"]].concat());
+    let fingerprint = printed
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("fingerprint: ")
+        .unwrap();
+    let confirmed = [&answer[..], &["--expect", fingerprint]].concat();
     let refused = trubbish
-        .command(&[
-            "chat-answer",
-            "--request",
-            "r",
-            "--option",
-            "allow",
-            "--expect",
-            "0",
-        ])
+        .command(&confirmed)
         .env("EEVEE_CHAT_AGENT", &id)
         .output()
         .unwrap();
     assert!(!refused.status.success());
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("agent started this"),
+        String::from_utf8_lossy(&refused.stderr).contains("an agent started this"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
+    let chat = trubbish.json(&["chat-read"]);
+    assert_eq!(kinds(&chat, "approval")[0]["status"], "waiting", "{chat:#}");
+    assert_eq!(trubbish.ok(&confirmed), "Answered the agent.\n");
+    let done = ended(&trubbish, 1);
+    assert_eq!(kinds(&done, "approval")[0]["answer"], "allow", "{done:#}");
 }
 
 #[test]
@@ -872,7 +899,7 @@ fn chat_level_is_confirmed_and_refused_to_the_agent() {
     assert!(!saved.status.success());
     assert_eq!(trubbish.json(&["chat-read"])["level"], "ask");
     // A fingerprint of another request is a change, which Prompting Time asks about again.
-    let changed = trubbish.run(&["chat-level", "auto", "--expect", "0"]);
+    let changed = trubbish.run(&["chat-level", "auto", "--expect", &"0".repeat(64)]);
     assert_eq!(changed.status.code(), Some(13));
     trubbish.ok(&["chat-level", "auto", "--expect", &fingerprint(&printed)]);
     assert_eq!(trubbish.json(&["chat-read"])["level"], "auto");

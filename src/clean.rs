@@ -250,12 +250,6 @@ impl From<String> for Error {
 
 /// `clean <item>… --print | --expect <fingerprint>`.
 pub fn clean(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
-    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
-        return Err(Error::Refused(
-            "a chat's agent started this clean; only you can confirm a clean, on Trubbish's page"
-                .into(),
-        ));
-    }
     let state = state::dir()?;
     let home = run::home()?;
     if run_lock::holder(&state, RUN_LOCK, state::NAME).is_none() {
@@ -273,10 +267,6 @@ pub fn clean(ids: &[String], mode: &Mode) -> std::result::Result<(), Error> {
     let request = plan(&state, &home, disk.as_ref(), ids)?;
     let text = render(&request);
     let shown = state.join(SHOWN);
-    if let Some(parent) = shown.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("can't make {}: {error}", parent.display()))?;
-    }
     match confirm::confirm(mode, &text, &state, Path::new(SHOWN), &mut io::stdout()) {
         Ok(Outcome::Printed) => Ok(()),
         Ok(Outcome::Confirmed) => {

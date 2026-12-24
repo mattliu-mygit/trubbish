@@ -3,8 +3,6 @@
 //! after. `held` lists them for the page; `put-back <held id> --print | --expect <fingerprint>`
 //! moves one back where it was once Matt confirms it, and the helper takes each confirmation once.
 
-use std::fs;
-
 use prompting_time_plugin::confirm::{self, Mode, Outcome, Refusal};
 
 use crate::clean::{Error, shown};
@@ -35,13 +33,6 @@ pub fn print() -> Result<()> {
 
 /// `put-back <held id> --print | --expect <fingerprint>`.
 pub fn put_back(held_id: &str, mode: &Mode) -> std::result::Result<(), Error> {
-    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
-        return Err(Error::Refused(
-            "a chat's agent asked for this; only you put back what Prompting Time holds, on \
-             Trubbish's page"
-                .into(),
-        ));
-    }
     let Some(socket) = disk::helper_socket() else {
         return Err(Error::Refused(
             "Prompting Time holds nothing for Trubbish here: it holds Check first items only on \
@@ -60,10 +51,6 @@ pub fn put_back(held_id: &str, mode: &Mode) -> std::result::Result<(), Error> {
     let text = render(entry);
     let state = state::dir()?;
     let file = state.join(SHOWN);
-    if let Some(parent) = file.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("can't make {}: {error}", parent.display()))?;
-    }
     match confirm::confirm(
         mode,
         &text,

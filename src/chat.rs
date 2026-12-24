@@ -33,7 +33,7 @@
 //! `pid:<pid>`, then `recheck`s the item and cleans it by the new verdict. Check first items it
 //! suggests with `propose`, whose card's Clean these runs the `clean` action Matt confirms, and
 //! whose Add to selection checks them on the page. `clean --expect` and `memory-stop --expect`
-//! refuse a process the agent started (`eevee_os::agent::started_by_agent`).
+//! refuse a process the agent started (`confirm::confirm`, by `eevee_os::agent::started_by_agent`).
 //!
 //! The agent works in a folder of its own, `$XDG_CACHE_HOME/trubbish/chats/<id>` (default
 //! `~/.cache/trubbish/chats/<id>`), outside the state folder, where its approvals' answers wait
@@ -934,11 +934,6 @@ const LEVEL_APPLIES: &str = "it applies from the chat's next message, and new ch
 /// only Matt confirms it: refused when the chat's agent started it.
 pub fn set_level(level: &str, mode: &Mode) -> std::result::Result<(), crate::clean::Error> {
     use crate::clean::Error;
-    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
-        return Err(Error::Refused(
-            "a chat's agent started this; only you change how it runs, on Trubbish's page".into(),
-        ));
-    }
     let text = match level {
         "auto" => format!(
             "Let Trubbish's chat agent run at auto\n  \
@@ -964,10 +959,6 @@ pub fn set_level(level: &str, mode: &Mode) -> std::result::Result<(), crate::cle
     };
     let state = state::dir()?;
     let file = state.join(LEVEL_SHOWN);
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder)
-            .map_err(|error| format!("can't make {}: {error}", folder.display()))?;
-    }
     match confirm::confirm(
         mode,
         &text,
@@ -1007,19 +998,6 @@ pub fn level_of_current(state: &Path, level: &str) -> Result<()> {
         .map_err(|error| error.to_string())
 }
 
-/// Why `chat-answer` answered nothing.
-pub enum AnswerError {
-    Refused(String),
-    /// The answer's text changed after Matt confirmed it; exit with `confirm::CHANGED_EXIT`.
-    Changed,
-}
-
-impl From<String> for AnswerError {
-    fn from(reason: String) -> Self {
-        AnswerError::Refused(reason)
-    }
-}
-
 /// `chat-answer --item <id> --request <request> (--option <option> [--guide <text>] | --answer
 /// <text>…) (--print | --expect <fingerprint>)`, which Prompting Time confirms: answers the
 /// approval the agent waits on with one of its options, with `--guide` rejecting the call once and
@@ -1035,12 +1013,8 @@ pub fn answer(
     guidance: Option<&str>,
     answers: Vec<String>,
     mode: &Mode,
-) -> std::result::Result<(), AnswerError> {
-    if matches!(mode, Mode::Expect(_)) && eevee_os::agent::started_by_agent() {
-        return Err(AnswerError::Refused(
-            "a chat's agent started this; only you answer the agent, on Trubbish's page".into(),
-        ));
-    }
+) -> std::result::Result<(), crate::clean::Error> {
+    use crate::clean::Error;
     let reply = match (option, answers.is_empty()) {
         (Some(option), true) => Reply::Option {
             option: option.to_owned(),
@@ -1048,7 +1022,7 @@ pub fn answer(
         },
         (None, false) if guidance.is_none() => Reply::Answers(answers),
         _ => {
-            return Err(AnswerError::Refused(
+            return Err(Error::Refused(
                 "nothing answered: answer an approval with --option, with --guide or without, \
                  or a question with --answer"
                     .into(),
@@ -1075,15 +1049,15 @@ pub fn answer(
             println!("Answered the agent.");
             Ok(())
         }
-        Err(Refusal::Changed) => Err(AnswerError::Changed),
-        Err(Refusal::TooLarge { bytes }) => Err(AnswerError::Refused(format!(
+        Err(Refusal::Changed) => Err(Error::Changed),
+        Err(Refusal::TooLarge { bytes }) => Err(Error::Refused(format!(
             "the answer is {bytes} bytes, more than the 1 MiB Prompting Time shows; nothing was answered"
         ))),
-        Err(Refusal::Io(error)) => Err(AnswerError::Refused(format!(
+        Err(Refusal::Io(error)) => Err(Error::Refused(format!(
             "can't save {}: {error}",
             file.display()
         ))),
-        Err(refusal) => Err(AnswerError::Refused(refusal.to_string())),
+        Err(refusal) => Err(Error::Refused(refusal.to_string())),
     }
 }
 
