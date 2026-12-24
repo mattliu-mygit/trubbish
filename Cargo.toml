@@ -7,7 +7,7 @@ description = "Trubbish's single binary: Prompting Time's start command (trubbis
 
 [dependencies]
 # The plugin side of Prompting Time's plugin contract, pinned by rev; bump the rev to take a new one.
-prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "37198a5b8879541dcaffd49917d02e717b568d85" }
+prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "fa28e882295c8c65dfb8695a3038afd25346d98e" }
 clap = { version = "4", features = ["derive"] }
 # The chat's agent: eevee runs Claude Code, Devin, or Codex, and eevee-chat keeps the chat, runs its
 # host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
@@ -18,7 +18,6 @@ eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef
 eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef7633a2e21c13e84946fd3a93733512" }
 eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef7633a2e21c13e84946fd3a93733512" }
 jiff = "1"
-jsonschema = { version = "0.63", default-features = false }
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -31,6 +30,9 @@ serde_json = "1"
 ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
 
 [dev-dependencies]
+# Checks the tools' input schemas and the plugin's output against Prompting Time's schemas; the
+# version eevee's crates and prompting-time-plugin use.
+jsonschema = { version = "0.65", default-features = false }
 # eevee's stand-in CLIs (`eevee::fake`), which the chat's blackbox tests put on the PATH.
 eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef7633a2e21c13e84946fd3a93733512", features = ["fake"] }
 tempfile = "3"

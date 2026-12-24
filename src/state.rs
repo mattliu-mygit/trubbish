@@ -20,7 +20,6 @@ pub const SCAN_PROGRESS: &str = "scan-progress.json";
 pub const SCANS: &str = "scans";
 /// One line per scan of the last 30 days, in `scans/` (`history.rs`).
 pub const HISTORY: &str = "history.jsonl";
-pub const SETTINGS: &str = "settings.toml";
 /// The ID of the chat the page shows (`chat.rs`); eevee-chat keeps the chats in `chats/`.
 pub const CHAT: &str = "chat";
 /// The answer to the chat's agent `chat-answer --print` saves for Prompting Time to show.

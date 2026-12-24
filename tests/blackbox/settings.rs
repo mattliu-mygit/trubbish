@@ -50,3 +50,24 @@ fn a_setting_written_as_100_point_0_works() {
     let scan = trubbish.scan_once();
     assert_eq!(scan["smallest"], 100 * MIB);
 }
+
+/// `get-settings` reads the file through the schema too: a value outside it is an error naming
+/// the file and the setting, and nothing is changed.
+#[test]
+fn get_settings_refuses_a_file_outside_the_schema() {
+    let trubbish = Trubbish::new();
+    std::fs::create_dir_all(&trubbish.state).unwrap();
+    let file = trubbish.state.join("settings.toml");
+    std::fs::write(&file, "# mine\nsmallest_mib = 2\n").unwrap();
+    let refused = trubbish.refused(&["get-settings"]);
+    assert!(
+        refused.contains("settings.toml: smallest_mib: 2 is less than the minimum of 16"),
+        "{refused}"
+    );
+    let refused = trubbish.refused(&["save-settings", r#"{"chat_level": "ask"}"#]);
+    assert!(refused.contains("smallest_mib"), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# mine\nsmallest_mib = 2\n"
+    );
+}

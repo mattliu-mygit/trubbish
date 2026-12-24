@@ -106,7 +106,8 @@ Every product moves to the same eevee commit and Ditto version in one pass.
   adds the memory item beside the low-disk one.
 - `src/run.rs`: the start command, which never scans as it starts, its schedule (off by
   default), and `scan-now`; `src/status.rs`: status format 2
-  with the low-disk item; `src/settings.rs`: `schemas/settings.json` in `settings.toml`.
+  with the low-disk item; `src/settings.rs`: the settings Trubbish runs with, from `settings.toml`
+  checked against `schemas/settings.json` by `prompting_time_plugin::settings`.
 - Every child process starts under eevee-os's spawn lock (`eevee_os::spawn::Spawn`), which eevee
   takes for the agents it starts in `trubbish run`; `clippy.toml` refuses std's own `spawn`,
   `output`, and `status`.
