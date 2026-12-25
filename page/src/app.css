@@ -115,8 +115,10 @@ ol {
   border: 1px solid var(--s-border);
 }
 
+/* An h3 under the chat's h2 for its level, at the card's text size, as an h4 was. */
 .t-proposal h3 {
   margin: 0;
+  font-size: inherit;
 }
 
 .t-proposal-items li {

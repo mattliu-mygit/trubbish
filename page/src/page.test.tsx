@@ -1394,6 +1394,8 @@ describe("the chat", () => {
     const card = await within(container).findByRole("region", { name: "Free 153 GiB" });
     // The proposal's title sits under the chat's h2 "Ask Trubbish".
     expect(within(card).getByRole("heading", { level: 3, name: "Free 153 GiB" })).toBeInTheDocument();
+    // At the card's text size, not a browser h3's 1.17em, larger than the h2 above it.
+    expect(/\.t-proposal h3 \{[^}]*font-size: inherit;/.test(appCss)).toBe(true);
     const composer = container.querySelector(".t-chat textarea") as HTMLTextAreaElement;
     fireEvent.input(composer, { target: { value: "What can go?" } });
     const send = container.querySelector(".t-chat button[type=submit]") as HTMLButtonElement;
