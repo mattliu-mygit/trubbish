@@ -1,12 +1,12 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatResponse } from "./api.gen";
 import { AT, cargo, devin, GIB, home, items, kernel, memoryGroup as group, memoryOf, scanOf, viewOf, vite, watcher } from "./fixtures";
 import { busyGroup, cpuPath, cpuView, memoryLine, memoryTiles, memoryView, pressureRuns, stopLabel } from "./Memory";
 import type { MemoryResponse, MemoryStopping } from "./memoryTypes";
 import { SUGGESTED } from "./Chat";
 import { CallError } from "solid-ditto/plugin-page";
-import { TAB_KEY } from "./store";
+import { MEMORY_POLL_MS, TAB_KEY } from "./store";
 import { renderWithFakeHost } from "./test/host";
 import appCss from "./app.css?raw";
 
@@ -391,6 +391,30 @@ describe("the Memory tab", () => {
       expect(container.querySelector(".t-layout")).toHaveClass("t-asking");
     } finally {
       delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
+
+  it("reads memory every 10 seconds only while the page shows, and again as soon as it shows", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let visibility: DocumentVisibilityState = "visible";
+    const visible = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    try {
+      const { actions } = trubbish(memoryOf());
+      let reads = 0;
+      renderWithFakeHost({ actions: { ...actions, memory: () => (reads++, actions.memory()) } });
+      await vi.waitFor(() => expect(reads).toBe(1));
+      await vi.advanceTimersByTimeAsync(MEMORY_POLL_MS);
+      expect(reads).toBe(2);
+      // Hidden, as when Prompting Time's window is: no reads, however long.
+      visibility = "hidden";
+      await vi.advanceTimersByTimeAsync(MEMORY_POLL_MS * 6);
+      expect(reads).toBe(2);
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => expect(reads).toBe(3));
+    } finally {
+      visible.mockRestore();
+      vi.useRealTimers();
     }
   });
 
