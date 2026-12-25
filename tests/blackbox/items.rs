@@ -492,3 +492,65 @@ fn a_tool_s_own_clones_pass_up_only_what_is_in_use() {
         "{cache:#}"
     );
 }
+
+/// Each path in the state folder with its mode, size, and last change and write, to the
+/// nanosecond, so a mode set again, as by a store opened for a read, shows as a change.
+fn state_files(trubbish: &Trubbish) -> Vec<(String, u32, u64, i64, i64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = Vec::new();
+    let mut folders = vec![trubbish.state.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                folders.push(path.clone());
+            }
+            found.push((
+                path.display().to_string(),
+                meta.mode(),
+                meta.size(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Prompting Time reads Trubbish's page again when a file in its state folder changes, so an
+/// action that only reads writes nothing there, not even a folder's mode, or the page would read
+/// again and again.
+#[test]
+fn reading_actions_change_nothing_in_the_state_folder() {
+    let trubbish = Trubbish::new();
+    machine(&trubbish);
+    trubbish.scan_once();
+    let chat = trubbish.json(&["chat-send", "--new", "--ai", "claude", "What can I delete?"]);
+    let chat = chat["chat_id"].as_str().unwrap().to_owned();
+    let before = state_files(&trubbish);
+    let item = trubbish.path("~/repos/idle/target");
+    for args in [
+        &["status"][..],
+        &["view"],
+        &["scan-progress"],
+        &["explain", &item],
+        &["item-tree", &item],
+        &["held"],
+        &["clean-progress"],
+        &["get-settings"],
+        &["chat-read"],
+        &["chat-read", "--item", &chat, "--limit", "1"],
+        &["chat-list"],
+    ] {
+        trubbish.ok(args);
+        assert_eq!(
+            state_files(&trubbish),
+            before,
+            "{args:?} changed the state folder"
+        );
+    }
+}

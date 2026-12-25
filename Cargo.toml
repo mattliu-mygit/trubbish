@@ -14,9 +14,9 @@ clap = { version = "4", features = ["derive"] }
 # pinned by one rev, the one prompting-time-plugin pins too, so the build has one eevee-os; bump
 # every rev together to take a new eevee (AGENTS.md). eevee-os holds the mark an agent's
 # processes carry (`eevee_os::agent::started_by_agent`).
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "55bdc873df69f3f07566a70d1b1d457cc9549ef6" }
-eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "55bdc873df69f3f07566a70d1b1d457cc9549ef6" }
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "55bdc873df69f3f07566a70d1b1d457cc9549ef6" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
 jiff = "1"
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
 libc = "0.2"
@@ -34,7 +34,7 @@ ts-rs = { version = "12", default-features = false, features = ["serde-compat"] 
 # version eevee's crates and prompting-time-plugin use.
 jsonschema = { version = "0.65", default-features = false }
 # eevee's stand-in CLIs (`eevee::fake`), which the chat's blackbox tests put on the PATH.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "55bdc873df69f3f07566a70d1b1d457cc9549ef6", features = ["fake"] }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d", features = ["fake"] }
 tempfile = "3"
 
 [profile.release]

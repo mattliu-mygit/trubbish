@@ -262,10 +262,10 @@ dependencies = [
 [[package]]
 name = "eevee"
 version = "0.1.0"
-source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=55bdc873df69f3f07566a70d1b1d457cc9549ef6#55bdc873df69f3f07566a70d1b1d457cc9549ef6"
+source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=bef9d0f5e6b265285725300b9cf3a87b71c9ea7d#bef9d0f5e6b265285725300b9cf3a87b71c9ea7d"
 dependencies = [
  "base64",
- "eevee-os",
+ "eevee-os 0.1.0 (git+https://github.com/mattliu-mygit/rust-eevee?rev=bef9d0f5e6b265285725300b9cf3a87b71c9ea7d)",
  "eevee-sandbox",
  "flate2",
  "jsonschema",
@@ -280,10 +280,10 @@ dependencies = [
 [[package]]
 name = "eevee-chat"
 version = "0.1.0"
-source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=55bdc873df69f3f07566a70d1b1d457cc9549ef6#55bdc873df69f3f07566a70d1b1d457cc9549ef6"
+source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=bef9d0f5e6b265285725300b9cf3a87b71c9ea7d#bef9d0f5e6b265285725300b9cf3a87b71c9ea7d"
 dependencies = [
  "eevee",
- "eevee-os",
+ "eevee-os 0.1.0 (git+https://github.com/mattliu-mygit/rust-eevee?rev=bef9d0f5e6b265285725300b9cf3a87b71c9ea7d)",
  "jsonschema",
  "libc",
  "serde",
@@ -306,12 +306,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "eevee-os"
+version = "0.1.0"
+source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=bef9d0f5e6b265285725300b9cf3a87b71c9ea7d#bef9d0f5e6b265285725300b9cf3a87b71c9ea7d"
+dependencies = [
+ "etcetera",
+ "libc",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "toml_edit",
+]
+
+[[package]]
 name = "eevee-sandbox"
 version = "0.1.0"
-source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=55bdc873df69f3f07566a70d1b1d457cc9549ef6#55bdc873df69f3f07566a70d1b1d457cc9549ef6"
+source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=bef9d0f5e6b265285725300b9cf3a87b71c9ea7d#bef9d0f5e6b265285725300b9cf3a87b71c9ea7d"
 dependencies = [
  "base64",
- "eevee-os",
+ "eevee-os 0.1.0 (git+https://github.com/mattliu-mygit/rust-eevee?rev=bef9d0f5e6b265285725300b9cf3a87b71c9ea7d)",
  "jsonschema",
  "libc",
  "serde",
@@ -765,7 +778,7 @@ name = "prompting-time-plugin"
 version = "0.1.0"
 source = "git+https://github.com/mattliu-mygit/prompting-time?rev=c8d42f8391e4cf30bccdf1f5e71063ed021c3409#c8d42f8391e4cf30bccdf1f5e71063ed021c3409"
 dependencies = [
- "eevee-os",
+ "eevee-os 0.1.0 (git+https://github.com/mattliu-mygit/rust-eevee?rev=55bdc873df69f3f07566a70d1b1d457cc9549ef6)",
  "jsonschema",
  "security-framework",
  "serde",
@@ -1174,7 +1187,7 @@ dependencies = [
  "clap",
  "eevee",
  "eevee-chat",
- "eevee-os",
+ "eevee-os 0.1.0 (git+https://github.com/mattliu-mygit/rust-eevee?rev=bef9d0f5e6b265285725300b9cf3a87b71c9ea7d)",
  "jiff",
  "jsonschema",
  "libc",
