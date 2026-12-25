@@ -130,10 +130,20 @@ enum Command {
         env: Vec<String>,
     },
     /// Prints the chat, by default the one the page shows, in eevee-chat's format; --item reads
-    /// another without making it the current one.
+    /// another without making it the current one. With --limit, --before, or --after, only a
+    /// window of its items: the newest, the newest before a seq, or the oldest after one.
     ChatRead {
         #[arg(long)]
         item: Option<String>,
+        /// The most items the window holds, 1 to 500; 80 when only --before or --after is given.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Only items before this seq, as the page reads an older window from its oldest item's.
+        #[arg(long, conflicts_with = "after")]
+        before: Option<u64>,
+        /// Only items after this seq.
+        #[arg(long)]
+        after: Option<u64>,
     },
     /// Prints a page of the chats as JSON, newest activity first, and the cursor of the next.
     ChatList {
@@ -357,7 +367,15 @@ fn main() -> ExitCode {
             config_home,
             env,
         } => tools::serve(state_home, home, config_home, &env),
-        Command::ChatRead { item } => print_chat(chat::read(item.as_deref())),
+        Command::ChatRead {
+            item,
+            limit,
+            before,
+            after,
+        } => print_chat(chat::read(
+            item.as_deref(),
+            chat::window(limit, before, after),
+        )),
         Command::ChatList {
             limit,
             before,

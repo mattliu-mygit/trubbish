@@ -195,6 +195,10 @@ describe("the Memory tab", () => {
         queue: [],
         queue_held: false,
         context: null,
+        first_seq: 0,
+        has_older: false,
+        has_newer: false,
+        total: 1,
       },
     };
     const { container } = renderWithFakeHost({ actions });
@@ -229,6 +233,10 @@ describe("the Memory tab", () => {
         queue: [],
         queue_held: false,
         context: null,
+        first_seq: 0,
+        has_older: false,
+        has_newer: false,
+        total: 1,
       },
     };
     const { container } = renderWithFakeHost({ actions });
@@ -386,7 +394,7 @@ describe("the Memory tab", () => {
       context_budget: null,
       next: { ai: "devin" },
       level: "auto",
-      chat: { format: 1, id, status: "idle", items: [{ kind: "user", id: "u1", text, at: 1 }], queue: [], queue_held: false, context: null },
+      chat: { format: 1, id, status: "idle", items: [{ kind: "user", id: "u1", text, at: 1 }], queue: [], queue_held: false, context: null, first_seq: 0, has_older: false, has_newer: false, total: 1 },
     });
     fake.chat = said("a".repeat(32), "Is the pnpm store safe to delete?");
     const { container } = renderWithFakeHost({ actions: { ...actions, "chat-send": (args: string[]) => (fake.sent.push(args), (fake.chat = said("b".repeat(32), args.at(-1)!))) } });

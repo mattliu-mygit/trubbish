@@ -6,6 +6,11 @@ import type { ChatState } from "solid-ditto/chat";
 /** An AI a chat runs, as eevee-chat names it. */
 export type ChatAi = "claude" | "codex" | "devin";
 
+/** A chat with a window of its items (eevee-chat's ChatWindow): `items[i]` is seq `first_seq + i`,
+ * `has_older` and `has_newer` say whether the chat has items before and after them, and `total` is
+ * how many it has in all. */
+export type ChatWindow = ChatState & { first_seq: number; has_older: boolean; has_newer: boolean; total: number };
+
 export type ViewResponse = { format: 1, 
 /**
  * None before the first scan.
@@ -72,11 +77,13 @@ next: ChatChoice,
  */
 level: "ask" | "auto" | null, 
 /**
- * The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
- * from what it read on the disk, so the page draws them with solid-ditto's Markdown, which
- * renders no HTML, no images, and only http(s) links.
+ * The chat in eevee-chat's format, which solid-ditto's AgentChat draws, with the window of
+ * items read (eevee-chat's `ChatWindow`): `chat-read` without a window holds them all, from
+ * seq 0; every other chat action holds the newest. The agent's words come from what it read
+ * on the disk, so the page draws them with solid-ditto's Markdown, which renders no HTML, no
+ * images, and only http(s) links.
  */
-chat: ChatState | null, };
+chat: ChatWindow | null, };
 
 export type ChatChoice = { ai: ChatAi, model?: string, effort?: string, context_budget?: number, };
 

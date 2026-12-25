@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { Treemap, type TreemapTile } from "solid-ditto/viz";
 import type { Cleaning, Item, Node, Scan } from "./api.gen";
 import { busyWords, working } from "./Cleaning";
@@ -132,7 +132,13 @@ export function mapTiles(scan: Scan): MapTile[] {
   const docker = scan.items.filter((item) => item.id.startsWith("docker:"));
   const found = docker.length > 0 ? dockerImage(scan.roots) : null;
   const image = found && ((path: string, bytes: number) => (path === found.path ? imageTiles(found, bytes, docker) : null));
-  const holds = (path: string) => scan.items.some((item) => item.id.startsWith(`${path}/`)) || (found !== null && found.path.startsWith(`${path}/`));
+  // Every folder above an item or Docker's disk image, so `holds` is one lookup rather than a pass
+  // over every item for every folder the map walks.
+  const above = new Set<string>();
+  for (const path of [...scan.items.map((item) => item.id), ...(found ? [found.path] : [])]) {
+    for (let at = path.lastIndexOf("/"); at > 0 && !above.has(path.slice(0, at)); at = path.lastIndexOf("/", at - 1)) above.add(path.slice(0, at));
+  }
+  const holds = (path: string) => above.has(path);
   const groups = scan.roots.flatMap((root, index) =>
     index === 0 ? root.children.map((child) => ({ node: child, path: `${root.name}/${child.name}`, label: child.name })) : [{ node: root, path: root.name, label: root.name }],
   );
@@ -244,10 +250,11 @@ const allTiles = (tiles: MapTile[]) => tiles.flatMap((tile) => [tile, ...(tile.c
  * largest of them. Hovering or focusing a tile names its whole path, or the items it joins, and
  * says a click finds it in the list. Under the key, how many folders Trubbish couldn't read. */
 export function DiskMap(props: { scan: Scan; current: string | null; cleaning: Cleaning | null; justFreed: readonly string[]; onSelect: (id: string) => void }) {
-  const tiles = () => {
+  // Memos, since the map, its key, its selection, and its hover all read them.
+  const tiles = createMemo(() => {
     const removed = wentIds(props.cleaning).filter((id) => !props.justFreed.includes(id));
     return largest(markFreed(markCleaning(mapTiles(withoutRemoved(props.scan, removed)), props.cleaning), props.justFreed, props.cleaning));
-  };
+  });
   const home = () => props.scan.roots[0]?.name;
   const tips = () => {
     const find = "Click to find it in the list.";
@@ -267,7 +274,7 @@ export function DiskMap(props: { scan: Scan; current: string | null; cleaning: C
     return id === null ? undefined : (allTiles(tiles()).find((tile) => tile.members?.includes(id))?.id ?? id);
   };
   const select = (id: string) => props.onSelect(allTiles(tiles()).find((tile) => tile.id === id)?.members?.[0] ?? id);
-  const unreadable = () => unreadableCount(props.scan.roots);
+  const unreadable = createMemo(() => unreadableCount(props.scan.roots));
   return (
     <section class="t-map" aria-label="Disk map" onMouseOver={showPath(tips)} onFocusIn={showPath(tips)}>
       <Treemap

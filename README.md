@@ -143,7 +143,9 @@ message; another AI starts a new chat. Without a size, a model whose context win
 more compacts at 500k. A new chat starts with the last choice, Devin at its
 default model at first (`chat-choice.json` in the state folder). The header's clock lists past chats
 (`chat-list`), searches their titles, and opens one (`chat-open`); its plus starts a new chat. Drag
-the chat's border to widen it.
+the chat's border to widen it. The page reads a chat's newest 80 items (`chat-read --limit 80`), and
+older ones 80 at a time as you ask for them (`--before`), so a long chat reads and draws as fast as
+a short one.
 
 An empty chat offers **Clean up with the agent**, and questions such as **What can I delete?** and
 **Free 100 GiB**. A cleanup goes in two steps:

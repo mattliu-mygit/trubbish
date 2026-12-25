@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Button, Markdown, ShieldIcon } from "solid-ditto";
 import { AgentChat, AgentPicker, ChatHistory, ComposerChip, CONTEXT_BUDGETS, EmptyState, NewChatButton, Suggestions, type Ai, type AgentChoice, type AgentChoices, type ChatProposal, type ChatState, type ChatSummary } from "solid-ditto/chat";
 import type { ChatChoice, Item } from "./api.gen";
@@ -282,10 +282,7 @@ export function Chat(props: { store: PageStore }) {
 function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
   const [added, setAdded] = createSignal<number | null>(null);
   const ids = () => proposedIds(props.proposal.target);
-  const found = () => {
-    const items = props.store.state.view?.scan?.items ?? [];
-    return (ids() ?? []).map((id) => items.find((item) => item.id === id)).filter((item): item is Item => item !== undefined && offered(item));
-  };
+  const found = createMemo(() => (ids() ?? []).map((id) => props.store.item(id)).filter((item): item is Item => item !== undefined && offered(item)));
   const missing = () => (ids()?.length ?? 0) - found().length;
   const home = () => props.store.state.view?.scan?.roots[0]?.name;
   /** A clean is under way, so another waits. */

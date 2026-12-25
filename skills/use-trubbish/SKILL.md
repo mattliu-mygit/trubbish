@@ -133,9 +133,14 @@ confirmation in Prompting Time stops a group; don't `kill` it yourself.
 Trubbish's page has a chat whose agent has Trubbish's tools. You can message it:
 
 ```sh
-bin/trubbish chat-send "What can I delete?"   # prints the chat; the reply arrives later
-bin/trubbish chat-read                         # poll for the reply
+bin/trubbish chat-send "What can I delete?"   # prints the chat's newest 80 items; the reply arrives later
+bin/trubbish chat-read --limit 20              # poll for the reply: the newest 20 items
 ```
+
+`chat-read` alone prints every item of the chat. `--limit N` gives the newest N; `--before <seq>`
+gives the newest before that seq, as for an older page from a read's `first_seq`, and `--after
+<seq>` the oldest after it (80 unless `--limit` says, at most 500). Each read says `first_seq`
+(`items[i]` is seq `first_seq + i`), `has_older`, `has_newer`, and `total`.
 
 Each turn spends on the user's AI account. Its agent may itself clean what Trubbish rates Can be
 deleted, after a go-ahead such as "yes" to its plan; send that go-ahead only when the user asked

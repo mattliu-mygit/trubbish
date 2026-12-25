@@ -1,10 +1,11 @@
-import { createSignal, createStore, flush } from "solid-js";
+import { createMemo, createSignal, createStore, flush, reconcile, snapshot } from "solid-js";
 import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
 import type { AgentChoices, ChatList, ChatReply } from "solid-ditto/chat";
 import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemTreeResponse, ItemView, ScanProgress, ScanProgressResponse, TreeNode, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
 import type { MemoryGroup, MemoryResponse, MemoryStopping } from "./memoryTypes";
 import { offeredNodes, oldFilesNodes } from "./ItemTree";
+import { createReader } from "./reader";
 
 /** The views of the items, filters over one list (Items.tsx). */
 export type View = ItemView;
@@ -127,6 +128,43 @@ export function answerArgs(request: string, reply: ChatReply): string[] {
   return ["--request", request, ...answer];
 }
 
+/** How many of a chat's items the page reads at a time: the newest at first and on each change,
+ * then older ones as the reader asks (eevee-chat's `WINDOW_DEFAULT`). */
+export const CHAT_WINDOW = 80;
+
+/** The most items one `chat-read` returns (eevee-chat's `WINDOW_MAX`). */
+export const CHAT_WINDOW_MAX = 500;
+
+/**
+ * The chat `held` with the items of the window `read` put in by seq (an item changes in place,
+ * keeping its seq, so the read's replaces the held one): one run of items from the oldest held or
+ * read to the newest. A read of another chat, or a window that doesn't meet the items held, as when
+ * more than a window's items came between two reads, is the chat alone. The chat's state (status,
+ * queue, level) is the read's, or with `keepHead` the held one's, for an older window read while
+ * newer reads may have landed.
+ */
+export function mergeChat(held: ChatResponse | null, read: ChatResponse, keepHead = false): ChatResponse {
+  const was = held !== null && held.chat_id === read.chat_id ? held.chat : null;
+  const got = read.chat;
+  if (!was || !got || !held) return read;
+  const wasEnd = was.first_seq + was.items.length;
+  const gotEnd = got.first_seq + got.items.length;
+  if (got.first_seq > wasEnd || gotEnd < was.first_seq) return read;
+  const first = Math.min(was.first_seq, got.first_seq);
+  const end = Math.max(wasEnd, gotEnd);
+  const items = [];
+  for (let seq = first; seq < end; seq++) items.push(seq >= got.first_seq && seq < gotEnd ? got.items[seq - got.first_seq] : was.items[seq - was.first_seq]);
+  const head = keepHead ? held : read;
+  const chat = keepHead ? was : got;
+  return { ...head, chat: { ...chat, items, first_seq: first, has_older: first > 0, has_newer: end < chat.total, total: chat.total } };
+}
+
+/** The arguments of chat-read for the window of `limit` items before `before`, or the newest, of
+ * the chat `item` names, or the current one. */
+export function windowArgs(limit: number, before: number | null = null, item: string | null = null): string[] {
+  return [...(item ? ["--item", item] : []), ...(before !== null ? ["--before", String(before)] : []), "--limit", String(limit)];
+}
+
 export interface PageState {
   /** The newest scan and whether Trubbish runs, or null until first read. */
   view: ViewResponse | null;
@@ -145,7 +183,8 @@ export interface PageState {
   current: string | null;
   /** The clean under way, or the last one until its summary is dismissed; null when none. */
   cleaning: Cleaning | null;
-  /** The chat the page shows, or null until first read. */
+  /** The chat the page shows, or null until first read: its newest `CHAT_WINDOW` items, and the
+   * older ones the reader asked for (`loadOlder`), one run by seq. */
   chat: ChatResponse | null;
   /** Why the last chat action failed, or null. */
   chatError: string | null;
@@ -211,6 +250,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  */
 export function createPageStore(link: HostLink) {
   const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {}, listOpen: false, justFreed: [], tab: savedTab(), memory: null, memoryError: null, memoryAction: null, groupsOpen: false, memorySort: "memory", memoryCurrent: null, justStopped: [] });
+  // The newest scan's items by ID, for what looks up the items it names, such as the agent's cards.
+  const itemsById = createMemo(() => new Map((state.view?.scan?.items ?? []).map((item) => [item.id, item])));
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   // The groups checked in All groups, apart from the disk's items.
@@ -269,10 +310,13 @@ export function createPageStore(link: HostLink) {
       if (files === null || files.some((file) => isScanProgress(file) || file === "scanning")) readScanProgress();
     },
   });
+  /** Reads through the host without piling up identical reads, as change notices come faster than
+   * a read answers while the agent writes. */
+  const reader = createReader(host);
 
   function readScanProgress() {
     const number = ++progressStarted;
-    (host.call("scan-progress") as Promise<ScanProgressResponse>).then(
+    (reader.read("scan-progress") as Promise<ScanProgressResponse>).then(
       ({ progress }) => {
         if (number < progressShown) return;
         progressShown = number;
@@ -290,24 +334,68 @@ export function createPageStore(link: HostLink) {
     );
   }
 
-  /** Shows a chat action's answer, the chat it prints, unless a newer one is shown. */
-  function showChat(number: number, chat: ChatResponse) {
+  /** Puts the chats `reads` printed, windows of it, oldest last, into the chat shown (`mergeChat`),
+   * unless a newer read or action is shown. Reconciled, not replaced, so the conversation redraws
+   * only the items that changed. */
+  function showChat(number: number, ...reads: ChatResponse[]) {
     if (number < chatShown) return;
     chatShown = number;
+    const held = state.chat ? snapshot(state.chat) : null;
+    const chat = reads.reduce<ChatResponse | null>((merged, read) => mergeChat(merged, read), held)!;
     setState((s) => {
-      s.chat = chat;
+      if (s.chat && s.chat.chat_id === chat.chat_id) reconcile(chat, "id")(s.chat);
+      else s.chat = chat;
     });
   }
 
+  /**
+   * Reads the chat again: its newest `CHAT_WINDOW` items, and the older items the page holds of it,
+   * since an answered approval or a finished step changes in place; at most `CHAT_WINDOW_MAX` a
+   * read, as eevee-chat's use-eevee skill says. Without older items held, one read.
+   */
   function readChat() {
     const number = ++chatStarted;
-    (host.call("chat-read") as Promise<ChatResponse>).then(
-      (chat) => showChat(number, chat),
-      (error) =>
-        setState((s) => {
-          s.chatError = message(error);
-        }),
+    (async () => {
+      const newest = (await reader.read("chat-read", windowArgs(CHAT_WINDOW))) as ChatResponse;
+      const reads = [newest];
+      const held = state.chat?.chat;
+      const id = newest.chat_id;
+      if (held && id !== null && state.chat?.chat_id === id && newest.chat) {
+        // From the newest window down to the oldest item held, while they meet.
+        for (let before = newest.chat.first_seq; before > held.first_seq && before <= held.first_seq + held.items.length; ) {
+          const limit = Math.min(CHAT_WINDOW_MAX, before - held.first_seq);
+          reads.push((await reader.read("chat-read", windowArgs(limit, before, id))) as ChatResponse);
+          before -= limit;
+        }
+      }
+      showChat(number, ...reads);
+    })().catch((error) =>
+      setState((s) => {
+        s.chatError = message(error);
+      }),
     );
+  }
+
+  /** Reads the `CHAT_WINDOW` items before the oldest the page holds of the chat shown, for the
+   * conversation's Show older (Ditto's AgentChat `onLoadOlder`); rejects when the read fails, after
+   * saying why. */
+  async function loadOlderChat() {
+    const id = state.chat?.chat_id;
+    const held = state.chat?.chat;
+    if (!id || !held?.has_older) return;
+    try {
+      const older = (await reader.read("chat-read", windowArgs(CHAT_WINDOW, held.first_seq, id))) as ChatResponse;
+      if (state.chat?.chat_id !== id) return;
+      const chat = mergeChat(snapshot(state.chat), older, true);
+      setState((s) => {
+        if (s.chat) reconcile(chat, "id")(s.chat);
+      });
+    } catch (error) {
+      setState((s) => {
+        s.chatError = message(error);
+      });
+      throw error;
+    }
   }
 
   /** Runs the chat action `action`, which prints the chat. An answer goes through Prompting
@@ -337,7 +425,7 @@ export function createPageStore(link: HostLink) {
 
   function readCleaning() {
     const number = ++cleaningStarted;
-    (host.call("clean-progress") as Promise<CleanProgressResponse>).then(
+    (reader.read("clean-progress") as Promise<CleanProgressResponse>).then(
       ({ cleaning }) => {
         if (number < cleaningShown) return;
         cleaningShown = number;
@@ -382,7 +470,7 @@ export function createPageStore(link: HostLink) {
       const wait = stopsCalled > 0 || stopRuns(state.memory?.stopping ?? null) ? MEMORY_STOPPING_POLL_MS : MEMORY_POLL_MS;
       memoryPoll = setTimeout(() => (hidden() ? again() : readMemory()), wait);
     };
-    (host.call("memory") as Promise<MemoryResponse>).then(
+    (reader.read("memory") as Promise<MemoryResponse>).then(
       (memory) => {
         if (number < memoryShown) return again();
         memoryShown = number;
@@ -423,7 +511,7 @@ export function createPageStore(link: HostLink) {
    * clean and a Put back rather than on its files' changes. */
   function readHeld() {
     const number = ++heldStarted;
-    (host.call("held") as Promise<HeldResponse>).then(
+    (reader.read("held") as Promise<HeldResponse>).then(
       (held) => {
         if (number < heldShown) return;
         heldShown = number;
@@ -440,13 +528,17 @@ export function createPageStore(link: HostLink) {
 
   function read() {
     const number = ++started;
-    (host.call("view") as Promise<ViewResponse>).then(
+    (reader.read("view") as Promise<ViewResponse>).then(
       (view) => {
         if (number < shown) return;
         shown = number;
         const agentView = view.agent_view;
         setState((s) => {
-          s.view = view;
+          // Reconciled, not replaced: what the new scan didn't change keeps its place in the
+          // store, so the map, the lists, and the totals redraw only what changed, and a view read
+          // again unchanged, as after keep.json changes, redraws nothing.
+          if (s.view) reconcile(view, "id")(s.view);
+          else s.view = view;
           s.loadError = null;
           if (view.scanning_since === null) s.scanProgress = null;
           // The agent's filter_view switches the list once, when it changes after the page opened.
@@ -485,7 +577,7 @@ export function createPageStore(link: HostLink) {
    * it no longer offers leaves the selection. */
   function readTree(id: string) {
     const number = (treeStarted[id] = (treeStarted[id] ?? 0) + 1);
-    (host.call("item-tree", [id]) as Promise<ItemTreeResponse>).then(
+    (reader.read("item-tree", [id]) as Promise<ItemTreeResponse>).then(
       (tree) => {
         if (number < (treeShown[id] ?? 0)) return;
         treeShown[id] = number;
@@ -528,6 +620,8 @@ export function createPageStore(link: HostLink) {
 
   return {
     state,
+    /** The newest scan's item `id` names, if it has one. */
+    item: (id: string): Item | undefined => itemsById().get(id),
     /** Whether the folder at `path` shows what's in it; `root` folders start open. */
     isOpen: (path: string, root: boolean) => state.open[path] ?? root,
     toggle: (path: string, root: boolean) => {
@@ -712,6 +806,10 @@ export function createPageStore(link: HostLink) {
     /** The chat's actions, which AgentChat and the chat's header call; each prints the chat,
      * which the page shows, and says whether it did what it was asked. */
     chat: {
+      /** Whether the chat shown has items older than those the page holds. */
+      hasOlder: () => state.chat?.chat?.has_older ?? false,
+      /** Reads the items before the oldest held (loadOlderChat). */
+      loadOlder: () => loadOlderChat(),
       send: (text: string) => chatAct("chat-send", state.chat?.chat_id ? ["--item", state.chat.chat_id, text] : [text]),
       /** Starts a new chat with `text`, running `choice`. */
       newChat: (text: string, choice: ChatChoice) => chatAct("chat-send", newChatArgs(text, choice)),

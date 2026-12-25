@@ -102,11 +102,13 @@ pub struct ChatResponse {
     /// before a chat the `chat_level` setting, None while settings.toml can't be read.
     #[ts(type = "\"ask\" | \"auto\" | null")]
     pub level: Option<String>,
-    /// The chat in eevee-chat's format, which solid-ditto's AgentChat draws. The agent's words come
-    /// from what it read on the disk, so the page draws them with solid-ditto's Markdown, which
-    /// renders no HTML, no images, and only http(s) links.
-    #[ts(type = "ChatState | null")]
-    pub chat: Option<eevee_chat::format::Chat>,
+    /// The chat in eevee-chat's format, which solid-ditto's AgentChat draws, with the window of
+    /// items read (eevee-chat's `ChatWindow`): `chat-read` without a window holds them all, from
+    /// seq 0; every other chat action holds the newest. The agent's words come from what it read
+    /// on the disk, so the page draws them with solid-ditto's Markdown, which renders no HTML, no
+    /// images, and only http(s) links.
+    #[ts(type = "ChatWindow | null")]
+    pub chat: Option<eevee_chat::format::ChatWindow>,
 }
 
 /// An AI, model, effort, and context budget for a chat (`chat.rs`), as `chat-choose` takes it.
@@ -812,7 +814,7 @@ pub enum StoppingState {
 }
 
 #[cfg(test)]
-const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n\nimport type { ChatState } from \"solid-ditto/chat\";\n\n/** An AI a chat runs, as eevee-chat names it. */\nexport type ChatAi = \"claude\" | \"codex\" | \"devin\";\n";
+const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n\nimport type { ChatState } from \"solid-ditto/chat\";\n\n/** An AI a chat runs, as eevee-chat names it. */\nexport type ChatAi = \"claude\" | \"codex\" | \"devin\";\n\n/** A chat with a window of its items (eevee-chat's ChatWindow): `items[i]` is seq `first_seq + i`,\n * `has_older` and `has_newer` say whether the chat has items before and after them, and `total` is\n * how many it has in all. */\nexport type ChatWindow = ChatState & { first_seq: number; has_older: boolean; has_newer: boolean; total: number };\n";
 
 /// page/src/api.gen.ts as the types render now; only the test below uses it.
 #[cfg(test)]

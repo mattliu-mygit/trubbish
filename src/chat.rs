@@ -51,9 +51,9 @@ use eevee::spec::{
 };
 use eevee_chat::choice::{self, Choice};
 use eevee_chat::choices::{Ai, Choices};
-use eevee_chat::format::ChatList;
+use eevee_chat::format::{ChatList, ChatWindow};
 use eevee_chat::host::Until;
-use eevee_chat::store::{FileStore, Reply, Steer, Store};
+use eevee_chat::store::{FileStore, Reply, Steer, Store, WINDOW_DEFAULT, Window};
 use eevee_chat::tools::ToolServer;
 use eevee_chat::{ChatId, Host, Keep, Opening, Plan, Product, actions, deny, host};
 use eevee_os::signals;
@@ -693,9 +693,20 @@ fn chosen(state: &Path, id: Option<&str>) -> Result<ChatId> {
     }
 }
 
-/// `chat-read [--item <id>]`, which every other chat action prints too: the chat, by default the
-/// current one, in eevee-chat's format, which the page's AgentChat draws; none before the first.
-pub fn read(id: Option<&str>) -> Result<ChatResponse> {
+/// The window `chat-read --limit/--before/--after` names, or None for the whole chat when none is
+/// given. `--before` or `--after` alone takes eevee-chat's default limit.
+pub fn window(limit: Option<usize>, before: Option<u64>, after: Option<u64>) -> Option<Window> {
+    (limit.is_some() || before.is_some() || after.is_some()).then(|| Window {
+        before,
+        after,
+        limit: limit.unwrap_or(WINDOW_DEFAULT),
+    })
+}
+
+/// `chat-read [--item <id>] [--limit <n>] [--before <seq>] [--after <seq>]`: the chat, by default
+/// the current one, in eevee-chat's format, which the page's AgentChat draws; none before the
+/// first. With a window, only its items (eevee-chat's `read_window`); without one, all of them.
+pub fn read(id: Option<&str>, window: Option<Window>) -> Result<ChatResponse> {
     let state = state::dir()?;
     let chat = match id {
         Some(id) => chosen(&state, Some(id))?,
@@ -716,7 +727,7 @@ pub fn read(id: Option<&str>) -> Result<ChatResponse> {
             }
         },
     };
-    response(&state, &store(&state)?, &chat)
+    response_window(&state, &store(&state)?, &chat, window)
 }
 
 /// `chat-list [--limit <n>] [--before <cursor>] [--query <text>]`: a page of the chats, newest
@@ -746,10 +757,35 @@ fn make_current(state: &Path, chat: &ChatId) -> Result<()> {
         .map_err(|error| format!("can't write {}: {error}", path.display()))
 }
 
+/// What every chat action but `chat-read` prints: the chat with its newest items, as the page
+/// reads it on each change, so an action's answer stays small however long the chat is.
 fn response(state: &Path, store: &FileStore, chat: &ChatId) -> Result<ChatResponse> {
-    let stored = store.read(chat).map_err(|error| error.to_string())?;
-    let read = actions::read(store, chat).map_err(|error| error.to_string())?;
-    let choice = chat_choice(&stored.head.settings).ok();
+    response_window(state, store, chat, Some(Window::newest(WINDOW_DEFAULT)))
+}
+
+/// The chat with the items of `window`, or all of them, as a window of the whole chat.
+fn response_window(
+    state: &Path,
+    store: &FileStore,
+    chat: &ChatId,
+    window: Option<Window>,
+) -> Result<ChatResponse> {
+    let head = store.head(chat).map_err(|error| error.to_string())?;
+    let read = match window {
+        Some(window) => actions::read_window(store, chat, window),
+        None => actions::read(store, chat).map(|chat| {
+            let total = chat.items.len() as u64;
+            ChatWindow {
+                chat,
+                first_seq: 0,
+                has_older: false,
+                has_newer: false,
+                total,
+            }
+        }),
+    }
+    .map_err(|error| error.to_string())?;
+    let choice = chat_choice(&head.settings).ok();
     Ok(ChatResponse {
         format: 1,
         chat_id: Some(chat.to_string()),
@@ -758,7 +794,7 @@ fn response(state: &Path, store: &FileStore, chat: &ChatId) -> Result<ChatRespon
         effort: choice.as_ref().and_then(|choice| choice.effort.clone()),
         context_budget: choice.and_then(|choice| choice.context_budget),
         next: next_choice(state)?.into(),
-        level: stored.head.settings[LEVEL].as_str().map(str::to_owned),
+        level: head.settings[LEVEL].as_str().map(str::to_owned),
         chat: Some(read),
     })
 }
@@ -855,7 +891,7 @@ pub fn choose(id: Option<&str>, choice: &str) -> Result<ChatResponse> {
             return Err(format!("nothing chosen: {why}"));
         }
         remember(&state, &choice)?;
-        return read(None);
+        return read(None, Some(Window::newest(WINDOW_DEFAULT)));
     };
     let chat = chosen(&state, Some(id))?;
     actions::choose(&store, &chat, choice.clone(), &lists).map_err(|error| error.to_string())?;

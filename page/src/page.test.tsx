@@ -946,11 +946,11 @@ describe("an item's folders", () => {
     expect(within(region(container)).queryByRole("checkbox", { name: `Clean old files in ${target}` })).toBeNull();
   });
 
-  it("keeps an item's newest folders when an older read of them answers last", async () => {
+  it("reads an item's folders once more after a read under way, and shows that newest read", async () => {
     const { fake, host, folders } = await opened();
     const busy = structuredClone(tree);
     busy.tree!.children[1].verdict = { is: "in_use", reasons: ["lldb (process 41) holds deps/libapp.rlib"] };
-    // The first read from here answers only once let go, with release still offered; the second at
+    // The first read from here answers only once let go, with release still offered; the next at
     // once, with release in use.
     let letGo: () => void = () => undefined;
     const slow = new Promise<void>((resolve) => (letGo = resolve));
@@ -958,11 +958,15 @@ describe("an item's folders", () => {
     fake.treeRead = () => (++reads === 1 ? slow.then(() => tree) : busy);
     host.send({ type: "changed", files: ["keep.json"] });
     await waitFor(() => expect(reads).toBe(1));
+    // Two more notices during it cost one read, which waits for the first to end.
     host.send({ type: "changed", files: ["keep.json"] });
-    await waitFor(() => expect(within(folders).queryByRole("checkbox")).toBeNull());
-    letGo();
+    host.send({ type: "changed", files: ["keep.json"] });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(within(folders).queryByRole("checkbox")).toBeNull();
+    expect(reads).toBe(1);
+    letGo();
+    await waitFor(() => expect(within(folders).queryByRole("checkbox")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reads).toBe(2);
   });
 
   it("drops a checked folder once its item's folders, read again, no longer offer it", async () => {
@@ -1360,6 +1364,10 @@ describe("the chat", () => {
       queue: [],
       queue_held: false,
       context: CONTEXT,
+      first_seq: 0,
+      has_older: false,
+      has_newer: false,
+      total: 2,
     },
   });
   const region = (container: HTMLElement) => within(container).getByRole("region", { name: "Items" });

@@ -1142,3 +1142,78 @@ fn past_chats_are_listed_newest_first_and_one_opened_takes_the_next_message() {
     assert!(trubbish.refused(&["chat-open", "nope"]).contains("nope"));
     assert_eq!(trubbish.json(&["chat-read"])["chat_id"], first.as_str());
 }
+
+/// A long chat is read a window at a time: `chat-read --limit` gives the newest items, `--before`
+/// the ones before a seq, each with its first seq, whether older or newer ones remain, and the
+/// total; without them, every item. Every other chat action prints the newest 80.
+#[test]
+fn a_long_chat_is_read_a_window_at_a_time() {
+    let trubbish = Trubbish::new();
+    let sent = trubbish.json(&["chat-send", "--new", "--ai", "claude", "first"]);
+    let id = sent["chat_id"].as_str().unwrap().to_owned();
+    // 100 messages, as eevee-chat's file store keeps them, one line each, seq 0 to 99.
+    let lines: String = (0..100)
+        .map(|seq| format!("{}\n", json!({"kind": "user", "id": format!("u{seq}"), "text": format!("message {seq}"), "at": seq})))
+        .collect();
+    std::fs::write(
+        trubbish.state.join(format!("chats/{id}/items.jsonl")),
+        lines,
+    )
+    .unwrap();
+    let texts = |chat: &Value| -> Vec<String> {
+        (chat["chat"]["items"].as_array().unwrap().iter())
+            .map(|item| item["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let window = |chat: &Value| {
+        let chat = &chat["chat"];
+        (
+            chat["first_seq"].clone(),
+            chat["has_older"].clone(),
+            chat["has_newer"].clone(),
+            chat["total"].clone(),
+        )
+    };
+
+    let newest = trubbish.json(&["chat-read", "--limit", "3"]);
+    assert_eq!(texts(&newest), ["message 97", "message 98", "message 99"]);
+    assert_eq!(
+        window(&newest),
+        (json!(97), json!(true), json!(false), json!(100))
+    );
+    let older = trubbish.json(&["chat-read", "--item", &id, "--before", "97", "--limit", "2"]);
+    assert_eq!(texts(&older), ["message 95", "message 96"]);
+    assert_eq!(
+        window(&older),
+        (json!(95), json!(true), json!(true), json!(100))
+    );
+    let after = trubbish.json(&["chat-read", "--after", "97"]);
+    assert_eq!(texts(&after), ["message 98", "message 99"]);
+
+    let whole = trubbish.json(&["chat-read"]);
+    assert_eq!(texts(&whole).len(), 100);
+    assert_eq!(
+        window(&whole),
+        (json!(0), json!(false), json!(false), json!(100))
+    );
+
+    // Stopping adds its own item to the chat; the answer still holds only the newest 80.
+    let stopped = trubbish.json(&["chat-stop"]);
+    let items = stopped["chat"]["items"].as_array().unwrap().len() as u64;
+    let (first, has_older, has_newer, total) = window(&stopped);
+    assert_eq!(items, 80);
+    assert_eq!(first.as_u64().unwrap() + items, total.as_u64().unwrap());
+    assert_eq!((has_older, has_newer), (json!(true), json!(false)));
+
+    assert!(
+        !trubbish
+            .run(&["chat-read", "--before", "5", "--after", "1"])
+            .status
+            .success()
+    );
+    assert!(
+        trubbish
+            .refused(&["chat-read", "--limit", "0"])
+            .contains("at least 1")
+    );
+}
