@@ -1,7 +1,7 @@
 import { createMemo, createSignal, createStore, flush, reconcile, snapshot } from "solid-js";
 import { CallError, connectHost, createReader, type HostLink } from "solid-ditto/plugin-page";
-import type { AgentChoices, ChatList, ChatReply } from "solid-ditto/chat";
-import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemTreeResponse, ItemView, ScanProgress, ScanProgressResponse, TreeNode, ViewResponse } from "./api.gen";
+import type { AgentChoice, AgentChoices, Ai, ChatList, ChatReply } from "solid-ditto/chat";
+import type { ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemTreeResponse, ItemView, ScanProgress, ScanProgressResponse, TreeNode, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
 import type { MemoryGroup, MemoryResponse, MemoryStopping } from "./memoryTypes";
 import { offeredNodes, oldFilesNodes } from "./ItemTree";
@@ -32,7 +32,7 @@ export type Tab = "disk" | "memory";
 export type MemorySort = "memory" | "cpu";
 
 /** What a new chat runs before Trubbish says what the next one starts with. */
-export const FIRST_CHOICE: ChatChoice = { ai: "devin" };
+export const FIRST_CHOICE: AgentChoice = { ai: "devin" };
 
 /** Where the page keeps the tab Matt chose last, for the next visit. */
 export const TAB_KEY = "trubbish.tab";
@@ -93,7 +93,7 @@ export const reducedMotion = () => typeof globalThis.matchMedia === "function" &
 const WENT = ["deleted", "trashed", "held"];
 
 /** The arguments of chat-send for a new chat with `text`, running `choice`. */
-export function newChatArgs(text: string, choice: ChatChoice): string[] {
+export function newChatArgs(text: string, choice: AgentChoice): string[] {
   return [
     "--new",
     `--ai=${choice.ai}`,
@@ -811,12 +811,12 @@ export function createPageStore(link: HostLink) {
       loadOlder: () => loadOlderChat(),
       send: (text: string) => chatAct("chat-send", state.chat?.chat_id ? ["--item", state.chat.chat_id, text] : [text]),
       /** Starts a new chat with `text`, running `choice`. */
-      newChat: (text: string, choice: ChatChoice) => chatAct("chat-send", newChatArgs(text, choice)),
+      newChat: (text: string, choice: AgentChoice) => chatAct("chat-send", newChatArgs(text, choice)),
       /** Chooses the model and effort the shown chat runs from its next message (with `forChat`),
        * and what a new chat starts with. */
-      choose: (choice: ChatChoice, forChat: boolean) => chatAct("chat-choose", [...(forChat && state.chat?.chat_id ? ["--item", state.chat.chat_id] : []), JSON.stringify(choice)]),
+      choose: (choice: AgentChoice, forChat: boolean) => chatAct("chat-choose", [...(forChat && state.chat?.chat_id ? ["--item", state.chat.chat_id] : []), JSON.stringify(choice)]),
       /** The models `ai` offers; `refresh` reads them from its CLI now. */
-      choices: (ai: ChatAi, refresh: boolean) => host.call("chat-choices", refresh ? ["--refresh", ai] : [ai]) as Promise<AgentChoices>,
+      choices: (ai: Ai, refresh: boolean) => host.call("chat-choices", refresh ? ["--refresh", ai] : [ai]) as Promise<AgentChoices>,
       /** A page of the past chats whose title holds `query`, newest first: the first, or the one
        * after `before`, a page's `next`. */
       list: (query: string, before: string | null) => host.call("chat-list", listArgs(query, before)) as Promise<ChatList>,

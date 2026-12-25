@@ -720,7 +720,7 @@ pub fn read(id: Option<&str>, window: Option<Window>) -> Result<ChatResponse> {
                     model: None,
                     effort: None,
                     context_budget: None,
-                    next: next_choice(&state)?.into(),
+                    next: next_choice(&state)?,
                     level: level(&state),
                     chat: None,
                 });
@@ -793,7 +793,7 @@ fn response_window(
         model: choice.as_ref().and_then(|choice| choice.model.clone()),
         effort: choice.as_ref().and_then(|choice| choice.effort.clone()),
         context_budget: choice.and_then(|choice| choice.context_budget),
-        next: next_choice(state)?.into(),
+        next: next_choice(state)?,
         level: head.settings[LEVEL].as_str().map(str::to_owned),
         chat: Some(read),
     })

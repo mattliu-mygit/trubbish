@@ -85,7 +85,7 @@ pub struct ChatResponse {
     /// Its ID, 32 hex digits; None before the first message.
     pub chat_id: Option<String>,
     /// The AI it runs: `claude`, `codex`, or `devin`.
-    #[ts(type = "ChatAi | null")]
+    #[ts(type = "Ai | null")]
     pub ai: Option<String>,
     /// The model it runs, as its CLI's `--model` takes it, such as `claude-opus-5-5-medium-fast`;
     /// None is the CLI's default.
@@ -97,7 +97,8 @@ pub struct ChatResponse {
     pub context_budget: Option<u32>,
     /// What a new chat starts with: the last AI, model, effort, and context budget chosen, else
     /// Devin.
-    pub next: ChatChoice,
+    #[ts(type = "AgentChoice")]
+    pub next: eevee_chat::choice::Choice,
     /// The level the chat's agent runs at, which the composer's chip shows: the chat's own, or
     /// before a chat the `chat_level` setting, None while settings.toml can't be read.
     #[ts(type = "\"ask\" | \"auto\" | null")]
@@ -109,33 +110,6 @@ pub struct ChatResponse {
     /// images, and only http(s) links.
     #[ts(type = "ChatWindow | null")]
     pub chat: Option<eevee_chat::format::ChatWindow>,
-}
-
-/// An AI, model, effort, and context budget for a chat (`chat.rs`), as `chat-choose` takes it.
-#[derive(Serialize, TS)]
-pub struct ChatChoice {
-    #[ts(type = "ChatAi")]
-    pub ai: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub context_budget: Option<u32>,
-}
-
-impl From<eevee_chat::choice::Choice> for ChatChoice {
-    fn from(choice: eevee_chat::choice::Choice) -> Self {
-        ChatChoice {
-            ai: choice.ai.name().to_owned(),
-            model: choice.model,
-            effort: choice.effort,
-            context_budget: choice.context_budget,
-        }
-    }
 }
 
 /// One scan, as `scans/<time>.json` holds it.
@@ -814,7 +788,7 @@ pub enum StoppingState {
 }
 
 #[cfg(test)]
-const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n\nimport type { ChatState } from \"solid-ditto/chat\";\n\n/** An AI a chat runs, as eevee-chat names it. */\nexport type ChatAi = \"claude\" | \"codex\" | \"devin\";\n\n/** A chat with a window of its items (eevee-chat's ChatWindow): `items[i]` is seq `first_seq + i`,\n * `has_older` and `has_newer` say whether the chat has items before and after them, and `total` is\n * how many it has in all. */\nexport type ChatWindow = ChatState & { first_seq: number; has_older: boolean; has_newer: boolean; total: number };\n";
+const HEADER: &str = "// Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with\n// `npm run generate:types`.\n\nimport type { AgentChoice, Ai, ChatWindow } from \"solid-ditto/chat\";\n";
 
 /// page/src/api.gen.ts as the types render now; only the test below uses it.
 #[cfg(test)]
@@ -825,7 +799,6 @@ fn render() -> String {
         ItemView::decl(&config),
         AgentView::decl(&config),
         ChatResponse::decl(&config),
-        ChatChoice::decl(&config),
         Scan::decl(&config),
         Space::decl(&config),
         Node::decl(&config),

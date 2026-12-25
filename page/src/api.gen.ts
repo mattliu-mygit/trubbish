@@ -1,15 +1,7 @@
 // Generated from src/page_types.rs by ts-rs; don't edit. Regenerate with
 // `npm run generate:types`.
 
-import type { ChatState } from "solid-ditto/chat";
-
-/** An AI a chat runs, as eevee-chat names it. */
-export type ChatAi = "claude" | "codex" | "devin";
-
-/** A chat with a window of its items (eevee-chat's ChatWindow): `items[i]` is seq `first_seq + i`,
- * `has_older` and `has_newer` say whether the chat has items before and after them, and `total` is
- * how many it has in all. */
-export type ChatWindow = ChatState & { first_seq: number; has_older: boolean; has_newer: boolean; total: number };
+import type { AgentChoice, Ai, ChatWindow } from "solid-ditto/chat";
 
 export type ViewResponse = { format: 1, 
 /**
@@ -51,7 +43,7 @@ chat_id: string | null,
 /**
  * The AI it runs: `claude`, `codex`, or `devin`.
  */
-ai: ChatAi | null, 
+ai: Ai | null, 
 /**
  * The model it runs, as its CLI's `--model` takes it, such as `claude-opus-5-5-medium-fast`;
  * None is the CLI's default.
@@ -70,7 +62,7 @@ context_budget: number | null,
  * What a new chat starts with: the last AI, model, effort, and context budget chosen, else
  * Devin.
  */
-next: ChatChoice, 
+next: AgentChoice, 
 /**
  * The level the chat's agent runs at, which the composer's chip shows: the chat's own, or
  * before a chat the `chat_level` setting, None while settings.toml can't be read.
@@ -84,8 +76,6 @@ level: "ask" | "auto" | null,
  * images, and only http(s) links.
  */
 chat: ChatWindow | null, };
-
-export type ChatChoice = { ai: ChatAi, model?: string, effort?: string, context_budget?: number, };
 
 export type Scan = { format: 1, 
 /**

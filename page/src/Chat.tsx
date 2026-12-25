@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Button, Markdown, ShieldIcon } from "solid-ditto";
 import { AgentChat, AgentPicker, ChatHistory, ComposerChip, CONTEXT_BUDGETS, EmptyState, NewChatButton, Suggestions, type Ai, type AgentChoice, type AgentChoices, type ChatProposal, type ChatState, type ChatSummary } from "solid-ditto/chat";
-import type { ChatChoice, Item } from "./api.gen";
+import type { Item } from "./api.gen";
 import { size } from "./format";
 import { offered } from "./Items";
 import { fromHome, middleTruncate } from "./paths";
@@ -38,7 +38,7 @@ const LEVELS = [
 ] as const;
 
 /** `choice` compacting at `budget`, or at its AI's default without one. */
-export function withBudget(choice: ChatChoice, budget: number | undefined): ChatChoice {
+export function withBudget(choice: AgentChoice, budget: number | undefined): AgentChoice {
   const { ai, model, effort } = choice;
   return { ai, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(budget ? { context_budget: budget } : {}) };
 }
@@ -92,7 +92,7 @@ export function Chat(props: { store: PageStore }) {
   );
   const shown = () => (chat()?.chat_id && !fresh() ? chat() : null);
   /** What the picker shows: the shown chat's choice, else what a new chat starts with. */
-  const choice = (): ChatChoice => {
+  const choice = (): AgentChoice => {
     const now = shown();
     if (now?.ai) return { ai: now.ai, ...(now.model ? { model: now.model } : {}), ...(now.effort ? { effort: now.effort } : {}), ...(now.context_budget ? { context_budget: now.context_budget } : {}) };
     return chat()?.next ?? FIRST_CHOICE;
