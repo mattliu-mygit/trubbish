@@ -1,11 +1,10 @@
 import { createMemo, createSignal, createStore, flush, reconcile, snapshot } from "solid-js";
-import { CallError, connectHost, type HostLink } from "solid-ditto/plugin-page";
+import { CallError, connectHost, createReader, type HostLink } from "solid-ditto/plugin-page";
 import type { AgentChoices, ChatList, ChatReply } from "solid-ditto/chat";
 import type { ChatAi, ChatChoice, ChatResponse, CleanProgressResponse, Cleaning, HeldResponse, Item, ItemTreeResponse, ItemView, ScanProgress, ScanProgressResponse, TreeNode, ViewResponse } from "./api.gen";
 import { offered, VIEWS } from "./Items";
 import type { MemoryGroup, MemoryResponse, MemoryStopping } from "./memoryTypes";
 import { offeredNodes, oldFilesNodes } from "./ItemTree";
-import { createReader } from "./reader";
 
 /** The views of the items, filters over one list (Items.tsx). */
 export type View = ItemView;

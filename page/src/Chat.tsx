@@ -190,6 +190,9 @@ export function Chat(props: { store: PageStore }) {
       </Show>
       <AgentChat
         state={shown()?.chat ?? NONE}
+        // A new chat, still empty, has no older items, whatever the chat it replaces holds.
+        hasOlder={shown() !== null && props.store.chat.hasOlder()}
+        onLoadOlder={props.store.chat.loadOlder}
         label="Message Trubbish"
         placeholder="Ask about your disk, memory, or CPU…"
         header={

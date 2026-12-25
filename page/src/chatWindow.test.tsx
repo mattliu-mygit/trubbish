@@ -1,4 +1,4 @@
-import { waitFor, within } from "@testing-library/dom";
+import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { onSettled } from "solid-js";
 import { createFakeHost, type HostLink } from "solid-ditto/plugin-page";
@@ -133,6 +133,20 @@ describe("a long chat", () => {
     expect(store.state.chat!.chat!.items).toHaveLength(161);
     // Reconciled: an item that didn't change is the same object in the store.
     expect(store.state.chat!.chat!.items[110]).toBe(unchanged);
+  });
+
+  it("reads the items before the oldest shown when the reader asks AgentChat for older messages, and shows them", async () => {
+    const { fake, actions } = longChat(200);
+    const { container } = renderStore(actions);
+    const chat = within(container);
+    await chat.findByText("message 199");
+    expect(chat.queryByText("message 119")).toBeNull();
+
+    fireEvent.click(await chat.findByRole("button", { name: "Show older messages" }));
+    await chat.findByText("message 119");
+    expect(fake.reads.at(-1)).toEqual(["--item", ID, "--before", "120", "--limit", String(CHAT_WINDOW)]);
+    expect(chat.getByText("message 40")).toBeInTheDocument();
+    expect(chat.queryByText("message 39")).toBeNull();
   });
 
   it("reads once more, not once per notice, for change notices that come while a read runs", async () => {
