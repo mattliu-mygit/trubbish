@@ -36,7 +36,8 @@ const NARROW_TABS = [...TABS, { value: "ask", label: "Ask" }];
 
 /** Whether the element `observe` takes is narrower than `STACK_BELOW`, measured as SplitPane
  * measures itself (its `clientWidth`, again on each resize), so the two agree on when the page is
- * narrow. Unmeasured, as before the first layout, it isn't narrow. */
+ * narrow. Unmeasured, as before the first layout, it isn't narrow. Widening keeps the store's
+ * `asking` on purpose: narrowing again lands back on Ask, so the chat stays one tap away. */
 function createNarrow() {
   const [width, setWidth] = createSignal(0);
   let element: HTMLElement | undefined;
