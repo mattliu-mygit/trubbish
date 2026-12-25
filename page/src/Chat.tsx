@@ -194,6 +194,8 @@ export function Chat(props: { store: PageStore }) {
         hasOlder={shown() !== null && props.store.chat.hasOlder()}
         onLoadOlder={props.store.chat.loadOlder}
         label="Message Trubbish"
+        // Under the h2 "Ask Trubbish", a proposal's or a question's title is an h3.
+        headingLevel={3}
         placeholder="Ask about your disk, memory, or CPU…"
         header={
           <>
@@ -292,7 +294,7 @@ function Proposal(props: { store: PageStore; proposal: ChatProposal }) {
   const cleaning = () => props.store.state.cleaning !== null && props.store.state.cleaning.finished_at === null;
   return (
     <section class="t-proposal" aria-label={props.proposal.title}>
-      <h4>{props.proposal.title}</h4>
+      <h3>{props.proposal.title}</h3>
       <Show when={props.proposal.body}>{(body) => said(body)}</Show>
       <Show when={ids()}>
         <p class="t-quiet">Suggested:</p>
@@ -348,7 +350,7 @@ function MemoryProposal(props: { store: PageStore; proposal: ChatProposal }) {
   const busy = () => stopRuns(props.store.state.memory?.stopping ?? null) || props.store.state.memoryAction?.state === "running";
   return (
     <section class="t-proposal" aria-label={props.proposal.title}>
-      <h4>{props.proposal.title}</h4>
+      <h3>{props.proposal.title}</h3>
       <Show when={props.proposal.body}>{(body) => said(body)}</Show>
       <p class="t-quiet">Suggested:</p>
       <ul class="t-proposal-items">

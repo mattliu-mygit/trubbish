@@ -1391,7 +1391,9 @@ describe("the chat", () => {
     fake.chat = proposing([]);
     fake.sendRefuses = "Trubbish can't save the message";
     const { container } = renderWithFakeHost({ actions });
-    await within(container).findByRole("region", { name: "Free 153 GiB" });
+    const card = await within(container).findByRole("region", { name: "Free 153 GiB" });
+    // The proposal's title sits under the chat's h2 "Ask Trubbish".
+    expect(within(card).getByRole("heading", { level: 3, name: "Free 153 GiB" })).toBeInTheDocument();
     const composer = container.querySelector(".t-chat textarea") as HTMLTextAreaElement;
     fireEvent.input(composer, { target: { value: "What can go?" } });
     const send = container.querySelector(".t-chat button[type=submit]") as HTMLButtonElement;

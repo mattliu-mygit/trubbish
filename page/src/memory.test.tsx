@@ -199,6 +199,7 @@ describe("the Memory tab", () => {
     };
     const { container } = renderWithFakeHost({ actions });
     const card = await within(container).findByRole("region", { name: "Free 7.2 GiB of memory" });
+    expect(within(card).getByRole("heading", { level: 3, name: "Free 7.2 GiB of memory" })).toBeInTheDocument();
     await waitFor(() => expect(card.querySelectorAll(".t-proposal-items li")).toHaveLength(2));
     expect(card).toHaveTextContent("2 no longer running or not stoppable");
     fireEvent.click(within(card).getByRole("button", { name: "Stop these" }));
