@@ -62,6 +62,33 @@ ol {
   block-size: 36rem;
 }
 
+/* The page's measure of its width (App's createNarrow), as tall as the frame, as the layout is. */
+.t-frame {
+  block-size: 100%;
+}
+
+/* In a narrow pane the chat has a tab of its own: on Disk or Memory it isn't drawn, but stays in
+   the document so a draft and the thread's place last; on Ask, the tabs, then the chat filling the
+   rest of the pane, its thread scrolling in its own box. */
+.t-paging > .sc-split-pane {
+  display: none;
+}
+
+.t-asking {
+  block-size: 100%;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+/* As specific as the stacked chat's 36rem above, and after it, so the chat fills the pane. */
+.t-layout.t-asking .t-chat {
+  block-size: 100%;
+}
+
+/* Ask's own panel is empty: the chat under the tabs is what it shows. */
+.t-asking .t-tabs {
+  gap: 0;
+}
+
 /* Ditto's Jump to latest sits at the conversation's end edge rather than its middle, so it doesn't
    cover a proposal's Add to selection, and the conversation's end scrolls clear of it. */
 .t-chat .sc-thread-jump {

@@ -1,5 +1,5 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatLocalTime } from "solid-ditto";
 import { CallError } from "solid-ditto/plugin-page";
 import type { ChatSummary, ContextTokens } from "solid-ditto/chat";
@@ -1684,5 +1684,54 @@ describe("the chat", () => {
     host.send({ type: "changed", files: ["scans/x.json"] });
     await waitFor(() => expect(fake.views).toBeGreaterThan(2));
     expect(shown()).toBe("temporary");
+  });
+});
+
+describe("in a narrow pane", () => {
+  /** Lays every element out `width` pixels wide, as Ditto's SplitPane and the page measure. */
+  const wide = (width: number) => Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width });
+  afterEach(() => {
+    delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+  });
+  const tabNames = (container: HTMLElement) => within(within(container).getByRole("tablist", { name: "What Trubbish shows" })).getAllByRole("tab").map((tab) => tab.textContent);
+  const rule = (selector: string) => {
+    const css = appCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    const at = css.indexOf(`${selector} {`);
+    return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+  };
+
+  it("gives the chat a tab of its own beside Disk and Memory, rather than stacking it under the whole page", async () => {
+    wide(420);
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("button", { name: "Scan now" });
+    expect(tabNames(container)).toEqual(["Disk", "Memory", "Ask"]);
+    const layout = container.querySelector(".t-layout") as HTMLElement;
+    const chat = container.querySelector(".t-chat") as HTMLElement;
+    // On Disk, the chat isn't drawn under the page; it stays in the document, so its draft lasts.
+    expect(layout).toHaveClass("t-paging");
+    expect(rule(".t-paging > .sc-split-pane")).toMatch(/display:\s*none/);
+    fireEvent.click(within(container).getByRole("tab", { name: "Ask" }));
+    await waitFor(() => expect(within(container).getByRole("tab", { name: "Ask" })).toHaveAttribute("aria-selected", "true"));
+    expect(layout).toHaveClass("t-asking");
+    expect(within(container).queryByRole("button", { name: "Scan now" })).toBeNull();
+    expect(container.querySelector(".t-chat")).toBe(chat);
+    // The tabs, then the chat filling the rest of the pane.
+    expect(rule(".t-asking")).toMatch(/block-size:\s*100%/);
+    expect(rule(".t-layout.t-asking .t-chat")).toMatch(/block-size:\s*100%/);
+    fireEvent.click(within(container).getByRole("tab", { name: "Disk" }));
+    await within(container).findByRole("button", { name: "Scan now" });
+    expect(layout).toHaveClass("t-paging");
+    expect(container.querySelector(".t-chat")).toBe(chat);
+  });
+
+  it("keeps the chat beside the page, with no Ask tab, once the pane is wide enough for both", async () => {
+    wide(1280);
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("button", { name: "Scan now" });
+    expect(tabNames(container)).toEqual(["Disk", "Memory"]);
+    expect(container.querySelector(".t-layout")).not.toHaveClass("t-paging");
+    expect(container.querySelector(".sc-split-pane .t-chat")).not.toBeNull();
   });
 });

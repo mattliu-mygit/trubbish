@@ -207,6 +207,9 @@ export interface PageState {
   justFreed: string[];
   /** The left column's tab, Disk or Memory, as Matt chose it last. */
   tab: Tab;
+  /** Whether the Ask tab shows, which the page has only in a narrow pane, where the chat has a tab
+   * of its own rather than sitting beside the page; false at first, and kept for this visit only. */
+  asking: boolean;
   /** What uses memory now and in the last 24 h, or null until first read. */
   memory: MemoryResponse | null;
   /** Why the last read of memory failed, or null. */
@@ -248,7 +251,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * reads can answer in either order; an answer older than one already shown is dropped.
  */
 export function createPageStore(link: HostLink) {
-  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {}, listOpen: false, justFreed: [], tab: savedTab(), memory: null, memoryError: null, memoryAction: null, groupsOpen: false, memorySort: "memory", memoryCurrent: null, justStopped: [] });
+  const [state, setState] = createStore<PageState>({ view: null, loadError: null, open: {}, action: null, itemView: "can_be_deleted", openItem: null, current: null, cleaning: null, chat: null, chatError: null, highlighted: [], held: null, heldAction: null, scanProgress: null, scanProgressAt: 0, trees: {}, listOpen: false, justFreed: [], tab: savedTab(), asking: false, memory: null, memoryError: null, memoryAction: null, groupsOpen: false, memorySort: "memory", memoryCurrent: null, justStopped: [] });
   // The newest scan's items by ID, for what looks up the items it names, such as the agent's cards.
   const itemsById = createMemo(() => new Map((state.view?.scan?.items ?? []).map((item) => [item.id, item])));
   // The checked items' IDs. The page keeps them, not the list, so they stay checked in every view.
@@ -714,6 +717,13 @@ export function createPageStore(link: HostLink) {
       saveTab(tab);
       setState((s) => {
         s.tab = tab;
+        s.asking = false;
+      });
+    },
+    /** Shows the Ask tab, in a narrow pane. */
+    ask: () => {
+      setState((s) => {
+        s.asking = true;
       });
     },
     /** The groups checked in All groups. */
@@ -759,8 +769,13 @@ export function createPageStore(link: HostLink) {
       readMemory();
     },
     /** Asks the agent `text` in a new chat, running what a new chat starts with; the chat beside
-     * the page then shows it. */
-    askAgent: (text: string) => chatAct("chat-send", newChatArgs(text, state.chat?.next ?? FIRST_CHOICE)),
+     * the page then shows it, or in a narrow pane the Ask tab, which it opens. */
+    askAgent: (text: string) => {
+      setState((s) => {
+        s.asking = true;
+      });
+      return chatAct("chat-send", newChatArgs(text, state.chat?.next ?? FIRST_CHOICE));
+    },
     /** Reads memory again, as Try again does after a read failed. */
     reloadMemory: () => readMemory(),
     /** Asks the clean to stop once the item it's on is done. */

@@ -378,6 +378,22 @@ describe("the Memory tab", () => {
     expect(fake.sent[0].at(-1)).toBe("Why is node watch.js in ~/repos/app-old using a full core, and should it stop?");
   });
 
+  it("in a narrow pane, Ask the agent opens the Ask tab, where its chat shows", async () => {
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 420 });
+    try {
+      localStorage.setItem(TAB_KEY, "memory");
+      const { fake, actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher] }));
+      const { container } = renderWithFakeHost({ actions });
+      const notice = await within(container).findByRole("region", { name: "Busy" });
+      fireEvent.click(within(notice).getByRole("button", { name: "Ask the agent" }));
+      await waitFor(() => expect(fake.sent).toHaveLength(1));
+      await waitFor(() => expect(tab(container, "Ask")).toHaveAttribute("aria-selected", "true"));
+      expect(container.querySelector(".t-layout")).toHaveClass("t-asking");
+    } finally {
+      delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
+
   it("after New chat, Ask the agent starts a chat and the panel shows it", async () => {
     localStorage.setItem(TAB_KEY, "memory");
     const { fake, actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher] }));
