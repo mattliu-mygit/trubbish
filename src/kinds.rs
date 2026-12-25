@@ -28,7 +28,7 @@ pub struct Kind {
     pub if_unused: Verdict,
     /// Why it is or isn't temporary, as the page and `explain` say it.
     pub why: &'static str,
-    /// The checkouts in it are the tool's own, which it clones again, such as Whooper's review
+    /// The checkouts in it are the tool's own, which it clones again, such as Wooper's review
     /// checkouts: one passes up to it only being in use or kept (`checks::judge_nested`), not
     /// Check first. Elsewhere a checkout makes what holds it no safer, as a git dependency's does
     /// a `node_modules`.
@@ -155,10 +155,10 @@ const GOPLS: Tool = Tool {
     lock: None,
     programs: &["gopls"],
 };
-const WHOOPER: Tool = Tool {
-    name: "Whooper",
+const WOOPER: Tool = Tool {
+    name: "Wooper",
     lock: None,
-    programs: &["whooper"],
+    programs: &["wooper"],
 };
 const CODEX: Tool = Tool {
     name: "Codex",
@@ -310,17 +310,17 @@ pub const KINDS: &[Kind] = &[
         old_files: false,
     },
     Kind {
-        id: "whooper-cache",
-        label: "Whooper's cache",
-        matches: Match::Home(&[".cache/whooper/*"]),
+        id: "wooper-cache",
+        label: "Wooper's cache",
+        matches: Match::Home(&[".cache/wooper/*"]),
         checks: &[
-            Check::ToolLock(&WHOOPER),
+            Check::ToolLock(&WOOPER),
             Check::Processes,
             Check::RecentWrites,
         ],
         remove: Remove::Rm,
         if_unused: Verdict::CanBeDeleted,
-        why: "Whooper clones and builds it again for its next review",
+        why: "Wooper clones and builds it again for its next review",
         owns_checkouts: true,
         parts: false,
         old_files: false,
@@ -809,7 +809,7 @@ mod tests {
                     vec![
                         folder("uv", vec![]),
                         folder(
-                            "whooper",
+                            "wooper",
                             vec![folder("checkouts", vec![folder("pr-1", vec![])])],
                         ),
                     ],
@@ -828,10 +828,7 @@ mod tests {
                 "/home/me/repos/app",
                 Markers(Markers::CARGO_TOML.0 | Markers::PACKAGE_JSON.0 | Markers::GIT_FILE.0),
             ),
-            (
-                "/home/me/.cache/whooper/checkouts/pr-1",
-                Markers::GIT_FOLDER,
-            ),
+            ("/home/me/.cache/wooper/checkouts/pr-1", Markers::GIT_FOLDER),
         ]
         .into_iter()
         .map(|(path, markers)| (PathBuf::from(path), markers))
@@ -844,9 +841,9 @@ mod tests {
                 ("/home/me/repos/app/target".into(), "cargo-target"),
                 ("/home/me/repos/app/node_modules".into(), "node-modules"),
                 ("/home/me/.cache/uv".into(), "uv-cache"),
-                ("/home/me/.cache/whooper/checkouts".into(), "whooper-cache"),
+                ("/home/me/.cache/wooper/checkouts".into(), "wooper-cache"),
                 // A checkout in a cache is an item, which the cache is no safer than.
-                ("/home/me/.cache/whooper/checkouts/pr-1".into(), "git-clone",),
+                ("/home/me/.cache/wooper/checkouts/pr-1".into(), "git-clone",),
                 (
                     "/home/me/.codex/sessions/2026/11".into(),
                     "codex-transcripts"

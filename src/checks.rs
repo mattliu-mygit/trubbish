@@ -197,7 +197,7 @@ pub fn judge_parts(item: &mut Item, if_unused: &Verdict, keep: &Keep, recent_hou
 /// item holding one In use is In use too, and written recently only when both are, and one holding a Kept item is Kept, each with a reason
 /// naming the item inside, such as `holds .worktrees/b, which is in use: holds 2 commits on no
 /// remote`; one that would be Can be deleted holding one to Check first is Check first, but for a
-/// checkout in a kind that owns its checkouts (`Kind::owns_checkouts`), such as Whooper's clones in
+/// checkout in a kind that owns its checkouts (`Kind::owns_checkouts`), such as Wooper's clones in
 /// its cache, which passes up only being in use or kept. Items are taken deepest first, so a
 /// verdict passes up through every item holding it. Docker's items hold no path and nest in
 /// nothing.
@@ -865,7 +865,7 @@ mod tests {
         let disk = fake(
             json!([
                 {"pid": 52, "name": "uv", "cwd": "/home/research", "files": ["/home/.cache/uv/.lock"]},
-                {"pid": 60, "name": "whooper"}
+                {"pid": 60, "name": "wooper"}
             ]),
             json!({}),
             json!(null),
@@ -875,10 +875,10 @@ mod tests {
             check(*uv, &path("/home/.cache/uv"), 0, &disk),
             (true, "uv (process 52) holds uv's lock, .lock".into())
         );
-        let whooper = &by_id("whooper-cache").unwrap().checks[0];
+        let wooper = &by_id("wooper-cache").unwrap().checks[0];
         assert_eq!(
-            check(*whooper, &path("/home/.cache/whooper/checkouts"), 0, &disk),
-            (true, "Whooper is running (whooper, process 60)".into())
+            check(*wooper, &path("/home/.cache/wooper/checkouts"), 0, &disk),
+            (true, "Wooper is running (wooper, process 60)".into())
         );
         let idle = fake(json!([]), json!({}), json!(null));
         assert_eq!(

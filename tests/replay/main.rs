@@ -336,7 +336,7 @@ fn session_one(helper: bool) {
     // Removed: build caches no Go build or gopls was using.
     fx.data("~/Library/Caches/go-build", 8 * DAY);
     fx.data("~/Library/Caches/gopls", 9 * DAY);
-    fx.data("~/.cache/whooper/go-build", 8 * DAY);
+    fx.data("~/.cache/wooper/go-build", 8 * DAY);
     fx.data("~/Library/Caches/Yarn", 40 * DAY);
     // Removed: clean worktrees whose every commit was pushed.
     fx.worktree("~/repos/app-merged", 20 * DAY, json!({}));
@@ -393,7 +393,7 @@ fn session_one(helper: bool) {
             ),
             removed("~/Library/Caches/go-build", CanBeDeleted),
             removed("~/Library/Caches/gopls", CanBeDeleted),
-            removed("~/.cache/whooper/go-build", CanBeDeleted),
+            removed("~/.cache/wooper/go-build", CanBeDeleted),
             removed("~/Library/Caches/Yarn", CanBeDeleted),
             removed("~/repos/app-merged", CheckFirst("files git doesn't track")),
             removed("~/scratch/tool-a/target", CanBeDeleted),
@@ -436,9 +436,9 @@ fn session_two(helper: bool) {
         json!({"uncommitted": 1745}),
     );
     fx.worktree("~/repos/app-feature-x", 2 * HOUR, json!({}));
-    // Kept: Whooper was running, so its checkouts were in use.
-    fx.data("~/.cache/whooper/checkouts", 3 * DAY);
-    fx.process(202, "whooper", "~/plugins/whooper", &[]);
+    // Kept: Wooper was running, so its checkouts were in use.
+    fx.data("~/.cache/wooper/checkouts", 3 * DAY);
+    fx.process(202, "wooper", "~/plugins/wooper", &[]);
     // Kept: agent history.
     fx.data("~/.claude/projects/-home-repos-app", 2 * HOUR);
     fx.data("~/.codex/sessions/2026/09", 90 * DAY);
@@ -482,7 +482,7 @@ fn session_two(helper: bool) {
             kept("~/repos/app-stack", InUse("17 commits on no remote")),
             kept("~/repos/service-poc", InUse("1745 uncommitted files")),
             kept("~/repos/app-feature-x", WrittenRecently("written 2 h ago")),
-            kept("~/.cache/whooper/checkouts", InUse("Whooper is running")),
+            kept("~/.cache/wooper/checkouts", InUse("Wooper is running")),
             kept(
                 "docker:volume:service_mysql-data",
                 InUse("service-mysql-1 (running)"),
@@ -544,9 +544,9 @@ fn session_three(helper: bool) {
     // Kept: Codex's app-server was running.
     fx.data("~/.codex/sessions/2026/10", 60 * DAY);
     fx.process(303, "codex", "~/repos", &[]);
-    // Kept: Whooper was running.
-    fx.data("~/.cache/whooper/checkouts", 5 * HOUR);
-    fx.process(304, "whooper", "~/.cache/whooper/checkouts/pr-9", &[]);
+    // Kept: Wooper was running.
+    fx.data("~/.cache/wooper/checkouts", 5 * HOUR);
+    fx.process(304, "wooper", "~/.cache/wooper/checkouts/pr-9", &[]);
     // Kept: /tmp worktrees changed in the last 24 hours, and one a process works in.
     fx.worktree("/tmp/wt-recent", 5 * HOUR, json!({}));
     fx.worktree("/tmp/wt-busy", 3 * DAY, json!({}));
@@ -610,7 +610,7 @@ fn session_three(helper: bool) {
             kept("~/repos/hosted/target", InUse("cargo (process 301)")),
             kept("~/.cache/uv", InUse("holds uv's lock")),
             kept("~/.codex/sessions/2026/10", InUse("Codex is running")),
-            kept("~/.cache/whooper/checkouts", InUse("Whooper is running")),
+            kept("~/.cache/wooper/checkouts", InUse("Wooper is running")),
             kept(
                 "docker:volume:service_mysql-data",
                 InUse("service-mysql-1 (running)"),

@@ -468,10 +468,7 @@ mod tests {
             proc(
                 11,
                 10,
-                &[
-                    "/home/me/.local/share/pt/plugins/whooper/bin/whooper",
-                    "run",
-                ],
+                &["/home/me/.local/share/pt/plugins/wooper/bin/wooper", "run"],
                 "/",
             ),
             proc(

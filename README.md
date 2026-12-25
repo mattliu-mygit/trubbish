@@ -24,14 +24,14 @@ read or measure in full, since that went unchecked.
 
 Trubbish labels what it recognizes: Rust `target/` folders beside a `Cargo.toml`, `node_modules`
 beside a `package.json`, git worktrees and repositories, the uv, Go, gopls, npm, pnpm, Yarn, pip,
-and Homebrew caches, Whooper's cache, Codex and Claude Code transcripts, and Docker's volumes,
+and Homebrew caches, Wooper's cache, Codex and Claude Code transcripts, and Docker's volumes,
 images, and build cache. Anything else stays in the size list and is never offered.
 
 Each item is checked against the machine, not any app's records:
 
 - **Processes:** a process works in it or holds a file in it, or, for build output, works anywhere
   in its project.
-- **Tool lock:** its tool holds its lock (uv's `.lock`) or runs (`gopls`, Whooper, Codex).
+- **Tool lock:** its tool holds its lock (uv's `.lock`) or runs (`gopls`, Wooper, Codex).
 - **Containers:** a Docker container uses the volume, was made from the image, or, running, mounts
   a folder in it or one that holds it, such as a project mounted for its `node_modules`. Trubbish
   asks Docker only when its daemon already runs, so a scan never starts OrbStack's or Docker

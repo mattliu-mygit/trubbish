@@ -361,7 +361,7 @@ ol {
   color: var(--s-text-secondary);
 }
 
-/* A tile too narrow for about 8 characters shows no label, rather than "whoop…"; its name, value,
+/* A tile too narrow for about 8 characters shows no label, rather than "woop…"; its name, value,
    and path stay in its accessible name and tooltip. */
 .t-map .dt-tile {
   container-type: inline-size;

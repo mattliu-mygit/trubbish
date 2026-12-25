@@ -295,18 +295,18 @@ describe("the summary", () => {
     const { fake, actions } = trubbish(viewOf(null, { scanning_since: "2026-12-23T10:00:00Z" }));
     fake.progress = progressOf({
       tiles: [
-        tileOf("/private/tmp/whooper-gaps-oom", 40, { children: [tileOf("/private/tmp/whooper-gaps-oom/target", 30)] }),
+        tileOf("/private/tmp/wooper-gaps-oom", 40, { children: [tileOf("/private/tmp/wooper-gaps-oom/target", 30)] }),
         tileOf("/private/tmp/review", 20, { children: [tileOf("/private/tmp/review/target", 15), tileOf("/private/tmp/review/src", 2)] }),
       ],
     });
     const { container } = renderWithFakeHost({ actions });
     const map = await within(container).findByRole("region", { name: "Disk map so far" });
-    const tile = within(map).getByRole("button", { name: /^whooper-gaps-oom\/target, 30\.0 GiB$/ });
+    const tile = within(map).getByRole("button", { name: /^wooper-gaps-oom\/target, 30\.0 GiB$/ });
     expect(within(map).getByRole("button", { name: /^review\/target, 15\.0 GiB$/ })).toBeInTheDocument();
     // A name seen once keeps its short label.
     expect(within(map).getByRole("button", { name: /^src, 2\.0 GiB$/ })).toBeInTheDocument();
     fireEvent.mouseOver(tile);
-    expect(tile).toHaveAttribute("title", "/private/tmp/whooper-gaps-oom/target");
+    expect(tile).toHaveAttribute("title", "/private/tmp/wooper-gaps-oom/target");
   });
 
   it("draws the map as the scan builds it, with its counts and the log of what it has seen, newest first", async () => {
