@@ -2,7 +2,7 @@ import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatLocalTime } from "solid-ditto";
 import { CallError } from "solid-ditto/plugin-page";
-import type { ChatSummary, ContextUsage } from "solid-ditto/chat";
+import type { ChatSummary, ContextTokens } from "solid-ditto/chat";
 import type { ChatResponse, Cleaning, CleaningItem, Held, Item, ItemTreeResponse, Node, ScanProgress, ScanTile, TreeNode, ViewResponse } from "./api.gen";
 import { GIB, home, item, items, mapped, node, scanOf, temporary, viewOf } from "./fixtures";
 import { shortTime } from "./format";
@@ -1334,9 +1334,9 @@ describe("what happens while the agent cleans", () => {
 describe("the chat", () => {
   const target = "/home/me/repos/app/target";
   const merged = "/home/me/repos/app-merged";
-  /** The chat's context as eevee-chat says it, with its last turn's tokens and the chat's total,
-   * which Ditto's ChatState doesn't type yet. */
-  const CONTEXT: ContextUsage = {
+  /** The chat's context as eevee-chat says it, with its last turn's tokens and the chat's total
+   * (Ditto's ContextTokens). */
+  const CONTEXT: ContextTokens = {
     used: 312_000,
     window: 1_000_000,
     compacts_at: 500_000,
