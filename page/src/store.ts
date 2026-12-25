@@ -784,7 +784,7 @@ export function createPageStore(link: HostLink) {
     dismissClean: () => act("Dismissing…", () => host.call("clean-dismiss").then(readCleaning)),
     /**
      * Add to selection on the agent's proposal: checks each of `ids` the newest scan offers for
-     * cleaning, keeping what was checked, highlights their rows for a moment, shows a view that
+     * cleaning, keeping what was checked, shows Disk, highlights their rows for a moment, shows a view that
      * has them all when the one shown doesn't, and scrolls the first of them into view. Returns how
      * many it checked.
      */
@@ -793,7 +793,11 @@ export function createPageStore(link: HostLink) {
       if (offeredNow.length === 0) return 0;
       setSelected(new Set([...selected(), ...offeredNow.map((item) => item.id)]));
       clearTimeout(unhighlight);
+      // The list is on Disk: show it, from Memory or from a narrow pane's Ask tab.
+      saveTab("disk");
       setState((s) => {
+        s.tab = "disk";
+        s.asking = false;
         s.listOpen = true;
         s.highlighted = offeredNow.map((item) => item.id);
         const shownNow = VIEWS.find((view) => view.value === s.itemView)?.shows;

@@ -1620,6 +1620,28 @@ describe("the chat", () => {
     expect(card.textContent).toContain("Checked 2 items in the list");
   });
 
+  it("Add to selection shows Disk, where the rows it checked are, from the Ask tab of a narrow pane or from Memory", async () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 420 });
+    try {
+      localStorage.setItem("trubbish.tab", "memory");
+      const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+      fake.chat = proposing([target]);
+      const { container } = renderWithFakeHost({ actions: { ...actions, memory: () => ({ format: 1, pressure: "normal", groups: [], history: [] }) } });
+      fireEvent.click(await within(container).findByRole("tab", { name: "Ask" }));
+      const card = await within(container).findByRole("region", { name: "Free 153 GiB" });
+      fireEvent.click(within(card).getByRole("button", { name: "Add to selection" }));
+      await waitFor(() => expect(within(container).getByRole("tab", { name: "Disk" })).toHaveAttribute("aria-selected", "true"));
+      expect(within(region(container)).getByRole("checkbox", { name: target })).toBeChecked();
+      expect(scrolled).toEqual([region(container).querySelector(`.pt-selectable-row[data-key="${target}"]`)]);
+    } finally {
+      delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
+
   it("Clean these asks Prompting Time to confirm cleaning exactly the card's items the newest scan offers", async () => {
     const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
     fake.chat = proposing([target, merged, "/home/me/gone"]);
