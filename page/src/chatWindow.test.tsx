@@ -1,5 +1,5 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { onSettled } from "solid-js";
 import { createFakeHost, type HostLink } from "solid-ditto/plugin-page";
 import type { ChatResponse, ChatWindow } from "./api.gen";
@@ -99,7 +99,6 @@ function renderStore(actions: Record<string, (args: string[]) => unknown>) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
   Element.prototype.scrollIntoView = () => undefined;
 });
 

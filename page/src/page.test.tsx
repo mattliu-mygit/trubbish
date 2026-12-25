@@ -1547,8 +1547,7 @@ describe("the chat", () => {
   });
 
   it("opens the chat, the main view, at 60% of the page, leaving the page beside it at least 360 pixels", async () => {
-    const kept = new Map<string, string>([["trubbish.chat.width", "384"]]);
-    vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) });
+    localStorage.setItem("trubbish.chat.width", "384");
     const { actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
     const border = await within(container).findByRole("separator", { name: "Resize the chat" });
@@ -1557,12 +1556,10 @@ describe("the chat", () => {
     expect(chatWidth(1440)).toBe(864);
     expect(chatWidth(1020)).toBe(612);
     expect(chatWidth(700)).toBe(360);
-    vi.unstubAllGlobals();
   });
 
   it("the chat sits in a pane whose border Matt drags, its width kept for the next visit", async () => {
-    const kept = new Map<string, string>([["trubbish.chat.width.v2", "500"]]);
-    vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) });
+    localStorage.setItem("trubbish.chat.width.v2", "500");
     const { actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
     const border = await within(container).findByRole("separator", { name: "Resize the chat" });
@@ -1570,8 +1567,7 @@ describe("the chat", () => {
     expect(container.querySelector(".sc-split-pane .t-chat")).not.toBeNull();
     expect(container.querySelector(".sc-split-main .t-page")).not.toBeNull();
     fireEvent.keyDown(border, { key: "ArrowLeft" });
-    expect(kept.get("trubbish.chat.width.v2")).toBe("516");
-    vi.unstubAllGlobals();
+    expect(localStorage.getItem("trubbish.chat.width.v2")).toBe("516");
   });
 
   it("draws the agent's words and a proposal's body as Markdown, keeping line breaks", async () => {

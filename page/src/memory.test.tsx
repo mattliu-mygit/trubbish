@@ -1,5 +1,5 @@
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatResponse } from "./api.gen";
 import { AT, cargo, devin, GIB, home, items, kernel, memoryGroup as group, memoryOf, scanOf, viewOf, vite, watcher } from "./fixtures";
 import { busyGroup, cpuPath, cpuView, memoryLine, memoryTiles, memoryView, pressureRuns, stopLabel } from "./Memory";
@@ -28,13 +28,9 @@ function trubbish(memory: MemoryResponse) {
   return { fake, actions };
 }
 
-let kept: Map<string, string>;
 beforeEach(() => {
-  kept = new Map();
-  vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) });
   Element.prototype.scrollIntoView = () => undefined;
 });
-afterEach(() => vi.unstubAllGlobals());
 
 const tabs = (container: HTMLElement) => within(container).getByRole("tablist", { name: "What Trubbish shows" });
 const tab = (container: HTMLElement, name: string) => within(tabs(container)).getByRole("tab", { name });
@@ -48,7 +44,7 @@ describe("the Memory tab", () => {
     fireEvent.click(tab(first, "Memory"));
     await within(first).findByRole("region", { name: "Memory map" });
     expect(within(first).queryByRole("region", { name: "Disk map" })).toBeNull();
-    expect(kept.get(TAB_KEY)).toBe("memory");
+    expect(localStorage.getItem(TAB_KEY)).toBe("memory");
     // The chat is the same on both tabs.
     expect(first.querySelector(".t-chat")).not.toBeNull();
 
@@ -59,7 +55,7 @@ describe("the Memory tab", () => {
   });
 
   it("reads pressure, memory, and swap, with a bar colored by pressure and the last 24 h", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { actions } = trubbish(memoryOf());
     const { container } = renderWithFakeHost({ actions });
     const summary = await within(container).findByRole("region", { name: "Memory" });
@@ -86,7 +82,7 @@ describe("the Memory tab", () => {
   });
 
   it("colors each group's tile by its verdict, the smallest beyond 20 in Everything else", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { actions } = trubbish(memoryOf());
     const { container } = renderWithFakeHost({ actions });
     const map = await within(container).findByRole("group", { name: /^Memory map/ });
@@ -110,7 +106,7 @@ describe("the Memory tab", () => {
   });
 
   it("keeps the pressure band's runs and a stop's lines as memory is read again", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const stopping: MemoryStopping = {
       started_at: "2026-12-23T09:58:00Z",
       finished_at: "2026-12-23T09:58:05Z",
@@ -138,7 +134,7 @@ describe("the Memory tab", () => {
   });
 
   it("Stop sends the groups checked in All groups to memory-stop, for Prompting Time to confirm", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { fake, actions } = trubbish(memoryOf());
     const { container } = renderWithFakeHost({ actions });
     const details = (await within(container).findByText("All groups (4)")).closest("details")!;
@@ -158,7 +154,7 @@ describe("the Memory tab", () => {
   });
 
   it("while a confirmed stop runs, it reads memory every second, not every 10", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { actions } = trubbish(memoryOf());
     let reads = 0;
     let finish = () => {};
@@ -249,7 +245,7 @@ describe("the Memory tab", () => {
   });
 
   it("shows the Mac's CPU under memory", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { actions } = trubbish(memoryOf());
     const { container } = renderWithFakeHost({ actions });
     const summary = await within(container).findByRole("region", { name: "Memory" });
@@ -260,7 +256,7 @@ describe("the Memory tab", () => {
   });
 
   it("shows CPU – before the sampler knows it", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { fake, actions } = trubbish(memoryOf({ cpu_percent: 0, cpu_known: false }));
     const { container } = renderWithFakeHost({ actions });
     const summary = await within(container).findByRole("region", { name: "Memory" });
@@ -286,7 +282,7 @@ describe("the Memory tab", () => {
     expect(path).toBe("M0.0,88.0L200.0,88.0M600.0,88.0L800.0,88.0L1000.0,69.0");
     expect(cpuView(memoryOf().history.map((line) => ({ ...line, cpu_percent: null }))).summary).toBe("Not measured yet.");
 
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher], history }));
     const { container } = renderWithFakeHost({ actions });
     await within(container).findByRole("region", { name: "Memory map" });
@@ -322,7 +318,7 @@ describe("the Memory tab", () => {
   });
 
   it("sorts the groups by CPU", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const busyKernel = { ...kernel, cpu_percent: 40 };
     const { fake, actions } = trubbish(memoryOf({ groups: [cargo, devin, busyKernel, vite, watcher] }));
     const { container } = renderWithFakeHost({ actions });
@@ -347,7 +343,7 @@ describe("the Memory tab", () => {
   });
 
   it("a busy group's row says how long and is marked", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher] }));
     const { container } = renderWithFakeHost({ actions });
     const details = (await within(container).findByText("All groups (5)")).closest("details")!;
@@ -364,7 +360,7 @@ describe("the Memory tab", () => {
   });
 
   it("a notice names a group busy 15 minutes, Show selects its row, Ask the agent sends a message", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { fake, actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher] }));
     const { container } = renderWithFakeHost({ actions });
     const notice = await within(container).findByRole("region", { name: "Busy" });
@@ -383,7 +379,7 @@ describe("the Memory tab", () => {
   });
 
   it("after New chat, Ask the agent starts a chat and the panel shows it", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { fake, actions } = trubbish(memoryOf({ groups: [cargo, devin, kernel, vite, watcher] }));
     const said = (id: string, text: string): ChatResponse => ({
       format: 1,
@@ -410,7 +406,7 @@ describe("the Memory tab", () => {
   });
 
   it("a memory reading Trubbish can't read says why, and the next change to memory's files reads it again", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const { actions } = trubbish(memoryOf());
     let fails = true;
     const why = "/state/memory/now.json isn't Trubbish's memory reading: missing field `cpu_percent`";
@@ -433,7 +429,7 @@ describe("the Memory tab", () => {
   });
 
   it("no notice for a group rated Never or under 15 minutes", async () => {
-    kept.set(TAB_KEY, "memory");
+    localStorage.setItem(TAB_KEY, "memory");
     const busyKernel = { ...kernel, cpu_percent: 300, idle_seconds: 0, busy_seconds: 3600 };
     const fresh = { ...watcher, busy_seconds: 15 * 60 - 10 };
     const { actions } = trubbish(memoryOf({ pressure: "normal", groups: [cargo, devin, busyKernel, vite, fresh] }));

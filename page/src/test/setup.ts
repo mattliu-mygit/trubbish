@@ -16,7 +16,8 @@ for (const level of ["warn", "error"] as const) {
 // Each test gets empty storage of its own, the same on every Node. jsdom's localStorage lasts for
 // a whole test file, so the tab one test chooses (the page keeps it there) would open every later
 // test on it; Node 25 and later put their own localStorage, absent without --localstorage-file, in
-// place of jsdom's, which hid that on such a Node. A test can stub its own.
+// place of jsdom's, which hid that on such a Node. A test that needs saved values sets them
+// with localStorage.setItem.
 beforeEach(() => {
   const kept = new Map<string, string>();
   vi.stubGlobal("localStorage", {
