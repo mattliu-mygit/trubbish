@@ -882,9 +882,7 @@ describe("an item's folders", () => {
     fireEvent.click(deps);
     await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("1 item selected · frees 1.5 GiB"));
     fireEvent.click(within(folders).getByRole("checkbox", { name: `Select ${target}/release` }));
-    // release/deps is in release's size: counted once.
-    await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("2 items selected · frees 2.0 GiB"));
-    fireEvent.click(deps);
+    // release/deps goes with release, so it leaves the selection rather than being held there unseen.
     await waitFor(() => expect(within(region(container)).getByText(/selected · frees/).textContent).toBe("1 item selected · frees 2.0 GiB"));
     // A folder in a checked one goes with it.
     expect(deps).toBeChecked();

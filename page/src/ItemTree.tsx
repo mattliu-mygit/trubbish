@@ -73,7 +73,11 @@ function TreeRow(props: { store: PageStore; node: TreeNode; item: string }) {
   const toggle = () => {
     const next = new Set(props.store.selected());
     if (next.has(props.node.path)) next.delete(props.node.path);
-    else next.add(props.node.path);
+    else {
+      next.add(props.node.path);
+      // What it holds goes with it, and its box can't be unchecked while held, so it leaves the selection.
+      for (const path of next) if (path.startsWith(`${props.node.path}/`)) next.delete(path);
+    }
     props.store.setSelected(next);
   };
   const meta = () =>
