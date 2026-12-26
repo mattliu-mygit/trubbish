@@ -259,15 +259,20 @@ export function createPageStore(link: HostLink) {
   // The groups checked in All groups, apart from the disk's items.
   const [groupsSelected, setGroupsSelected] = createSignal<ReadonlySet<string>>(new Set());
   /**
-   * `ids` without a folder from an item's tree that a checked item or folder holds: it goes with
-   * that one, and its box, disabled while held (`ItemTree`), couldn't be unchecked, so it leaves the
-   * selection rather than being counted and cleaned twice. Items and old files keep their own boxes,
-   * which stay enabled, so they stay.
+   * `ids` without a folder from an item's tree that its own item, or a checked folder between, holds:
+   * it goes with that one, and its box, disabled while held (`ItemTree`'s `holder`, which looks no
+   * further up than the folder's item), couldn't be unchecked, so it leaves the selection rather than
+   * being counted and cleaned twice. Items and old files keep their own boxes, which stay enabled, so
+   * they stay.
    */
   const unheld = (ids: ReadonlySet<string>): Set<string> => {
-    const items = new Set((state.view?.scan?.items ?? []).map((item) => item.id));
-    const held = (id: string) =>
-      !items.has(id) && !id.startsWith(OLD_FILES) && [...ids].some((other) => other !== id && !other.startsWith(OLD_FILES) && id.startsWith(`${other}/`));
+    const items = (state.view?.scan?.items ?? []).map((item) => item.id);
+    const itemOf = (id: string) => items.filter((item) => id.startsWith(`${item}/`)).sort((a, b) => b.length - a.length)[0];
+    const held = (id: string) => {
+      if (id.startsWith(OLD_FILES) || items.includes(id)) return false;
+      const item = itemOf(id);
+      return item !== undefined && [...ids].some((other) => other !== id && id.startsWith(`${other}/`) && (other === item || other.startsWith(`${item}/`)));
+    };
     return new Set([...ids].filter((id) => !held(id)));
   };
   let started = 0;

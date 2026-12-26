@@ -922,6 +922,28 @@ describe("an item's folders", () => {
     await waitFor(() => expect(fake.cleaned).toEqual([[app]]));
   });
 
+  it("checks a folder of an item inside a checked item, which goes with its own item alone", async () => {
+    const wt = "/home/me/repos/wt";
+    const app = `${wt}/target`;
+    const nested = [
+      item(wt, { kind: "git-worktree", private: 10 * GIB, temporary: false, verdict: { is: "check_first" } }),
+      item(app, { private: 8 * GIB }),
+    ];
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items: nested })));
+    fake.trees[app] = { ...tree, id: app, tree: { ...tree.tree!, path: app, children: [{ ...tree.tree!.children[1], path: `${app}/release`, children: [] }] } };
+    const { container } = renderWithFakeHost({ actions });
+    await within(container).findByRole("region", { name: "Items" });
+    show(container, "unused");
+    fireEvent.click(await within(region(container)).findByRole("checkbox", { name: wt }));
+    await waitFor(() => expect(region(container).querySelector(".pt-selectable-summary")?.textContent).toMatch(/^1 selected/));
+    fireEvent.click(await within(region(container)).findByRole("button", { name: /^~\/repos\/wt\/target/ }));
+    const release = await within(region(container)).findByRole("checkbox", { name: `Select ${app}/release` });
+    expect(release).toBeEnabled();
+    fireEvent.click(release);
+    await waitFor(() => expect(region(container).querySelector(".pt-selectable-summary")?.textContent).toMatch(/^2 selected/));
+    expect(release).toBeChecked();
+  });
+
   it("offers to clean only the old files of what a recent write holds back, counting what that frees, and cleans them", async () => {
     const withOld = { ...hosted, old_files: { private: 120 * GIB, files: 400_000 } };
     const oldTree = structuredClone(tree);
