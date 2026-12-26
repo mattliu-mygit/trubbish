@@ -258,6 +258,18 @@ export function createPageStore(link: HostLink) {
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set());
   // The groups checked in All groups, apart from the disk's items.
   const [groupsSelected, setGroupsSelected] = createSignal<ReadonlySet<string>>(new Set());
+  /**
+   * `ids` without a folder from an item's tree that a checked item or folder holds: it goes with
+   * that one, and its box, disabled while held (`ItemTree`), couldn't be unchecked, so it leaves the
+   * selection rather than being counted and cleaned twice. Items and old files keep their own boxes,
+   * which stay enabled, so they stay.
+   */
+  const unheld = (ids: ReadonlySet<string>): Set<string> => {
+    const items = new Set((state.view?.scan?.items ?? []).map((item) => item.id));
+    const held = (id: string) =>
+      !items.has(id) && !id.startsWith(OLD_FILES) && [...ids].some((other) => other !== id && !other.startsWith(OLD_FILES) && id.startsWith(`${other}/`));
+    return new Set([...ids].filter((id) => !held(id)));
+  };
   let started = 0;
   let shown = 0;
   let cleaningStarted = 0;
@@ -662,7 +674,7 @@ export function createPageStore(link: HostLink) {
       const folders = Object.values(state.trees).flatMap((tree) => (tree.tree ? oldFilesNodes(tree.tree).map((node) => ({ id: `${OLD_FILES}${node.path}`, private: node.old_files!.private })) : []));
       return [...items, ...folders].filter((one) => chosen.has(one.id));
     },
-    setSelected: (ids: Set<string>) => setSelected(ids),
+    setSelected: (ids: Set<string>) => setSelected(unheld(ids)),
     /**
      * Marks what a disk map tile stands for in the lists: an item's row, switching to its verdict's
      * view when the one shown leaves it out, or a folder in the size list, opening the folders
@@ -791,7 +803,7 @@ export function createPageStore(link: HostLink) {
     addToSelection: (ids: string[]) => {
       const offeredNow = (state.view?.scan?.items ?? []).filter((item) => offered(item) && ids.includes(item.id));
       if (offeredNow.length === 0) return 0;
-      setSelected(new Set([...selected(), ...offeredNow.map((item) => item.id)]));
+      setSelected(unheld(new Set([...selected(), ...offeredNow.map((item) => item.id)])));
       clearTimeout(unhighlight);
       // The list is on Disk: show it, from Memory or from a narrow pane's Ask tab.
       saveTab("disk");
@@ -894,3 +906,4 @@ export function createPageStore(link: HostLink) {
     },
   };
 }
+

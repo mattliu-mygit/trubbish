@@ -906,6 +906,22 @@ describe("an item's folders", () => {
     expect(within(region(container)).getByRole("checkbox", { name: app })).not.toBeChecked();
   });
 
+  it("drops a checked folder from the selection once its whole item is checked, and cleans the item alone", async () => {
+    const { fake, actions } = trubbish(viewOf(scanOf([home], { items })));
+    const app = "/home/me/repos/app/target";
+    fake.trees[app] = { ...tree, id: app, tree: { ...tree.tree!, path: app, children: [{ ...tree.tree!.children[1], path: `${app}/release`, children: [] }] } };
+    const { container } = renderWithFakeHost({ actions, confirmActions: ["clean"], confirm: () => true });
+    await within(container).findByRole("region", { name: "Items" });
+    fireEvent.click(within(region(container)).getByRole("button", { name: /^~\/repos\/app\/target/ }));
+    fireEvent.click(await within(region(container)).findByRole("checkbox", { name: `Select ${app}/release` }));
+    await waitFor(() => expect(region(container).querySelector(".pt-selectable-summary")?.textContent).toBe("1 selected · frees 2.0 GiB · 1 not shown"));
+    fireEvent.click(within(region(container)).getByRole("checkbox", { name: app }));
+    await waitFor(() => expect(region(container).querySelector(".pt-selectable-summary")?.textContent).toMatch(/^1 selected · frees 150 GiB/));
+    expect(within(region(container)).getByRole("checkbox", { name: `Select ${app}/release` })).toBeDisabled();
+    fireEvent.click(within(region(container)).getByRole("button", { name: "Clean 1 item" }));
+    await waitFor(() => expect(fake.cleaned).toEqual([[app]]));
+  });
+
   it("offers to clean only the old files of what a recent write holds back, counting what that frees, and cleans them", async () => {
     const withOld = { ...hosted, old_files: { private: 120 * GIB, files: 400_000 } };
     const oldTree = structuredClone(tree);
