@@ -1781,6 +1781,41 @@ describe("in a narrow pane", () => {
     expect(within(container).getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
+  it("keeps the focus in the chat when the pane crosses 640 px, opening Ask as it narrows", async () => {
+    // A ResizeObserver this test fires, as a real one does when Prompting Time's pane resizes.
+    const observers: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          observers.push(() => callback([], this as unknown as ResizeObserver));
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const resize = (width: number) => (wide(width), observers.forEach((fire) => fire()));
+    try {
+      wide(1280);
+      const { actions } = trubbish(viewOf(scanOf([home], { items })));
+      const { container } = renderWithFakeHost({ actions });
+      await within(container).findByRole("button", { name: "Scan now" });
+      const draft = container.querySelector(".t-chat textarea") as HTMLTextAreaElement;
+      draft.focus();
+      expect(document.activeElement).toBe(draft);
+      resize(420);
+      await waitFor(() => expect(within(container).getByRole("tab", { name: "Ask" })).toHaveAttribute("aria-selected", "true"));
+      await waitFor(() => expect(document.activeElement).toBe(draft));
+      expect(draft.closest(".sc-split-pane")).not.toHaveAttribute("hidden");
+      resize(1280);
+      await waitFor(() => expect(tabNames(container)).toEqual(["Disk", "Memory"]));
+      await waitFor(() => expect(document.activeElement).toBe(draft));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps the chat beside the page, with no Ask tab, once the pane is wide enough for both", async () => {
     wide(1280);
     const { actions } = trubbish(viewOf(scanOf([home], { items })));

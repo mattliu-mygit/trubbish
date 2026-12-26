@@ -54,6 +54,18 @@ export function App(props: { store: PageStore }) {
   const [narrow, setNarrow] = createSignal(false);
   const asking = () => narrow() && props.store.state.asking;
 
+  /** Crossing STACK_BELOW moves the split under another parent, which takes the focus from what had
+   * it, such as the chat's draft being typed: it gets it back once moved. Narrowing with the focus
+   * in the chat opens Ask, so the chat stays shown. */
+  const narrowed = (value: boolean) => {
+    const focused = document.activeElement;
+    if (value && focused?.closest(".t-chat")) props.store.ask();
+    setNarrow(value);
+    queueMicrotask(() => {
+      if (focused instanceof HTMLElement && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+    });
+  };
+
   /** Shows the row of the tile picked: an item's in the items, a folder's in the size list. */
   const find = (id: string) => {
     const item = props.store.state.view?.scan?.items.find((item) => item.id === id);
@@ -146,7 +158,7 @@ export function App(props: { store: PageStore }) {
       narrow="tabs"
       narrowControls={false}
       paneOpen={asking()}
-      onNarrowChange={setNarrow}
+      onNarrowChange={narrowed}
       pane={<Chat store={props.store} inMain={narrow()} />}
       storageKey="trubbish.chat.width.v2"
       defaultSize={chatWidth(globalThis.innerWidth || 1024)}

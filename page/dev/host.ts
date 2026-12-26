@@ -41,10 +41,9 @@ const actions: Record<string, (args: string[]) => unknown> = {
   "chat-choose": () => chat,
   "scan-now": () => "Trubbish is scanning now.\n",
 };
-const host = createFakeHost({ confirm: (action, args) => window.confirm(`Run ${action} ${args.join(" ")}?`), confirmActions: ["clean", "put-back", "memory-stop", "chat-level", "chat-answer"], actions });
+const host = createFakeHost({ theme: theme === "dark" || theme === "light" ? theme : undefined, confirm: (action, args) => window.confirm(`Run ${action} ${args.join(" ")}?`), confirmActions: ["clean", "put-back", "memory-stop", "chat-level", "chat-answer"], actions });
 host.listen((message) => frame.contentWindow?.postMessage(message, "*"));
 window.addEventListener("message", (event) => {
   if (event.source !== frame.contentWindow) return;
   host.post(event.data);
-  if (theme === "dark" || theme === "light") host.send({ type: "theme", mode: theme });
 });
