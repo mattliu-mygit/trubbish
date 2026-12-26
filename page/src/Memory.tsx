@@ -536,6 +536,10 @@ export function Memory(props: { store: PageStore }) {
   };
   return (
     <>
+      {/* The page's h1, as the Disk tab's summary starts with, so each tab's headings start at one. */}
+      <div class="t-heading">
+        <h1>Trubbish</h1>
+      </div>
       <Show when={props.store.state.memoryError}>
         {(error) => (
           <div class="t-load-error">

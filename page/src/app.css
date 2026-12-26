@@ -525,6 +525,8 @@ ol {
   min-inline-size: 0;
 }
 
+/* Ditto's select box around the select narrows with it, so it never draws over Clean. */
+.t-items .pt-selectable-toolbar .pt-select,
 .t-items .pt-selectable-toolbar .pt-select-input {
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -730,8 +732,9 @@ ol {
 
 /* Memory pressure is a warning or critical, or else a group has held a full core for 15 minutes: a
    dot after Memory, which screen readers hear as its alternative text. */
-.t-tabs-warn > .pt-tablist > .pt-tab:last-child::after,
-.t-tabs-busy > .pt-tablist > .pt-tab:last-child::after {
+/* The Memory tab's dot: Memory is the second tab, also in a narrow pane, where Ask comes last. */
+.t-tabs-warn > .pt-tablist > .pt-tab:nth-child(2)::after,
+.t-tabs-busy > .pt-tablist > .pt-tab:nth-child(2)::after {
   display: inline-block;
   inline-size: 0.5rem;
   block-size: 0.5rem;
@@ -741,11 +744,11 @@ ol {
   vertical-align: middle;
 }
 
-.t-tabs-warn > .pt-tablist > .pt-tab:last-child::after {
+.t-tabs-warn > .pt-tablist > .pt-tab:nth-child(2)::after {
   content: "" / ", memory pressure high";
 }
 
-.t-tabs-busy > .pt-tablist > .pt-tab:last-child::after {
+.t-tabs-busy > .pt-tablist > .pt-tab:nth-child(2)::after {
   content: "" / ", a group is busy";
 }
 

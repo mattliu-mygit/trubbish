@@ -45,6 +45,8 @@ describe("the Memory tab", () => {
     await within(first).findByRole("region", { name: "Memory map" });
     expect(within(first).queryByRole("region", { name: "Disk map" })).toBeNull();
     expect(localStorage.getItem(TAB_KEY)).toBe("memory");
+    // Its headings start at the page's h1, as the Disk tab's do.
+    expect(within(first).getByRole("heading", { level: 1, name: "Trubbish" })).toBeInTheDocument();
     // The chat is the same on both tabs.
     expect(first.querySelector(".t-chat")).not.toBeNull();
 
@@ -500,7 +502,7 @@ describe("the Memory tab", () => {
     host.send({ type: "changed", files: null });
     await waitFor(() => expect(root).toHaveClass("t-tabs-busy"));
     expect(root).not.toHaveClass("t-tabs-warn");
-    expect(appCss).toMatch(/\.t-tabs-busy > \.pt-tablist > \.pt-tab:last-child::after \{[^}]*content: "" \/ ", a group is busy";/);
+    expect(appCss).toMatch(/\.t-tabs-busy > \.pt-tablist > \.pt-tab:nth-child\(2\)::after \{[^}]*content: "" \/ ", a group is busy";/);
     // Pressure comes first: its dot and words replace the busy one's.
     fake.memory = memoryOf({ pressure: "critical", groups: [cargo, devin, kernel, vite, watcher] });
     host.send({ type: "changed", files: null });
@@ -517,6 +519,6 @@ describe("the Memory tab", () => {
     fake.memory = memoryOf({ pressure: "critical" });
     host.send({ type: "changed", files: null });
     await waitFor(() => expect(root).toHaveClass("t-tabs-warn"));
-    expect(appCss).toMatch(/\.t-tabs-warn > \.pt-tablist > \.pt-tab:last-child::after \{[^}]*content: "" \/ ", memory pressure high";/);
+    expect(appCss).toMatch(/\.t-tabs-warn > \.pt-tablist > \.pt-tab:nth-child\(2\)::after \{[^}]*content: "" \/ ", memory pressure high";/);
   });
 });

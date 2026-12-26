@@ -552,6 +552,8 @@ describe("the items", () => {
     expect(rule(".t-items .pt-selectable-head")).toContain("flex-wrap: nowrap");
     expect(rule(".t-items .pt-selectable-head > .pt-button")).toContain("flex: none");
     expect(rule(".t-items .pt-selectable-summary")).toContain("text-overflow: ellipsis");
+    // The filter's select and Ditto's box around it both narrow, so neither draws over Clean.
+    expect(appCss).toMatch(/\.t-items \.pt-selectable-toolbar \.pt-select,\s*\.t-items \.pt-selectable-toolbar \.pt-select-input \{[^}]*min-inline-size: 0;/);
   });
 
   it("totals the selection with an item inside another counted once", async () => {
@@ -1725,6 +1727,18 @@ describe("in a narrow pane", () => {
     const at = css.indexOf(`${selector} {`);
     return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
   };
+
+  it("in a narrow pane, puts memory's dot on Memory, not on Ask, which comes last there", async () => {
+    wide(420);
+    const { actions } = trubbish(viewOf(scanOf([home], { items })));
+    const { container } = renderWithFakeHost({ actions: { ...actions, memory: () => ({ format: 1, pressure: "critical", groups: [], history: [] }) } });
+    await within(container).findByRole("button", { name: "Scan now" });
+    await waitFor(() => expect(tabNames(container)).toEqual(["Disk", "Memory", "Ask"]));
+    await waitFor(() => expect(container.querySelector(".t-tabs-warn")).not.toBeNull());
+    // The rule that draws the dot, without its ::after, picks the tab it draws on.
+    const selector = /([^{}]*?)::after \{[^}]*content: "" \/ ", memory pressure high";/.exec(appCss)![1].trim();
+    expect([...container.querySelectorAll(selector)].map((tab) => tab.textContent)).toEqual(["Memory"]);
+  });
 
   it("gives the chat a tab of its own beside Disk and Memory, rather than stacking it under the whole page", async () => {
     wide(420);
