@@ -88,10 +88,10 @@ describe("the Memory tab", () => {
     const { actions } = trubbish(memoryOf());
     const { container } = renderWithFakeHost({ actions });
     const map = await within(container).findByRole("group", { name: /^Memory map/ });
-    const tile = (name: string) => within(map).getByRole("button", { name: new RegExp(`^${name},`) });
+    const tile = (name: string) => within(map).getByRole("button", { name: new RegExp(`^${name} `) });
     expect(tile("vite")).toHaveAttribute("data-tone", "danger");
     expect(tile("cargo test")).toHaveAttribute("data-tone", "warning");
-    expect(tile("cargo test")).toHaveAccessibleName("cargo test, 6.1 GiB, Check first · ~/repos/app");
+    expect(tile("cargo test")).toHaveAccessibleName("cargo test 6.1 GiB · Check first · ~/repos/app");
     expect(tile("macOS")).toHaveAttribute("data-tone", "neutral");
 
     const many = Array.from({ length: 23 }, (_, index) => group(`g${index}`, `g${index}`, (index + 1) * GIB, "can_be_stopped"));
@@ -391,7 +391,7 @@ describe("the Memory tab", () => {
       fireEvent.click(within(notice).getByRole("button", { name: "Ask the agent" }));
       await waitFor(() => expect(fake.sent).toHaveLength(1));
       await waitFor(() => expect(tab(container, "Ask")).toHaveAttribute("aria-selected", "true"));
-      expect(container.querySelector(".t-layout")).toHaveClass("t-asking");
+      expect(container.querySelector(".t-chat")?.closest(".sc-split-pane")).not.toHaveAttribute("hidden");
     } finally {
       delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
     }

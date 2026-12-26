@@ -301,10 +301,10 @@ describe("the summary", () => {
     });
     const { container } = renderWithFakeHost({ actions });
     const map = await within(container).findByRole("region", { name: "Disk map so far" });
-    const tile = within(map).getByRole("button", { name: /^wooper-gaps-oom\/target, 30\.0 GiB$/ });
-    expect(within(map).getByRole("button", { name: /^review\/target, 15\.0 GiB$/ })).toBeInTheDocument();
+    const tile = within(map).getByRole("button", { name: /^wooper-gaps-oom\/target 30\.0 GiB$/ });
+    expect(within(map).getByRole("button", { name: /^review\/target 15\.0 GiB$/ })).toBeInTheDocument();
     // A name seen once keeps its short label.
-    expect(within(map).getByRole("button", { name: /^src, 2\.0 GiB$/ })).toBeInTheDocument();
+    expect(within(map).getByRole("button", { name: /^src 2\.0 GiB$/ })).toBeInTheDocument();
     fireEvent.mouseOver(tile);
     expect(tile).toHaveAttribute("title", "/private/tmp/wooper-gaps-oom/target");
   });
@@ -331,11 +331,11 @@ describe("the summary", () => {
     const { container } = renderWithFakeHost({ actions });
     const live = await within(container).findByRole("group", { name: "Scan in progress" });
     const map = within(live).getByRole("region", { name: "Disk map so far" });
-    expect(within(map).getByRole("button", { name: /^Caches,/ })).toHaveAccessibleName("Caches, 40.0 GiB");
+    expect(within(map).getByRole("button", { name: /^Caches / })).toHaveAccessibleName("Caches 40.0 GiB");
     expect(within(map).getByRole("group", { name: /^Library, 120 GiB/ })).toBeInTheDocument();
-    expect(within(map).getAllByRole("button", { name: /^other, 80\.0 GiB$/ })).toHaveLength(1);
+    expect(within(map).getAllByRole("button", { name: /^other 80\.0 GiB$/ })).toHaveLength(1);
     // The folder being walked: what it counted beyond the folders in it that it finished, striped.
-    expect(within(map).getByRole("button", { name: /^other, 40\.0 GiB, scanning… so far$/ })).toBeInTheDocument();
+    expect(within(map).getByRole("button", { name: /^other 40\.0 GiB · scanning… so far$/ })).toBeInTheDocument();
     expect(within(map).getByRole("button", { name: /31 smaller folders in ~/ })).toBeInTheDocument();
     // What the line above says, files and bytes so far, isn't said again here.
     expect(within(live).getByText(/^42,000 files\/s · in ~\/repos\/app\/src · walking 1 min 1\d s$/)).toBeInTheDocument();
@@ -537,7 +537,7 @@ describe("the items", () => {
     expect(within(region(container)).getByRole("checkbox", { name: "Docker volume aaaa" })).not.toBeChecked();
   });
 
-  it("keeps Clean on one header line with the Show filter and the selection's words, which give way first", async () => {
+  it("keeps Clean on one header line with the selection's words, which give way first, and the Show filter whole", async () => {
     const { actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
     await within(container).findByRole("region", { name: "Items" });
@@ -554,6 +554,12 @@ describe("the items", () => {
     expect(rule(".t-items .pt-selectable-summary")).toContain("text-overflow: ellipsis");
     // The filter's select and Ditto's box around it both narrow, so neither draws over Clean.
     expect(appCss).toMatch(/\.t-items \.pt-selectable-toolbar \.pt-select,\s*\.t-items \.pt-selectable-toolbar \.pt-select-input \{[^}]*min-inline-size: 0;/);
+    // Too narrow for the filter's words beside Clean (a 360-pixel pane), the filter takes the first
+    // line whole rather than cutting "Can be deleted", and the box, the words, and Clean the second.
+    expect(rule(".t-items")).toContain("container: t-items / inline-size");
+    const narrow = /@container t-items \(max-width: 400px\) \{([\s\S]*?)\n\}/.exec(appCss)?.[1] ?? "";
+    expect(narrow).toMatch(/\.t-items \.pt-selectable-head \{\s*flex-wrap: wrap;/);
+    expect(narrow).toMatch(/\.t-items \.pt-selectable-toolbar \{\s*order: -1;\s*flex: 1 0 100%;/);
   });
 
   it("totals the selection with an item inside another counted once", async () => {
@@ -623,7 +629,7 @@ describe("the items", () => {
     expect(within(region(container)).getByRole("button", { name: "Cleaning…" })).toBeDisabled();
     // The disk map's tile for it is striped with how far it is.
     const busy = container.querySelector("[data-busy]");
-    expect(busy?.getAttribute("aria-label")).toMatch(/^app\/target, .* Deleting… 41%$/);
+    expect(busy?.getAttribute("aria-label")).toMatch(/^app\/target .* · Deleting… 41%, /);
 
     fireEvent.click(within(top).getByRole("button", { name: "Stop" }));
     await waitFor(() => expect(fake.stops).toBe(1));
@@ -1105,21 +1111,21 @@ describe("the disk map", () => {
     };
   });
   const map = async (container: HTMLElement) => within(container).findByRole("group", { name: /^Disk map/ });
-  const tile = async (container: HTMLElement, name: string) => within(await map(container)).getByRole("button", { name: new RegExp(`^${name.replace(/[/.]/g, "\\$&")},`) });
+  const tile = async (container: HTMLElement, name: string) => within(await map(container)).getByRole("button", { name: new RegExp(`^${name.replace(/[/.]/g, "\\$&")} `) });
 
   it("colors each item's tile by its verdict, and folders Trubbish doesn't label gray", async () => {
     const { container } = renderWithFakeHost({ actions: trubbish(viewOf(mapped)).actions });
     expect(await tile(container, "app/target")).toHaveAttribute("data-tone", "danger");
-    expect(await tile(container, "app/target")).toHaveAccessibleName("app/target, 150 GiB, Can be deleted");
+    expect(await tile(container, "app/target")).toHaveAccessibleName("app/target 150 GiB · Can be deleted");
     expect(await tile(container, "app-merged")).toHaveAttribute("data-tone", "warning");
-    expect(await tile(container, "busy/target")).toHaveAccessibleName("busy/target, 2.0 GiB, In use");
+    expect(await tile(container, "busy/target")).toHaveAccessibleName("busy/target 2.0 GiB · In use");
     expect(await tile(container, "notes")).toHaveAttribute("data-tone", "neutral");
     expect(within(await map(container)).getByRole("group", { name: ".cache, 20.0 GiB" })).toBeInTheDocument();
-    expect(await tile(container, "uv")).toHaveAccessibleName("uv, 20.0 GiB, Can be deleted");
+    expect(await tile(container, "uv")).toHaveAccessibleName("uv 20.0 GiB · Can be deleted");
     // Library holds nothing Trubbish recognizes, so it is one gray tile.
     expect(await tile(container, "Library")).toHaveAttribute("data-tone", "neutral");
     // The temporary folder and a 2 MiB file are each under 1% of the map and offer nothing.
-    expect(await tile(container, "Everything else")).toHaveAccessibleName("Everything else, 2.0 GiB");
+    expect(await tile(container, "Everything else")).toHaveAccessibleName("Everything else 2.0 GiB");
   });
 
   it("labels a name that repeats across folders with more of its path", () => {
@@ -1244,7 +1250,7 @@ describe("what happens while the agent cleans", () => {
     expect(within(container).getByText("Last 30 days").closest("details")).not.toHaveAttribute("open");
     // A tile clicked opens All items to its row.
     Element.prototype.scrollIntoView = () => undefined;
-    fireEvent.click(within(map(container)).getByRole("button", { name: /^app\/target,/ }));
+    fireEvent.click(within(map(container)).getByRole("button", { name: /^app\/target / }));
     await waitFor(() => expect(all).toHaveAttribute("open"));
   });
 
@@ -1261,8 +1267,8 @@ describe("what happens while the agent cleans", () => {
     expect(bar).toHaveAttribute("aria-valuenow", String(568 * GIB));
     expect(summary.textContent).not.toContain("freed today");
     // The uv cache's tile is striped while it goes.
-    expect(tileNamed(container, /^uv,/)).toHaveAttribute("data-busy");
-    expect(tileNamed(container, /^uv,/)).toHaveAccessibleName("uv, 20.0 GiB, Can be deleted, Deleting… 25%");
+    expect(tileNamed(container, /^uv /)).toHaveAttribute("data-busy");
+    expect(tileNamed(container, /^uv /)).toHaveAccessibleName("uv 20.0 GiB · Deleting… 25%, Can be deleted");
 
     fake.cleaning = cleaningOf([cleaningItem(uv, 20 * GIB, { state: "deleted" }), cleaningItem(target, 150 * GIB, { state: "working" })], { by_agent: true, started_at: today() });
     host.send({ type: "changed", files: ["clean/progress.json"] });
@@ -1280,19 +1286,19 @@ describe("what happens while the agent cleans", () => {
     fake.cleaning = cleaningOf([cleaningItem(uv, 20 * GIB, { state: "working" }), cleaningItem(target, 150 * GIB)], { by_agent: true });
     const { host, container } = renderWithFakeHost({ actions });
     await within(container).findByRole("region", { name: "Now" });
-    expect(tileNamed(container, /^uv,/)).toHaveAttribute("data-busy");
+    expect(tileNamed(container, /^uv /)).toHaveAttribute("data-busy");
     expect(within(map(container)).getByRole("group", { name: ".cache, 20.0 GiB" })).toBeInTheDocument();
 
     fake.cleaning = cleaningOf([cleaningItem(uv, 20 * GIB, { state: "deleted" }), cleaningItem(target, 150 * GIB, { state: "working" })], { by_agent: true });
     host.send({ type: "changed", files: ["clean/progress.json"] });
-    await waitFor(() => expect(tileNamed(container, /^uv,/)).toHaveAttribute("data-tone", "success"));
-    expect(tileNamed(container, /^uv,/)).toHaveAccessibleName("uv, 20.0 GiB, freed 20.0 GiB");
-    expect(tileNamed(container, /^uv,/)).not.toHaveAttribute("data-busy");
-    expect(tileNamed(container, /^app\/target,/)).toHaveAttribute("data-busy");
+    await waitFor(() => expect(tileNamed(container, /^uv /)).toHaveAttribute("data-tone", "success"));
+    expect(tileNamed(container, /^uv /)).toHaveAccessibleName("uv 20.0 GiB · freed 20.0 GiB");
+    expect(tileNamed(container, /^uv /)).not.toHaveAttribute("data-busy");
+    expect(tileNamed(container, /^app\/target /)).toHaveAttribute("data-busy");
     // Then it leaves, and its folder with it, the rest of the map laid out again.
-    await waitFor(() => expect(tileNamed(container, /^uv,/)).toBeNull(), { timeout: FREED_MS + 2000 });
+    await waitFor(() => expect(tileNamed(container, /^uv /)).toBeNull(), { timeout: FREED_MS + 2000 });
     expect(within(map(container)).queryByRole("group", { name: /^\.cache/ })).toBeNull();
-    expect(tileNamed(container, /^app\/target,/)).toBeInTheDocument();
+    expect(tileNamed(container, /^app\/target /)).toBeInTheDocument();
   });
 
   it("reads a running clean's progress about once a second, without a change notice", async () => {
@@ -1312,8 +1318,8 @@ describe("what happens while the agent cleans", () => {
     await within(container).findByRole("region", { name: "Now" });
     fake.cleaning = cleaningOf([cleaningItem(uv, 20 * GIB, { state: "deleted" }), cleaningItem(target, 150 * GIB, { state: "working" })]);
     host.send({ type: "changed", files: ["clean/progress.json"] });
-    await waitFor(() => expect(tileNamed(container, /^app\/target,/)).toHaveAttribute("data-busy"));
-    expect(tileNamed(container, /^uv,/)).toBeNull();
+    await waitFor(() => expect(tileNamed(container, /^app\/target /)).toHaveAttribute("data-busy"));
+    expect(tileNamed(container, /^uv /)).toBeNull();
     expect(container.querySelector('[data-tone="success"]')).toBeNull();
     // And the map's and the bar's own motion stops.
     const reduced = /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\n\}/.exec(appCss)?.[0] ?? "";
@@ -1745,24 +1751,34 @@ describe("in a narrow pane", () => {
     const { actions } = trubbish(viewOf(scanOf([home], { items })));
     const { container } = renderWithFakeHost({ actions });
     await within(container).findByRole("button", { name: "Scan now" });
-    expect(tabNames(container)).toEqual(["Disk", "Memory", "Ask"]);
+    await waitFor(() => expect(tabNames(container)).toEqual(["Disk", "Memory", "Ask"]));
+    // Ditto's SplitPane folds into tabs, with Trubbish's own over it rather than Ditto's.
     const layout = container.querySelector(".t-layout") as HTMLElement;
+    expect(layout).toHaveAttribute("data-narrow", "tabs");
+    expect(within(layout).queryByRole("tablist")).toBeNull();
     const chat = container.querySelector(".t-chat") as HTMLElement;
     // On Disk, the chat isn't drawn under the page; it stays in the document, so its draft lasts.
-    expect(layout).toHaveClass("t-paging");
-    expect(rule(".t-paging > .sc-split-pane")).toMatch(/display:\s*none/);
+    expect(chat.closest(".sc-split-pane")).toHaveAttribute("hidden");
+    expect(within(container).getAllByRole("heading", { level: 1 })).toHaveLength(1);
     fireEvent.click(within(container).getByRole("tab", { name: "Ask" }));
     await waitFor(() => expect(within(container).getByRole("tab", { name: "Ask" })).toHaveAttribute("aria-selected", "true"));
-    expect(layout).toHaveClass("t-asking");
+    expect(chat.closest(".sc-split-pane")).not.toHaveAttribute("hidden");
     expect(within(container).queryByRole("button", { name: "Scan now" })).toBeNull();
     expect(container.querySelector(".t-chat")).toBe(chat);
+    // The page's h1 is hidden with the page, so Ask has one of its own, for a screen reader.
+    const heading = within(container).getByRole("heading", { level: 1, name: "Trubbish" });
+    expect(heading).toHaveClass("t-visually-hidden");
+    // The main landmark holds the tabs and the chat, a region in it rather than a complementary one.
+    expect(within(container).getByRole("main")).toContainElement(chat);
+    expect(within(container).getByRole("region", { name: "Ask Trubbish" })).toBe(chat);
     // The tabs, then the chat filling the rest of the pane.
-    expect(rule(".t-asking")).toMatch(/block-size:\s*100%/);
-    expect(rule(".t-layout.t-asking .t-chat")).toMatch(/block-size:\s*100%/);
+    expect(rule(".t-narrow[data-asking] > .t-tabs")).toMatch(/block-size:\s*100%/);
+    expect(rule(".t-narrow[data-asking] .t-layout")).toMatch(/grid-template-rows:\s*minmax\(0, 1fr\)/);
     fireEvent.click(within(container).getByRole("tab", { name: "Disk" }));
     await within(container).findByRole("button", { name: "Scan now" });
-    expect(layout).toHaveClass("t-paging");
+    expect(chat.closest(".sc-split-pane")).toHaveAttribute("hidden");
     expect(container.querySelector(".t-chat")).toBe(chat);
+    expect(within(container).getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
   it("keeps the chat beside the page, with no Ask tab, once the pane is wide enough for both", async () => {
@@ -1771,7 +1787,10 @@ describe("in a narrow pane", () => {
     const { container } = renderWithFakeHost({ actions });
     await within(container).findByRole("button", { name: "Scan now" });
     expect(tabNames(container)).toEqual(["Disk", "Memory"]);
-    expect(container.querySelector(".t-layout")).not.toHaveClass("t-paging");
+    expect(container.querySelector(".t-layout")).not.toHaveAttribute("data-narrow");
     expect(container.querySelector(".sc-split-pane .t-chat")).not.toBeNull();
+    // Beside the page, the chat is the page's complementary landmark, outside its main one.
+    expect(within(container).getByRole("complementary", { name: "Ask Trubbish" })).toBe(container.querySelector(".t-chat"));
+    expect(within(container).getByRole("main")).not.toContainElement(container.querySelector(".t-chat") as HTMLElement);
   });
 });

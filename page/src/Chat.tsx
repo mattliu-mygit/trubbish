@@ -78,8 +78,11 @@ const said = (text: () => string) => <Markdown content={keepBreaks(text())} />;
  * on the page. The agent cleans Can be deleted build output and caches itself, with its `clean`
  * tool. An empty chat offers Clean up with the agent, which starts the cleanup: one plan, then one
  * go-ahead.
+ *
+ * Beside the page it is the page's complementary landmark; `inMain`, in a narrow pane where the
+ * page's main landmark holds it, it is a region instead, as a complementary one belongs at the top.
  */
-export function Chat(props: { store: PageStore }) {
+export function Chat(props: { store: PageStore; inMain?: boolean }) {
   const chat = () => props.store.state.chat;
   // After New chat, or another AI, the panel is empty until the next message starts the new chat.
   const [fresh, setFresh] = createSignal(false);
@@ -177,7 +180,7 @@ export function Chat(props: { store: PageStore }) {
   };
   const running = () => props.store.state.view?.running ?? true;
   return (
-    <aside class="t-chat" aria-labelledby="chat-heading">
+    <aside class="t-chat" role={props.inMain ? "region" : undefined} aria-labelledby="chat-heading">
       <Show when={!running()}>
         <p class="t-quiet t-chat-note">Trubbish isn't running, so a message waits until it starts.</p>
       </Show>

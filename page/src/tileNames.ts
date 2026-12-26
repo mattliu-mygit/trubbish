@@ -39,7 +39,10 @@ export function pathsByName(tiles: PathTile[], format: (value: number) => string
   const names = new Map<string, string>();
   for (const tile of tiles.flatMap((tile) => [tile, ...(tile.children ?? [])])) {
     if (!tile.path) continue;
-    const name = tile.children ? `${tile.label}, ${format(tile.value)}` : [tile.label, format(tile.value), tile.detail, tile.busy].filter(Boolean).join(", ");
+    // A tile's name starts with its label and meta line as drawn ("app/target 150 GiB · Can be
+    // deleted"), then the detail the meta line leaves out while busy; a group's is "label, size".
+    const meta = [format(tile.value), tile.busy ?? tile.detail].filter(Boolean).join(" · ");
+    const name = tile.children ? `${tile.label}, ${format(tile.value)}` : [`${tile.label} ${meta}`, tile.busy ? tile.detail : undefined].filter(Boolean).join(", ");
     names.set(name, tile.path);
   }
   return names;

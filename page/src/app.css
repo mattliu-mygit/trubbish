@@ -34,7 +34,7 @@ ol {
 }
 
 /* The page's content, with the chat beside it in Ditto's SplitPane, which keeps the chat in view
-   while the page scrolls and stacks it under the page in a narrow pane. */
+   while the page scrolls and in a narrow pane folds the two into tabs. */
 .t-layout {
   min-block-size: 100%;
 }
@@ -58,35 +58,49 @@ ol {
   min-block-size: 0;
 }
 
-.sc-split[data-stacked] .t-chat {
-  block-size: 36rem;
-}
-
-/* The page's measure of its width (App's createNarrow), as tall as the frame, as the layout is. */
-.t-frame {
+/* The frame is as tall as Prompting Time's pane, and so is the layout in it. */
+.t-frame,
+.t-wide {
   block-size: 100%;
 }
 
-/* In a narrow pane the chat has a tab of its own: on Disk or Memory it isn't drawn, but stays in
-   the document so a draft and the thread's place last; on Ask, the tabs, then the chat filling the
-   rest of the pane, its thread scrolling in its own box. */
-.t-paging > .sc-split-pane {
-  display: none;
+/* In a narrow pane (SplitPane's narrow="tabs", with the page's own tabs over it): Disk · Memory ·
+   Ask at the top, padded as the page is, then the page, or on Ask the chat filling the rest of the
+   pane, its thread scrolling in its own box. */
+.t-narrow > .t-tabs {
+  gap: 0;
 }
 
-.t-asking {
+.t-narrow > .t-tabs > .pt-tablist {
+  padding: var(--s-space-12) var(--s-space-16) 0;
+}
+
+.t-narrow[data-asking] {
+  block-size: 100%;
+}
+
+.t-narrow[data-asking] > .t-tabs {
   block-size: 100%;
   grid-template-rows: auto minmax(0, 1fr);
 }
 
-/* As specific as the stacked chat's 36rem above, and after it, so the chat fills the pane. */
-.t-layout.t-asking .t-chat {
-  block-size: 100%;
+.t-narrow[data-asking] > .t-tabs > .pt-tabpanel {
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
 }
 
-/* Ask's own panel is empty: the chat under the tabs is what it shows. */
-.t-asking .t-tabs {
-  gap: 0;
+.t-narrow[data-asking] .t-layout {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* For a screen reader only, such as the narrow Ask tab's h1. */
+.t-visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* Ditto's Jump to latest sits at the conversation's end edge rather than its middle, so it doesn't
@@ -431,6 +445,8 @@ ol {
      past the page for them. */
   grid-template-columns: minmax(0, 1fr);
   gap: var(--s-space-8);
+  /* The header's narrow layout below goes by the list's width. */
+  container: t-items / inline-size;
 }
 
 /* Each row's kind and why, readable in light mode too (4.5:1 or more). */
@@ -539,6 +555,20 @@ ol {
   gap: var(--s-space-8);
   min-inline-size: 0;
   white-space: nowrap;
+}
+
+/* Too narrow for the filter's words beside Clean, as in a 360-pixel pane, where "Can be deleted"
+   was cut to "Can be d": the Show filter takes the header's first line whole, and the select-all
+   box, the selection's words, and Clean the second, so Clean still never sits alone. */
+@container t-items (max-width: 400px) {
+  .t-items .pt-selectable-head {
+    flex-wrap: wrap;
+  }
+
+  .t-items .pt-selectable-toolbar {
+    order: -1;
+    flex: 1 0 100%;
+  }
 }
 
 /* A finished clean's summary: what it removed, then what became of each item, each failure on
@@ -723,7 +753,8 @@ ol {
   gap: var(--s-space-12);
 }
 
-.t-tabs > .pt-tabpanel {
+.t-tabs > .pt-tabpanel,
+.t-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;

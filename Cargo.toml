@@ -7,16 +7,16 @@ description = "Trubbish's single binary: Prompting Time's start command (trubbis
 
 [dependencies]
 # The plugin side of Prompting Time's plugin contract, pinned by rev; bump the rev to take a new one.
-prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "c2efa973805ff499d708731e3eae321c9829e5d4" }
+prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "f6b5f81bd8df575a6831831fdb4d92c6b8e3dc17" }
 clap = { version = "4", features = ["derive"] }
 # The chat's agent: eevee runs Claude Code, Devin, or Codex, and eevee-chat keeps the chat, runs its
 # host in `trubbish run`, and serves Trubbish's tools (`chat.rs`, `tools.rs`). Git dependencies
 # pinned by one rev, the one prompting-time-plugin pins too, so the build has one eevee-os; bump
 # every rev together to take a new eevee (AGENTS.md). eevee-os holds the mark an agent's
 # processes carry (`eevee_os::agent::started_by_agent`).
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
-eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
 jiff = "1"
 # statfs, and on macOS getattrlistbulk, which the standard library doesn't wrap.
 libc = "0.2"
@@ -34,7 +34,7 @@ ts-rs = { version = "12", default-features = false, features = ["serde-compat"] 
 # version eevee's crates and prompting-time-plugin use.
 jsonschema = { version = "0.65", default-features = false }
 # eevee's stand-in CLIs (`eevee::fake`), which the chat's blackbox tests put on the PATH.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d", features = ["fake"] }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292", features = ["fake"] }
 tempfile = "3"
 
 [profile.release]
